@@ -96,6 +96,39 @@ MeshPayload starPrism(int teeth, double R, double r, double H) {
   return m;
 }
 
+/// A lens: a flat or wavy underside z = floorAmp * sin(x / period) * sin(y / period) and a dome on top whose thickness falls from `thickness` at the centre to
+/// ZERO at the rim, so the rim is a knife edge where the top and bottom surfaces meet. Polar grid: `rings` rings of `segments` vertices; the rim ring is shared.
+MeshPayload knifeEdgeLens(double radius, int rings, int segments, double floorAmp, double period, double thickness, double rim = 0) {
+  MeshPayload m;
+  const auto under = [&](double x, double y) { return floorAmp * std::sin(x / period) * std::sin(y / period); };
+  const std::uint32_t topCentre = 0, bottomCentre = 1;
+  m.positions.insert(m.positions.end(), {0, 0, under(0, 0) + thickness, 0, 0, under(0, 0)});
+  std::vector<std::vector<std::uint32_t>> top(static_cast<std::size_t>(rings + 1)), bottom(static_cast<std::size_t>(rings + 1));
+  for (int k = 1; k <= rings; ++k) {
+    const double r = radius * k / rings, t = rim + (thickness - rim) * (1 - (r / radius) * (r / radius));
+    for (int j = 0; j < segments; ++j) {
+      const double a = 2 * kPi * j / segments, x = r * std::cos(a), y = r * std::sin(a);
+      top[static_cast<std::size_t>(k)].push_back(static_cast<std::uint32_t>(m.vertexCount()));
+      m.positions.insert(m.positions.end(), {x, y, under(x, y) + t});
+      if (k == rings) { bottom[static_cast<std::size_t>(k)].push_back(top[static_cast<std::size_t>(k)].back()); continue; }  // the rim is shared
+      bottom[static_cast<std::size_t>(k)].push_back(static_cast<std::uint32_t>(m.vertexCount()));
+      m.positions.insert(m.positions.end(), {x, y, under(x, y)});
+    }
+  }
+  const auto tri = [&](std::uint32_t a, std::uint32_t b, std::uint32_t c) { m.indices.insert(m.indices.end(), {a, b, c}); };
+  for (int j = 0; j < segments; ++j) {
+    const std::size_t k1 = static_cast<std::size_t>((j + 1) % segments), j0 = static_cast<std::size_t>(j);
+    tri(topCentre, top[1][j0], top[1][k1]);          // top cap fan, counter-clockwise from above
+    tri(bottomCentre, bottom[1][k1], bottom[1][j0]);  // bottom cap fan, facing down
+    for (int k = 1; k < rings; ++k) {
+      const std::size_t a = static_cast<std::size_t>(k), b = a + 1;
+      tri(top[a][j0], top[b][j0], top[b][k1]); tri(top[a][j0], top[b][k1], top[a][k1]);
+      tri(bottom[a][j0], bottom[b][k1], bottom[b][j0]); tri(bottom[a][j0], bottom[a][k1], bottom[b][k1]);
+    }
+  }
+  return m;
+}
+
 MeshPayload spool(double s) { return lathe({{0, 0}, {10 * s, 0}, {10 * s, 3 * s}, {4 * s, 5 * s}, {4 * s, 10 * s}, {10 * s, 12 * s}, {10 * s, 15 * s}, {0, 15 * s}}, 48); }
 MeshPayload mushroom(double s) { return lathe({{0, 0}, {5 * s, 0}, {5 * s, 20 * s}, {15 * s, 20 * s}, {15 * s, 28 * s}, {0, 28 * s}}, 48); }
 
@@ -169,6 +202,11 @@ class TstMasterFixtures : public QObject {
       r.actual = o.success() ? "success" : std::string(masterOutcomeCodeName(o.code)) + (o.failure && !o.failure->subcode.empty() ? "/" + o.failure->subcode : "");
       std::string why;
       if (o.success() && f.independentCheck) why = independentCheck(*engine_, f.mesh, o);
+      if (o.success() && o.plan->seam.kind == "height-field") {  // the seam's closest approach to the faces that bound its columns, for the report
+        const std::string& d = o.plan->seam.description;
+        const std::size_t at = d.find("; the seam keeps");
+        r.detail = at == std::string::npos ? std::string() : d.substr(at + 2);
+      }
       if (!why.empty()) r.detail = "independent check: " + why;
       else if (!o.success() && o.failure) r.detail = o.failure->message.substr(0, 160);
       if (std::getenv("CRAFT_FIXTURE_ONLY") && !(r.detail.empty())) qInfo("FULL OUTCOME of %s: %s", f.name.c_str(), describe(o).c_str());
@@ -444,6 +482,52 @@ class TstMasterFixtures : public QObject {
       }
     }
     runAll(f);
+  }
+
+  // --- 8. a seam tangent to a face of the product ------------------------------------------------------------------------------------------------------
+  // The curved seam keeps a margin (at most 0.2 mm, a tenth of the interval) from the faces that bound each column, but where a column's interval collapses
+  // (a knife edge, a face that meets another) the seam lies on the face. These families are built to produce that, and the seam's closest approach to the
+  // faces that bound its columns is recorded for every curved success (the `detail` of a record). Knife-edge lenses on a wavy underside (curved seam, the rim
+  // collapses every column to zero width), the same lens on a FLAT underside (a flat bottom face with the dome meeting it along the rim; a flat seam on the
+  // face plane), and wavy plates clipped flat on top and/or bottom (flat faces over areas where a seam must pass close by), each arbitrarily rotated and moved.
+  void curved_seamsTangentToFacesAreBuiltOrReported() {
+    Prng prng(0x7A96E0F5EAB11E00ull);
+    std::vector<Fixture> f, limit;  // limit: columns thinner than the seam grid resolves (reported, not gating)
+    const auto place = [&](MeshPayload& m) {
+      rotate(m, prng.between(-1, 1), prng.between(-1, 1), prng.between(0.2, 1), prng.between(10, 170));
+      translate(m, prng.between(-100, 100), prng.between(-100, 100), prng.between(-100, 100));
+    };
+    for (int i = 0; i < 6; ++i) {
+      MeshPayload m = knifeEdgeLens(20 * prng.between(0.9, 1.4), 12, 48, 4 * prng.between(0.8, 1.2), 6, 3 * prng.between(1.0, 1.5));
+      place(m);
+      limit.push_back(plan("curved-thin-limit", "knife-edge lens, wavy underside #" + std::to_string(i + 1), m, Fixture::Expect::TwoMasters));
+    }
+    for (int i = 0; i < 3; ++i) {  // control: the same wavy lens with a 1 mm rim instead of a knife edge (no zero-width column)
+      MeshPayload m = knifeEdgeLens(20 * prng.between(0.9, 1.4), 12, 48, 4 * prng.between(0.8, 1.2), 6, 4 * prng.between(1.0, 1.3), 1.0);
+      place(m);
+      limit.push_back(plan("curved-thin-limit", "thin-rim lens (1 mm rim), wavy underside #" + std::to_string(i + 1), m, Fixture::Expect::TwoMasters));
+    }
+    for (int i = 0; i < 4; ++i) {
+      MeshPayload m = knifeEdgeLens(20 * prng.between(0.9, 1.4), 12, 48, 0, 6, 4 * prng.between(1.0, 1.5));
+      place(m);
+      f.push_back(plan("curved-tangent", "knife-edge lens, flat underside #" + std::to_string(i + 1), m, Fixture::Expect::TwoMasters));
+    }
+    {
+      auto engine = createManifoldMeshEngine();
+      for (int i = 0; i < 9; ++i) {
+        const int mode = i % 3;  // 0 flat top, 1 flat bottom, 2 both
+        const SolidPtr wavy = engine->solidFromMesh(wavyPlate(20, 24, 4, 6, 3), 1e-4, "wavy plate");
+        const double cap = prng.between(4.5, 5.5), floor = prng.between(-2.5, -1.5);
+        const SolidPtr slab = engine->box({{-30, -30, mode == 1 ? floor : -20}, {30, 30, mode == 0 ? cap : (mode == 2 ? cap : 20)}});
+        const SolidPtr clipped = engine->intersect(wavy, mode == 1 ? engine->box({{-30, -30, floor}, {30, 30, 20}}) : mode == 0 ? engine->box({{-30, -30, -20}, {30, 30, cap}}) : engine->box({{-30, -30, floor}, {30, 30, cap}}));
+        (void)slab;
+        MeshPayload m = engine->meshFromSolid(clipped, {}, "clipped wavy plate");
+        place(m);
+        (mode == 2 ? limit : f).push_back(plan(mode == 2 ? "curved-thin-limit" : "curved-tangent", std::string("wavy plate clipped flat ") + (mode == 0 ? "on top" : mode == 1 ? "underneath" : "top and bottom") + " #" + std::to_string(i / 3 + 1), m, Fixture::Expect::TwoMasters));
+      }
+    }
+    runAll(f);
+    runAll(limit, false);
   }
 
   void cleanupTestCase() {

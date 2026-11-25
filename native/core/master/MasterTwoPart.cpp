@@ -492,6 +492,8 @@ struct HeightField {
   double x0 = 0, y0 = 0, dx = 1, dy = 1;
   std::vector<double> h;  // (nx + 1) * (ny + 1), index j * (nx + 1) + i
   double hMin = 0, hMax = 0, hMean = 0;
+  double minClearanceMm = kInf;  // smallest distance, over the grid vertices, from the seam to a face that bounds its column (down-facing below it, up-facing above it)
+  int touchingVertices = 0;      // grid vertices whose seam lies within 1e-6 mm of such a face (a seam tangent to a face of the product)
   double at(int i, int j) const { return h[static_cast<std::size_t>(j) * static_cast<std::size_t>(nx + 1) + static_cast<std::size_t>(i)]; }
   double xAt(int i) const { return x0 + dx * i; }
   double yAt(int j) const { return y0 + dy * j; }
@@ -669,6 +671,13 @@ HeightFieldAttempt solveHeightField(const PullTriangles& tris, const Bounds3& do
   f->hMin = *std::min_element(f->h.begin(), f->h.end());
   f->hMax = *std::max_element(f->h.begin(), f->h.end());
   f->hMean = std::accumulate(f->h.begin(), f->h.end(), 0.0) / static_cast<double>(nv);
+  for (std::size_t v = 0; v < nv; ++v) {  // how close the finished seam comes to the faces that bound each column
+    double clearance = kInf;
+    if (std::isfinite(lower[v])) clearance = std::min(clearance, f->h[v] - lower[v]);
+    if (std::isfinite(upper[v])) clearance = std::min(clearance, upper[v] - f->h[v]);
+    f->minClearanceMm = std::min(f->minClearanceMm, clearance);
+    if (clearance < 1e-6) ++f->touchingVertices;
+  }
   result.field = std::move(f);
   return result;
 }
@@ -1062,7 +1071,7 @@ BuildResult buildCandidate(IMeshGeometryEngine& engine, const MasterSeedSnapshot
     if (curved) {
       plan.seam.kind = "height-field";
       plan.seam.description = "curved parting surface z = h(x, y) along " + axisText(cand.axis) + ", " + std::to_string(cand.field->nx) + " x " + std::to_string(cand.field->ny) +
-                              " cells, spanning " + fmt(hLo) + " to " + fmt(hHi) + " mm (mean " + fmt(c) + ")";
+                              " cells, spanning " + fmt(hLo) + " to " + fmt(hHi) + " mm (mean " + fmt(c) + "); the seam keeps at least " + (std::isfinite(cand.field->minClearanceMm) ? fmt(cand.field->minClearanceMm) : std::string("(unbounded)")) + " mm from the faces that bound its columns, " + std::to_string(cand.field->touchingVertices) + " grid vertices within 1e-6 mm of one";
     } else {
       plan.seam.kind = "planar";
       plan.seam.description = "flat parting plane at " + fmt(c) + " mm along " + axisText(cand.axis) + "; seam interval width " + fmt(cand.widthMm) + " mm";
