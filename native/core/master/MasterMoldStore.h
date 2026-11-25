@@ -74,13 +74,6 @@ std::vector<MasterMoldRenderableBody> selectRenderableMasterMoldBodies(const std
 /// Halves are a preview: hidden until the user shows them.
 bool masterBodyDefaultVisible(const std::string& key);
 
-/// Keys of a model that was cut into pieces: every body and set of a piece carries the piece's id ("p:x0:master-a", set "p:x0:masters"). A model cast with
-/// one pair of masters keeps the plain keys above.
-std::string pieceBodyKey(const std::string& pieceId, const std::string& key);
-std::string pieceSetId(const std::string& pieceId, const std::string& set);
-/// The bodies of every planned piece, laid out like selectRenderableMasterMoldBodies does for one plan.
-std::vector<MasterMoldRenderableBody> selectRenderableMasterPieceBodies(const std::string& status, const std::vector<MasterPiecePlan>& pieces, const std::map<std::string, bool>& visibility);
-
 /// How much memory generating needs, for refusing the run before it starts when it cannot fit. Measured on the worker process itself (its own report of
 /// its peak working set; Release build, Intel Core i7-8550U, 16 GiB, 2026-11-24, the benchmark parts and a flared cup at three sizes):
 ///   2,640 triangles 190 MiB (a cup: curved seam, small mesh, large halves)   6,400: 49 MiB   7,680: 54 MiB
@@ -107,8 +100,6 @@ class MasterMoldStore {
   const std::string& status() const { return status_; }
   int generationVersion() const { return generationVersion_; }
   const std::shared_ptr<const MasterMoldPlan>& plan() const { return plan_; }
-  /// Empty unless the model was cut into pieces; then every piece, planned or not (plan() is the first planned one).
-  const std::shared_ptr<const std::vector<MasterPiecePlan>>& pieces() const { return pieces_; }
   const std::optional<MasterFailure>& failure() const { return failure_; }
   const std::optional<MasterMoldProgressStage>& progressStage() const { return progressStage_; }
   const std::optional<MasterMoldSummary>& summary() const { return summary_; }
@@ -141,7 +132,6 @@ class MasterMoldStore {
   std::string status_ = "unavailable";
   int generationVersion_ = 0;
   std::shared_ptr<const MasterMoldPlan> plan_;
-  std::shared_ptr<const std::vector<MasterPiecePlan>> pieces_;
   std::optional<MasterFailure> failure_;
   std::optional<MasterMoldProgressStage> progressStage_;
   std::optional<MasterMoldSummary> summary_;

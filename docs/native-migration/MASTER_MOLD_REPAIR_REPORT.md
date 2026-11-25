@@ -138,3 +138,50 @@ None has been done: no master has been printed, no half cast, no product poured.
 | Superseded Master-specific implementation removed | met (ledger); older prose documents not yet updated |
 | Measured correctness and performance reported | met for the parts listed; flower_l and some historical rows not run |
 | The duck | **not met**: reported honestly as not solved |
+
+---
+
+## V2 pass (2026-11-25): aligning with `Repair Master Mold V2.md`
+
+State: branch `feature/native-desktop-migration`, built and tested in the Release preset on this machine. Everything below is **measured** unless marked *not done*.
+
+### What the V2 directive changed
+
+V2 forbids what the previous pass (commits `c2ab0b9`, `e09def3`, `cc93cc2`) had added: a flexible-mold fallback (silicone halves, "FlexiblePeel" release checks, enclosed hollows silently cast solid), a multi-piece planner (more than two masters), a 15-minute time limit (V2: do not just raise 180 s), and the two-direction route (an additional production mode that never produced masters that release, and used 6.4 GiB / 600 s on the duck). All of it is removed. The contract is again exactly two rigid masters, or a structured failure.
+
+### Removed (and why)
+
+| Removed | Reason |
+|---|---|
+| `allowFlexibleMold`, `MasterVerification::FlexiblePeel`, seam kind `flexible-planar`, hollow dropping, inlet fallback, `bestFlexibleSeam` | V2 section 1: no flexible materials, no sacrificial fallback, no filling of enclosed hollows to obtain success |
+| `planMasterPieces`, `MasterPiecePlan`, `MasterMoldOutcome::pieces`, piece keys/sets in the store, panel and export, `master_pieces` tool, `three_spools.stl` | V2: exactly two masters, no third pieces |
+| 15-minute app timeout | Back to 180 s (V2 section 6) |
+| Two-direction route: `buildPairCandidate`, shadow-prism union, `verifySweepAlong`, pair ranking, `maxDirectionPairs`, `MasterSeam::secondAxis`, coverage `twoDirection` list | V2 section 4.1: no additional production mode; measured 600 s / 6.4 GiB on the duck and no success on any model |
+| Acceptance of up to 1 crossing triangle in 2000 | V2 section 3: no success by suppressing errors |
+
+Restored from commit `9eaf1bc` (the state before the pieces work): `AppControllerMaster.cpp`, `MasterEngine.cpp`, `MasterMoldStore.*`, `AppController.h`, `tst_master_store.cpp`, `tst_master_wire.cpp`, `tst_app_workflow.cpp`, `tst_master_twopart.cpp` (one expectation kept, see below).
+
+### Kept and changed
+
+- **Source repair (V2 section 3).** Source meshes whose only errors are self-intersections or the non-manifold edges where bodies touch are repaired on a private copy: (1) several closed bodies overlapping are merged by an exact Boolean union (nothing rebuilt); (2) otherwise the outer skin is rebuilt on a lattice. A rebuilt skin is now **accepted only if it stays within a fidelity budget of the original in both directions** (sampled bound over up to 30,000 vertices and 30,000 face centres per side, distance to the other surface; budget 0.5 % of the longest side, at least 0.2 mm). Otherwise the source is refused with the measured deviation in the message. An accepted repair puts a warning at the head of the plan. The original is never modified.
+- Early printer-fit check from the envelope alone (before the Booleans), so an oversize result fails in a moment.
+- `tst_master_twopart`: two closed boxes crossing as one mesh used to be refused; they are now merged by union and planned (the preflight still names the defect).
+
+### Measured results (Release, this machine, through the application's own bench path)
+
+| Input | Result | Time | Worker peak |
+|---|---|---|---|
+| Tubby Duck (242,884 triangles) | `no_feasible_plan`: no flat seam on 169 axes, no curved seam on the 6 most promising; census: best opposite pair traps 6.1 mm3 (0.0011 %); this is *search exhausted*, not a witnessed obstruction | 26 s | 205 MiB |
+| MBK-161 boat (127,752 triangles) | `invalid_input`: 341 triangles cross other parts of the surface; the lattice rebuild deviates 1.70 mm from the original (budget 0.85 mm), so it is not used | 99 s | 289 MiB |
+| gear_s, flower_s, cup_s, gear_m, cup_m (`build/parts`) | success, as before | 3.5 s, 2.3 s, 11 s, 50 s, 31 s | n/a |
+| Full CTest suite | 53 of 53 pass | | |
+
+The duck needs, per the census, a split with two different release directions; the old route that tried it cannot make masters that release (the interface between the halves has normals all round, so one half is always locked in its own master) and is gone. Neither the duck nor the boat is reproduced by two rigid masters under translation release; they are reported as such.
+
+### Not done from V2 (stated, not claimed)
+
+- **Independent intersection oracle and robust validator (section 3).** The preflight is unchanged: the existing triangle-pair test with float32-scaled plane tolerance, the 341-triangle verdict for the boat was *not* cross-checked with a second predicate in this pass, and legal-contact versus true-crossing classification was not re-derived. The "37-triangle" input of V2 was not available; the model that produced "3,033 triangles" was never identified.
+- **Smart parting search as specified (section 4):** the existing planner already evaluates 169 candidate axes with an exact feasible-interval for the flat seam and tries a height-field seam on the best 6; the quantile/adaptive-offset search and a recorded exploration log were not added.
+- **Structured outcome categories** (input defect repairable/ambiguous, search exhausted, witnessed obstruction, resource limit, ...) exist only partly (`invalid_input`, `no_feasible_plan`, `blocked_release`, `unresolved_verification`, `internal_error`).
+- **Fixture families, holdout set, parameterised/transformed tests, preparation pass rates, p95 latency (section 8):** not built; only the existing fixtures and the sample parts above were run.
+- Saved/reopened and exported/re-imported round trips were not re-run beyond the existing CTest suite. No physical print or cast was performed.

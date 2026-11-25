@@ -47,7 +47,7 @@ enum class MasterReleaseStage {
 };
 const char* masterReleaseStageName(MasterReleaseStage stage);
 
-enum class MasterVerification { NotRun, Verified, Blocked, Unverified, FlexiblePeel };
+enum class MasterVerification { NotRun, Verified, Blocked, Unverified };
 const char* masterVerificationName(MasterVerification v);
 
 /// One release check on the final feature-complete solids. `Verified` requires a continuous (swept, interval or conservative-bound) proof,
@@ -103,10 +103,9 @@ struct VirtualWorkingHalf {
 };
 
 struct MasterSeam {
-  std::string kind = "planar";  // planar | height-field | two-direction
+  std::string kind = "planar";  // planar | height-field
   Point3 pullAxis{0, 0, 1};     // half A pulls along +axis, half B along -axis (opposing translation)
   double planeOffsetMm = 0;     // planar: offset along pullAxis in the model frame
-  Point3 secondAxis{0, 0, 0};   // two-direction: half B leaves along this unit direction after half A left along pullAxis (zero otherwise)
   std::string description;
 };
 
@@ -152,22 +151,10 @@ struct MasterFailure {
 /// Every invariant of a successful result; empty when the plan is a valid two-master success.
 std::vector<std::string> validateMasterPlan(const MasterMoldPlan& plan);
 
-/// One piece of a model that one pair of masters could not cast and that was therefore cut up: its own two-master plan (in the piece's own frame; the cut
-/// faces are flat and solid, so the cast pieces join along them), or why none was found.
-struct MasterPiecePlan {
-  std::string id;               // "x0", "x1.y0", ... the path of cuts that produced it
-  Bounds3 bounds;               // of the piece, model frame
-  std::optional<MasterMoldPlan> plan;
-  std::string failureMessage;   // set exactly when there is no plan
-};
-
 struct MasterMoldOutcome {
   MasterOutcomeCode code = MasterOutcomeCode::InternalError;
   std::optional<MasterMoldPlan> plan;        // present exactly when code == Success
   std::optional<MasterFailure> failure;      // present exactly when code != Success
-  /// Empty for a model cast with one pair of masters. Otherwise the model was cut into pieces: every piece is listed, those that were planned with their
-  /// own plan, and `plan` is the first of them (so a consumer that knows only one pair shows that one).
-  std::vector<MasterPiecePlan> pieces;
   double elapsedMs = 0;
   bool success() const { return code == MasterOutcomeCode::Success; }
 };

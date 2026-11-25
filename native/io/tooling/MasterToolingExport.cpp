@@ -197,7 +197,7 @@ QByteArray buildManifest(const MasterExportPlan& plan, const std::vector<Written
                    {"upAxis", QStringLiteral("Z")},
                    {"coordinateFrame", QStringLiteral("each master in its own print frame: bed on z = 0, open pour face toward +Z; printFromModel maps the model frame to it")},
                    {"stlEncoding", QStringLiteral("binary, float32 coordinates, facet normals recomputed from winding")},
-                   {"seam", QJsonObject{{"kind", q(mold.seam.kind)}, {"pullAxis", pointArray(mold.seam.pullAxis)}, {"secondAxis", pointArray(mold.seam.secondAxis)}, {"planeOffsetMm", mold.seam.planeOffsetMm}, {"description", q(mold.seam.description)}}},
+                   {"seam", QJsonObject{{"kind", q(mold.seam.kind)}, {"pullAxis", pointArray(mold.seam.pullAxis)}, {"planeOffsetMm", mold.seam.planeOffsetMm}, {"description", q(mold.seam.description)}}},
                    {"masters", masters},
                    {"virtualWorkingHalves", halves},
                    {"releaseChecks", checks},

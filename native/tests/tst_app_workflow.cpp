@@ -2744,35 +2744,6 @@ class WorkflowTest : public QObject {
     QVERIFY(!app->scene()->data(app->scene()->index(0), SceneModel::SelectedRole).toBool());
   }
 
-  void aModelNoRigidSplitCanReleaseIsPlannedAsAFlexibleMoldAndExported() {
-    // Three spools with axes along x, y and z joined by bars: every release axis is blocked by one of them, so no rigid pair of masters exists. The app plans a
-    // flexible mold instead, says so in the summary and the warnings, and exports the usual pair of masters.
-    auto app = makeApp();
-    app->importStlFile(QStringLiteral(CRAFT_REPO_ROOT "/native/tests/fixtures/models/three_spools.stl"));
-    QVERIFY(waitFor([&] { return app->modelPhase() == "ready"; }));
-    QTemporaryDir out;
-    QVERIFY(out.isValid());
-    QSignalSpy finished(app.get(), &AppController::exportFinished);
-
-    app->generateMasterMold();
-    QVERIFY(waitFor([&] { return app->masterMold().value("status").toString() != "generating" && !app->busy(); }, 180000));
-    QCOMPARE(app->masterMold().value("status").toString(), QStringLiteral("current"));
-    const QVariantMap panel = app->masterMold();
-    QCOMPARE(panel.value("pieceCount").toInt(), 0);
-    QCOMPARE(panel.value("masterCount").toInt(), 2);
-    QVERIFY(panel.value("summaryLines").toStringList().join("\n").contains("Flexible mold"));
-    QVERIFY(panel.value("warnings").toStringList().first().contains("FLEXIBLE"));
-    QCOMPARE(panel.value("sets").toList().size(), 2);
-
-    app->exportMasterToolingTo(out.filePath("export"));
-    QVERIFY(waitFor([&] { return finished.count() == 1; }, 120000));
-    QVERIFY2(finished.at(0).at(0).toBool(), qPrintable(finished.at(0).at(1).toString()));
-    const QDir root(out.filePath("export"));
-    const QStringList folders = root.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
-    QCOMPARE(folders.size(), 1);
-    QCOMPARE(QDir(root.filePath(folders.first())).entryList({"*.stl"}).size(), 2);
-  }
-
   void masterToolingExportWritesEveryCurrentPieceAndRefusesStaleOnes() {
     auto app = makeApp();
     app->importStlFile(bracket());

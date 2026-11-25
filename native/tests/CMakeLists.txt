@@ -336,9 +336,3 @@ add_executable(probe_selfx probe_selfx.cpp)
 target_link_libraries(probe_selfx PRIVATE craft_mold craft_core craft_io)
 target_include_directories(probe_selfx PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 craft_target_defaults(probe_selfx)
-
-# Development tool (not registered with CTest): plans masters for an STL, cutting it into pieces when one pair of masters cannot cast it.
-add_executable(master_pieces master_pieces.cpp)
-target_link_libraries(master_pieces PRIVATE craft_mold craft_mesh_manifold craft_core craft_io)
-target_include_directories(master_pieces PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-craft_target_defaults(master_pieces)

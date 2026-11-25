@@ -35,7 +35,6 @@ struct CoverageAnalysis {
   DirectionPairCoverage best;               // least trapped volume over all pairs (a pair of one direction twice is the single-axis case)
   DirectionPairCoverage bestOpposing;       // best pair of opposite directions: the planar and curved seams' territory
   std::vector<DirectionPairCoverage> opposing;  // the least-trapped opposite pairs, at least 4 degrees apart, best first (at most 12)
-  std::vector<DirectionPairCoverage> twoDirection;  // pairs that trap (almost) nothing, best first (up to 600)
   Point3 trappedCentroid;                   // of the best pair's trapped voxels
   Bounds3 trappedBounds;
   int trappedComponents = 0;                // connected pockets of the best pair's trapped voxels

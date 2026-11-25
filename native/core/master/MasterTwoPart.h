@@ -52,20 +52,4 @@ PlanarAxisEvaluation evaluatePlanarAxis(const std::vector<float>& positions, con
 /// `seed` must carry world-space positions (worldMeshFromSnapshot). Throws CodedError("cancelled") when `hooks.cancel` is set.
 MasterMoldOutcome planTwoPartMasters(IMeshGeometryEngine& engine, const MasterSeedSnapshot& seed, const MasterProcessProfile& profile = MasterProcessProfile{},
                                      const MasterMoldEngineHooks& hooks = {});
-
-/// One piece of an object that had to be cut up, with the outcome of planning its own pair of masters.
-struct MasterPiece {
-  std::string id;           // "whole" or a path of cuts such as "x0.y1"
-  MasterSeedSnapshot seed;  // the piece's own source mesh (world space)
-  Bounds3 bounds;
-  int depth = 0;            // number of cuts that produced it
-  MasterMoldOutcome outcome;
-};
-
-/// Plans masters for an object that a single pair of masters cannot cast. The whole object is tried first (with the repairs and the flexible fallback); a piece that fails
-/// is cut in two across its longest side and each half is planned in turn, down to
-/// `maxDepth` cuts, and stops starting new pieces once `budgetMs` has passed (0 = no limit); pieces left unplanned say so. The pieces that succeed each carry a complete pair of masters; the ones that still fail are returned with their failure. A cut face is
-/// flat and solid, so the cast pieces can be joined back along their cut faces. Throws CodedError("cancelled") when `hooks.cancel` is set.
-std::vector<MasterPiece> planMasterPieces(IMeshGeometryEngine& engine, const MasterSeedSnapshot& seed, const MasterProcessProfile& profile = MasterProcessProfile{},
-                                          const MasterMoldEngineHooks& hooks = {}, int maxDepth = 4, double budgetMs = 0);
 }  // namespace craft

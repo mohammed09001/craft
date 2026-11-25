@@ -721,7 +721,6 @@ struct Candidate {
   double widthMm;
   std::shared_ptr<const HeightField> field;  // curved seam: h(x, y) in the frame of `axis`; null for a flat seam
   std::optional<V3> pairB;                   // two release directions: half B leaves along this model-frame direction after half A left along `axis`
-  bool flexible = false;                      // the halves are cast in flexible material and peeled: no release sweep may fail the plan, enclosed hollows are filled
 };
 
 struct BuildResult {
@@ -952,25 +951,6 @@ BuildResult buildCandidate(IMeshGeometryEngine& engine, const MasterSeedSnapshot
       wa = engine.subtract(engine.subtract(envBox, underSeam), part);
     }
 
-    // Flexible mold: mold material that is enclosed (a hollow inside the product, or a sliver the Boolean left) cannot be reached by the halves; only the body
-    // that touches the outside of the block is kept, so the product is cast solid where it had an enclosed hollow.
-    double hollowFilledMm3 = 0;
-    std::vector<SolidPtr> filledHollows;  // the enclosed mold the halves cannot reach: part of the product as cast
-    if (cand.flexible) {
-      for (SolidPtr* half : {&wa, &wb}) {
-        const std::vector<SolidPtr> shells = engine.decompose(*half);
-        if (shells.size() < 2) continue;
-        std::size_t best = 0;
-        for (std::size_t i = 1; i < shells.size(); ++i)
-          if (std::fabs(shells[i]->volume()) > std::fabs(shells[best]->volume())) best = i;
-        for (std::size_t i = 0; i < shells.size(); ++i)
-          if (i != best) {
-            hollowFilledMm3 += std::fabs(shells[i]->volume());
-            filledHollows.push_back(shells[i]);
-          }
-        *half = shells[best];
-      }
-    }
 
     // Final-cast inlet: a vertical channel from just under the highest level of the part up through the top of half A.
     const MeshPayload partMesh = exportMesh(engine, part, "Mesh export");
@@ -979,12 +959,6 @@ BuildResult buildCandidate(IMeshGeometryEngine& engine, const MasterSeedSnapshot
     // The channel's base disc must lie wholly inside the product. Then everything directly below any point of the channel is product or channel, so the
     // channel can never form a blind pocket that catches half A as it lifts (the master's inlet post would otherwise have an underside).
     std::optional<Inlet> inlet = findInlet(engine, part, partMesh, apexZ, extent, sprueR, hooks);
-    if (!inlet && cand.flexible) {  // a flexible half can be peeled off a blind pocket: the channel may end in the surface at the highest point of the product
-      std::size_t top = 0;
-      for (std::size_t i = 1; i < partMesh.vertexCount(); ++i)
-        if (partMesh.positions[3 * i + 2] > partMesh.positions[3 * top + 2]) top = i;
-      inlet = Inlet{partMesh.positions[3 * top], partMesh.positions[3 * top + 1], apexZ - 0.3 * std::min(sprueR, 1.5), std::min(sprueR, 1.5)};
-    }
     if (!inlet) return {std::nullopt, failureOf(MasterOutcomeCode::NoFeasiblePlan, MasterReleaseStage::None, "no point near the top of the product can hold a final-cast inlet channel whose base lies wholly inside the product.")};
     const double ax = inlet->x, ay = inlet->y, sprueRActual = inlet->radius;
     const SolidPtr sprue = engine.cylinder(sprueRActual, env.max.z - inlet->baseZ + 1.0, 32, {0, 0, 1}, {ax, ay, inlet->baseZ});
@@ -1061,10 +1035,6 @@ BuildResult buildCandidate(IMeshGeometryEngine& engine, const MasterSeedSnapshot
       plan.seam.kind = "planar";
       plan.seam.description = "flat parting plane at " + fmt(c) + " mm along " + axisText(cand.axis) + "; seam interval width " + fmt(cand.widthMm) + " mm";
     }
-    if (cand.flexible) {
-      plan.seam.kind = "flexible-planar";
-      plan.seam.description = "flat parting plane at " + fmt(c) + " mm along " + axisText(cand.axis) + " for halves cast in flexible mold-making material (silicone) and peeled off";
-    }
     MasterBuild* builds[2] = {&mA, &mB};
     Geometry* halves[2] = {&A, &B};
     for (int i = 0; i < 2; ++i) {
@@ -1086,8 +1056,7 @@ BuildResult buildCandidate(IMeshGeometryEngine& engine, const MasterSeedSnapshot
     // ---- release verification on the final solids ----
     throwIfCancelled(hooks);
     emit("verifying_release", "sweeping each release motion over the final solids");
-    double sliding = 0, peelMm3 = 0;
-    int peelUnmeasured = 0;
+    double sliding = 0;
     const Point3 up = toPoint(cand.axis), down = toPoint(scaled(cand.axis, -1));
     const auto record = [&](MasterReleaseStage stage, MasterToolId subject, const Point3& dir, const SweepOutcome& s, const std::string& what) -> std::optional<MasterFailure> {
       MasterReleaseCheck chk;
@@ -1100,15 +1069,7 @@ BuildResult buildCandidate(IMeshGeometryEngine& engine, const MasterSeedSnapshot
       chk.note = what + ": " + std::to_string(s.opposingFaces) + " opposing face(s)" + (s.slidingAreaMm2 > 0 ? ", " + fmt(s.slidingAreaMm2) + " mm^2 zero-draft sliding contact" : "") +
                  (s.note.empty() ? "" : "; " + s.note);
       sliding += s.slidingAreaMm2;
-      if (cand.flexible && (s.verification == MasterVerification::Blocked || s.verification == MasterVerification::Unverified)) {
-        // Cast in flexible material the half is peeled over what a rigid one would be blocked by: the check records how much, it does not fail the plan.
-        chk.verification = MasterVerification::FlexiblePeel;
-        chk.method = "flexible-peel (translation sweep measured as the volume the flexible half must stretch over; not a rigid release)";
-        peelMm3 += s.overlapMm3;
-        if (s.verification == MasterVerification::Unverified) ++peelUnmeasured;  // too many faces for the sweep budget: the stretch was not measured
-      }
       plan.releaseChecks.push_back(chk);
-      if (cand.flexible && chk.verification == MasterVerification::FlexiblePeel) return std::nullopt;
       if (s.verification == MasterVerification::Blocked) return failureOf(MasterOutcomeCode::BlockedRelease, stage, what + " is blocked: " + s.note);
       if (s.verification == MasterVerification::Unverified) return failureOf(MasterOutcomeCode::UnresolvedVerification, stage, what + " could not be certified: " + s.note);
       return std::nullopt;
@@ -1136,9 +1097,7 @@ BuildResult buildCandidate(IMeshGeometryEngine& engine, const MasterSeedSnapshot
     const Bounds3 region = boundsFromCorners(pb.min.x - 1, pb.min.y - 1, pb.min.z - 1, pb.max.x + 1, pb.max.y + 1, pb.max.z + 1);
     const SolidPtr regionBox = engine.box(region);
     const SolidPtr recon = engine.intersect(engine.subtract(envBox, engine.unionOf({wa, wb})), regionBox);
-    std::vector<SolidPtr> referenceParts{part, sprue};
-    referenceParts.insert(referenceParts.end(), filledHollows.begin(), filledHollows.end());
-    const SolidPtr reference = engine.intersect(engine.unionOf(referenceParts), regionBox);
+    const SolidPtr reference = engine.intersect(engine.unionOf({part, sprue}), regionBox);
     const SolidPtr reconOnly = engine.subtract(recon, reference), referenceOnly = engine.subtract(reference, recon);
     const double xorVolume = (reconOnly->isEmpty() ? 0 : reconOnly->volume()) + (referenceOnly->isEmpty() ? 0 : referenceOnly->volume());
     plan.fidelity.toleranceMm = profile.fidelityToleranceMm;
@@ -1202,13 +1161,6 @@ BuildResult buildCandidate(IMeshGeometryEngine& engine, const MasterSeedSnapshot
         "The working-mold material, the master print material and the final cast material are three separate roles; none is assumed flexible."};
     if (curved) plan.residualUncertainty.push_back("The parting surface is a piecewise-linear height field on a " + std::to_string(cand.field->nx) + " x " + std::to_string(cand.field->ny) + " grid; its release was verified on the built solids, but the seam leaves a faceted line on the cast product.");
     plan.fingerprint = "master-plan:" + finishHash(hashText(seed.seedId + "|" + seed.sourceGeometryVersion + "|" + axisText(cand.axis) + "|" + fmt(c) + "|" + fmt(mA.fillVolume) + "|" + fmt(mB.fillVolume)));
-    if (cand.flexible) {
-      plan.warnings.insert(plan.warnings.begin(), "No pair of rigid halves can be pulled off this model along one direction, so this is a FLEXIBLE mold: cast the two working-mold halves in flexible mold-making material (silicone, about Shore A 20 to 40) and peel them off the masters and the product. The halves are not certified as rigid releases; " +
-                                                      (peelUnmeasured > 0 ? "how far they must stretch could not be measured for " + std::to_string(peelUnmeasured) + " of the 6 release motions (too many faces for the sweep), and for the others it is " + fmt(peelMm3) + " mm^3 of sweep volume." : "the sweep volume they must stretch over is " + fmt(peelMm3) + " mm^3."));
-      if (hollowFilledMm3 > 0)
-        plan.warnings.push_back(fmt(hollowFilledMm3) + " mm^3 of mold enclosed inside the product (a hollow with no opening, or a sliver) cannot be reached by either half: the product is cast solid there. A hollow product needs a removable core, which this plan does not make.");
-      plan.residualUncertainty.push_back("Flexible mold: how far the silicone halves can stretch over the undercuts, and whether the cast product survives being peeled out, is not modelled.");
-    }
     result.plan = std::move(plan);
   } catch (const CodedError& error) {
     if (error.code() == "cancelled") throw;
@@ -1330,447 +1282,6 @@ std::string bodyVolumes(const MeshPayload& m) {
   return out;
 }
 
-// --- two release directions ------------------------------------------------------------------------------------------------------------------------------
-//
-// Half A leaves first along a, then half B along b, where b need not oppose a. A is every mold point whose +a ray meets no product: everything above the
-// product's upper envelope along a. B is the rest, the shadow of the product along a, and is removed once A is gone, so only the product is in its way. The
-// census (MasterCoverage) says whether anything is blocked along both; the sweeps below say it again on the built solids.
-//
-// The shadow is the union of the downward prisms of every up-facing face (a point has product above it exactly when it lies under some up-facing face).
-// Beside the product the two halves meet on a flat ledge (a slab under everything, thicker than the keys are tall), so the registration keys stand
-// vertically across it as in the flat design; under the product the meeting surface is the vertical skirt of the shadow, which only slides.
-
-Affine inverseOf(const Frame& f) {  // maps the frame's coordinates back: columns are the rows of f
-  Affine a;
-  for (int col = 0; col < 3; ++col)
-    for (int r = 0; r < 3; ++r) a.m[static_cast<std::size_t>(col * 3 + r)] = f.row[col][r];
-  return a;
-}
-
-/// Continuous collision of `moving` sliding along the unit direction `d` (any direction) against fixed meshes: everything is turned so that d is +Z.
-SweepOutcome verifySweepAlong(IMeshGeometryEngine& engine, const SolidPtr& moving, const MeshPayload& movingMesh, const V3& d, const std::vector<const MeshPayload*>& obstacles,
-                              const MasterProcessProfile& profile, double toleranceMm, double reachMm) {
-  if (std::fabs(d[0]) < 1e-12 && std::fabs(d[1]) < 1e-12 && d[2] > 0) return verifySweep(engine, moving, movingMesh, 1, obstacles, profile, toleranceMm, reachMm);
-  const Frame f = frameForAxis(d);
-  const SolidPtr turned = engine.transform(moving, fromFrame(f).m);
-  const auto turn = [&](const V3& p) { return f.apply(p); };
-  const MeshPayload turnedMesh = mapMesh(movingMesh, turn);
-  std::vector<MeshPayload> turnedObstacles;
-  turnedObstacles.reserve(obstacles.size());
-  for (const MeshPayload* o : obstacles) turnedObstacles.push_back(mapMesh(*o, turn));
-  std::vector<const MeshPayload*> pointers;
-  for (const MeshPayload& o : turnedObstacles) pointers.push_back(&o);
-  return verifySweep(engine, turned, turnedMesh, 1, pointers, profile, toleranceMm, reachMm);
-}
-
-/// Builds, inverts and verifies a pair of release directions (cand.axis for A, cand.pairB for B). Never throws except for cancellation.
-constexpr double kShadowCrackFactor = 0.0;  // the shadow is widened by this many kernel tolerances
-
-struct ShadowStats {
-  int upFaces = 0, built = 0, skipped = 0;
-  double prismMs = 0, unionMs = 0;
-  std::size_t triangles = 0;
-};
-
-/// The shadow of a product along -Z: every point that lies below some point of the product, down to `floorZ`. A point is in it exactly when it is under one
-/// of the product's up-facing faces, so it is the union of one downward prism per such face. Each prism is widened sideways by `dilationMm` (a few
-/// micrometres, the top keeps the face's own heights): where two parts of the product touch along an edge the shadow's silhouette walls would otherwise
-/// meet in a line and leave a zero-width crack that the mold half around them pinches into. Prisms are ordered along a space-filling curve so that the
-/// batches that are united first are compact and cheap.
-SolidPtr buildShadow(IMeshGeometryEngine& engine, const MeshPayload& partMesh, double floorZ, double toleranceMm, double dilationMm, const MasterMoldEngineHooks& hooks,
-                     ShadowStats& stats, std::string& why) {
-  using Clock = std::chrono::steady_clock;
-  const auto t0 = Clock::now();
-  struct Face { std::array<V3, 3> p; std::uint64_t key; };
-  std::vector<Face> faces;
-  Bounds3 box = {{kInf, kInf, kInf}, {-kInf, -kInf, -kInf}};
-  for (std::size_t t = 0; t < partMesh.triangleCount(); ++t) {
-    Face f;
-    for (int k = 0; k < 3; ++k) {
-      const std::size_t vi = partMesh.indices[3 * t + static_cast<std::size_t>(k)];
-      f.p[static_cast<std::size_t>(k)] = {partMesh.positions[3 * vi], partMesh.positions[3 * vi + 1], partMesh.positions[3 * vi + 2]};
-    }
-    const double nz = (f.p[1][0] - f.p[0][0]) * (f.p[2][1] - f.p[0][1]) - (f.p[1][1] - f.p[0][1]) * (f.p[2][0] - f.p[0][0]);
-    if (nz <= 1e-12) continue;  // only faces that look up
-    for (const V3& q : f.p) for (int a = 0; a < 2; ++a) { box.min[a] = std::min(box.min[a], q[static_cast<std::size_t>(a)]); box.max[a] = std::max(box.max[a], q[static_cast<std::size_t>(a)]); }
-    faces.push_back(f);
-  }
-  stats.upFaces = static_cast<int>(faces.size());
-  const auto spread = [](std::uint32_t v) {  // 16 bits -> every other bit
-    std::uint64_t x = v & 0xFFFF;
-    x = (x | (x << 8)) & 0x00FF00FF; x = (x | (x << 4)) & 0x0F0F0F0F; x = (x | (x << 2)) & 0x33333333; x = (x | (x << 1)) & 0x55555555;
-    return x;
-  };
-  const double w = std::max(1e-9, box.max.x - box.min.x), d = std::max(1e-9, box.max.y - box.min.y);
-  for (Face& f : faces) {
-    const double cx = (f.p[0][0] + f.p[1][0] + f.p[2][0]) / 3, cy = (f.p[0][1] + f.p[1][1] + f.p[2][1]) / 3;
-    f.key = spread(static_cast<std::uint32_t>(std::clamp((cx - box.min.x) / w, 0.0, 1.0) * 65535)) | (spread(static_cast<std::uint32_t>(std::clamp((cy - box.min.y) / d, 0.0, 1.0) * 65535)) << 1);
-  }
-  std::sort(faces.begin(), faces.end(), [](const Face& a, const Face& b) { return a.key < b.key; });
-
-  std::vector<SolidPtr> level, next;
-  for (std::size_t fi = 0; fi < faces.size(); ++fi) {
-    if ((fi & 0x3FFF) == 0) throwIfCancelled(hooks);
-    const std::array<V3, 3>& p = faces[fi].p;
-    std::array<std::array<double, 2>, 3> normal;  // outward normal of edge i -> i+1 (the face is counter-clockwise seen from above)
-    for (std::size_t i = 0; i < 3; ++i) {
-      const std::size_t j = (i + 1) % 3;
-      const double dx = p[j][0] - p[i][0], dy = p[j][1] - p[i][1], len = std::hypot(dx, dy);
-      normal[i] = len > 0 ? std::array<double, 2>{dy / len, -dx / len} : std::array<double, 2>{0, 0};
-    }
-    MeshPayload m;
-    std::array<std::array<double, 2>, 3> q;
-    for (std::size_t i = 0; i < 3; ++i) {
-      const auto& nPrev = normal[(i + 2) % 3];
-      const auto& nNext = normal[i];
-      const double denom = std::max(0.25, 1.0 + nPrev[0] * nNext[0] + nPrev[1] * nNext[1]);  // a very sharp corner is bevelled rather than mitred far out
-      q[i] = {p[i][0] + dilationMm * (nPrev[0] + nNext[0]) / denom, p[i][1] + dilationMm * (nPrev[1] + nNext[1]) / denom};
-    }
-    for (std::size_t i = 0; i < 3; ++i) m.positions.insert(m.positions.end(), {static_cast<float>(q[i][0]), static_cast<float>(q[i][1]), static_cast<float>(p[i][2])});
-    for (std::size_t i = 0; i < 3; ++i) m.positions.insert(m.positions.end(), {static_cast<float>(q[i][0]), static_cast<float>(q[i][1]), static_cast<float>(floorZ)});
-    m.indices = {0, 1, 2, 3, 5, 4, 0, 3, 4, 0, 4, 1, 1, 4, 5, 1, 5, 2, 2, 5, 3, 2, 3, 0};
-    if (analyzeSolidBody(m).volumeMm3 < 0)
-      for (std::size_t i = 0; i < m.indices.size(); i += 3) std::swap(m.indices[i + 1], m.indices[i + 2]);
-    try {
-      level.push_back(engine.solidFromMesh(m, toleranceMm, "Shadow prism"));
-    } catch (const CodedError& error) {
-      if (error.code() == "cancelled") throw;
-      ++stats.skipped;
-    }
-  }
-  stats.built = static_cast<int>(level.size());
-  stats.prismMs = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
-  if (level.empty() || stats.skipped * 2000 > static_cast<int>(level.size())) {
-    why = "the shadow of the product could not be built (" + std::to_string(stats.skipped) + " faces were unusable).";
-    return nullptr;
-  }
-  const auto t1 = Clock::now();
-  while (level.size() > 1) {
-    throwIfCancelled(hooks);
-    next.clear();
-    for (std::size_t i = 0; i < level.size(); i += 64) {
-      std::vector<SolidPtr> chunk(level.begin() + static_cast<std::ptrdiff_t>(i), level.begin() + static_cast<std::ptrdiff_t>(std::min(level.size(), i + 64)));
-      next.push_back(chunk.size() == 1 ? chunk[0] : engine.unionOf(chunk));
-    }
-    level.swap(next);
-  }
-  stats.triangles = level.front()->triangleCount();  // forces the lazy Boolean tree to be evaluated, so the time below is the real cost
-  stats.unionMs = std::chrono::duration<double, std::milli>(Clock::now() - t1).count();
-  stats.triangles = level.front()->triangleCount();
-  return level.front();
-}
-
-BuildResult buildPairCandidate(IMeshGeometryEngine& engine, const MasterSeedSnapshot& seed, const MasterProcessProfile& profile, const Candidate& cand, double toleranceMm, double reachMm,
-                               const MasterMoldEngineHooks& hooks, const std::function<void(const char*, const std::string&)>& emit) {
-  BuildResult result;
-  try {
-    const Frame frame = frameForAxis(cand.axis);
-    const MeshPayload pullMesh = rotatedMesh(seed.sourceMesh.positions, seed.sourceMesh.indices, frame);
-    const SolidPtr part = engine.solidFromMesh(pullMesh, toleranceMm, "Mesh preparation");
-    const Bounds3 pb = part->bounds();
-    const double extent = std::max({pb.max.x - pb.min.x, pb.max.y - pb.min.y, pb.max.z - pb.min.z});
-    const double wall = workingWallFor(profile, pb);
-    const double sprueR = profile.sprueRadiusMm.value_or(std::clamp(0.04 * extent, 3.0, 8.0));
-    const double keyR = profile.keyRadiusMm, keyH = profile.keyHeightMm, clr = profile.keyClearanceMm;
-    const V3 bModel = *cand.pairB;
-    const V3 bA = unit(frame.apply(bModel));  // the second direction in the frame where the first is +Z
-    const Frame fb = frameForAxis(bA);        // a-frame -> b-frame
-    const Affine toB = fromFrame(fb), fromB = inverseOf(fb);
-
-    // ---- the mold block: inside both boxes, so every half has a flat outer face across its own release direction ----
-    throwIfCancelled(hooks);
-    emit("building_working_halves", "building the shadow of the product and the two halves around it");
-    Bounds3 pbB = {{kInf, kInf, kInf}, {-kInf, -kInf, -kInf}};
-    for (std::size_t i = 0; i < pullMesh.vertexCount(); ++i) {
-      const V3 q = fb.apply({pullMesh.positions[3 * i], pullMesh.positions[3 * i + 1], pullMesh.positions[3 * i + 2]});
-      for (int a = 0; a < 3; ++a) {
-        pbB.min[a] = std::min(pbB.min[a], q[static_cast<std::size_t>(a)]);
-        pbB.max[a] = std::max(pbB.max[a], q[static_cast<std::size_t>(a)]);
-      }
-    }
-    const Bounds3 env = boundsFromCorners(pb.min.x - wall, pb.min.y - wall, pb.min.z - wall, pb.max.x + wall, pb.max.y + wall, pb.max.z + wall);
-    const Bounds3 envB = boundsFromCorners(pbB.min.x - wall, pbB.min.y - wall, pbB.min.z - wall, pbB.max.x + wall, pbB.max.y + wall, pbB.max.z + wall);
-    const SolidPtr envSolid = engine.intersect(engine.box(env), engine.transform(engine.box(envB), fromB.m));
-    const double slabT = std::min(keyH + clr + 4.0, wall - 1.5);
-    if (slabT < keyH + clr + 1.5) return {std::nullopt, failureOf(MasterOutcomeCode::NoFeasiblePlan, MasterReleaseStage::None, "the working-mold margin is too small for the registration keys on a ledge.")};
-    const double ledgeZ = env.min.z + slabT;
-    if (pb.min.z < ledgeZ + 1.0) return {std::nullopt, failureOf(MasterOutcomeCode::InternalError, MasterReleaseStage::None, "the ledge reaches the product.")};
-
-    // ---- the shadow of the product along a ----
-    const MeshPayload partMesh = exportMesh(engine, part, "Mesh export");
-    const double floorZ = env.min.z - 1.0;
-    ShadowStats shadowStats;
-    std::string shadowWhy;
-    const SolidPtr shadowOfProduct = buildShadow(engine, partMesh, floorZ, toleranceMm, std::max(kShadowCrackFactor * toleranceMm, 1e-4 * extent), hooks, shadowStats, shadowWhy);
-    if (!shadowOfProduct) return {std::nullopt, failureOf(MasterOutcomeCode::InternalError, MasterReleaseStage::None, shadowWhy)};
-    std::fprintf(stderr, "SHADOW tol %g dilation %g: %d up faces, %d prisms (%d skipped), prisms %.1f s, union %.1f s, %zu triangles\n", toleranceMm, std::max(kShadowCrackFactor * toleranceMm, 1e-4 * extent),
-                 shadowStats.upFaces, shadowStats.built, shadowStats.skipped, shadowStats.prismMs / 1000, shadowStats.unionMs / 1000, shadowStats.triangles);
-    const SolidPtr slab = engine.box(boundsFromCorners(env.min.x - 1, env.min.y - 1, env.min.z - 1, env.max.x + 1, env.max.y + 1, ledgeZ));
-    const SolidPtr shadow = engine.unionOf({shadowOfProduct, slab});
-    SolidPtr wb = engine.subtract(engine.intersect(shadow, envSolid), part);
-    SolidPtr wa = engine.subtract(envSolid, shadow);  // the product lies inside its own shadow
-
-    // ---- inlet through the top of half A, keys across the ledge ----
-    double apexZ = -kInf;
-    for (std::size_t i = 0; i < partMesh.vertexCount(); ++i) apexZ = std::max(apexZ, partMesh.positions[3 * i + 2]);
-    const std::optional<Inlet> inlet = findInlet(engine, part, partMesh, apexZ, extent, sprueR, hooks);
-    if (!inlet) return {std::nullopt, failureOf(MasterOutcomeCode::NoFeasiblePlan, MasterReleaseStage::None, "no point near the top of the product can hold a final-cast inlet channel whose base lies wholly inside the product.")};
-    const double ax = inlet->x, ay = inlet->y, sprueRActual = inlet->radius;
-    const SolidPtr sprue = engine.cylinder(sprueRActual, env.max.z - inlet->baseZ + 1.0, 32, {0, 0, 1}, {ax, ay, inlet->baseZ});
-    const double keyMargin = keyR + clr + 1.0;
-    V3 keyXY[3];
-    {
-      // Valid key places: on the ledge, wholly inside both release boxes, and clear of the product's footprint so that the column above is half A's.
-      std::vector<std::pair<double, double>> valid;
-      constexpr int kLattice = 40;
-      for (int i = 0; i < kLattice; ++i)
-        for (int j = 0; j < kLattice; ++j) {
-          const double x = env.min.x + (env.max.x - env.min.x) * (i + 0.5) / kLattice, y = env.min.y + (env.max.y - env.min.y) * (j + 0.5) / kLattice;
-          const V3 q = fb.apply({x, y, ledgeZ});
-          const bool insideB = q[0] >= envB.min.x + keyMargin && q[0] <= envB.max.x - keyMargin && q[1] >= envB.min.y + keyMargin && q[1] <= envB.max.y - keyMargin &&
-                               q[2] >= envB.min.z + keyMargin && q[2] <= envB.max.z - keyMargin;
-          const bool insideA = x >= env.min.x + keyMargin && x <= env.max.x - keyMargin && y >= env.min.y + keyMargin && y <= env.max.y - keyMargin;
-          const bool clearOfProduct = x < pb.min.x - keyMargin || x > pb.max.x + keyMargin || y < pb.min.y - keyMargin || y > pb.max.y + keyMargin;
-          if (insideA && insideB && clearOfProduct) valid.push_back({x, y});
-        }
-      // Three places far apart and not in a line: the two farthest apart, then the one that makes the largest triangle.
-      double best = 0;
-      std::size_t ia = 0, ib = 0;
-      for (std::size_t i = 0; i < valid.size(); ++i)
-        for (std::size_t j = i + 1; j < valid.size(); ++j) {
-          const double d = std::hypot(valid[i].first - valid[j].first, valid[i].second - valid[j].second);
-          if (d > best) { best = d; ia = i; ib = j; }
-        }
-      double bestArea = 0;
-      std::size_t ic = 0;
-      for (std::size_t k = 0; k < valid.size(); ++k) {
-        const double area = std::fabs((valid[ib].first - valid[ia].first) * (valid[k].second - valid[ia].second) - (valid[ib].second - valid[ia].second) * (valid[k].first - valid[ia].first)) / 2;
-        if (area > bestArea) { bestArea = area; ic = k; }
-      }
-      if (valid.size() < 3 || bestArea < 4 * keyMargin * keyMargin)
-        return {std::nullopt, failureOf(MasterOutcomeCode::NoFeasiblePlan, MasterReleaseStage::None, "no room for three registration keys on the ledge inside both release boxes (" + std::to_string(valid.size()) + " usable places).")};
-      keyXY[0] = {valid[ia].first, valid[ia].second, 0};
-      keyXY[1] = {valid[ib].first, valid[ib].second, 0};
-      keyXY[2] = {valid[ic].first, valid[ic].second, 0};
-    }
-    const auto cyl = [&](double r, double z0, double z1, const V3& xy) { return engine.cylinder(r, z1 - z0, 32, {0, 0, 1}, {xy[0], xy[1], z0}); };
-    wa = engine.subtract(wa, sprue);
-    wa = engine.subtract(wa, cyl(keyR + clr, ledgeZ - 0.1, ledgeZ + keyH + clr, keyXY[2]));
-    wa = engine.unionOf({wa, cyl(keyR, ledgeZ - keyH, ledgeZ + 0.5, keyXY[0]), cyl(keyR, ledgeZ - keyH, ledgeZ + 0.5, keyXY[1])});
-    wb = engine.subtract(wb, cyl(keyR + clr, ledgeZ - keyH - clr, ledgeZ + 0.1, keyXY[0]));
-    wb = engine.subtract(wb, cyl(keyR + clr, ledgeZ - keyH - clr, ledgeZ + 0.1, keyXY[1]));
-    wb = engine.unionOf({wb, cyl(keyR, ledgeZ - 0.5, ledgeZ + keyH, keyXY[2])});
-    if (wa->isEmpty() || wb->isEmpty() || !wa->isValid() || !wb->isValid())
-      return {std::nullopt, failureOf(MasterOutcomeCode::InternalError, MasterReleaseStage::None, "the working-mold Boolean construction produced an empty or invalid half.")};
-    Geometry A{"Working half A", wa, exportMesh(engine, wa, "Working half A"), {}}, B{"Working half B", wb, exportMesh(engine, wb, "Working half B"), {}};
-    int dustBodies = 0;
-    double dustVolume = 0;
-    // A Boolean can leave dust: separate shells a millionth of a cubic millimetre in volume, far below every tolerance of the plan. They are dropped
-    // (not rebuilt from a mesh, which would repair the rest too), counted and reported. A shell of 1e-3 mm^3 or more is never dropped.
-    for (Geometry* g : {&A, &B}) {
-      SolidPtr& half = g == &A ? wa : wb;
-      const std::vector<SolidPtr> shells = engine.decompose(half);
-      if (shells.size() < 2) continue;
-      std::vector<SolidPtr> keep;
-      double dropped = 0;
-      for (const SolidPtr& shell : shells) {
-        if (std::fabs(shell->volume()) < 1e-3) dropped += std::fabs(shell->volume());
-        else keep.push_back(shell);
-      }
-      if (keep.empty() || keep.size() == shells.size()) continue;
-      dustBodies += static_cast<int>(shells.size() - keep.size());
-      dustVolume += dropped;
-      half = keep.size() == 1 ? keep.front() : engine.unionOf(keep);
-      g->solid = half;
-      g->mesh = exportMesh(engine, half, "Dust removal");
-    }
-    // The Boolean can leave micro-slivers a few micrometres across where the product's faces meet the shadow's walls; two of their corners then coincide in
-    // the exported mesh and the surface touches itself along an edge although the kernel's solid is valid. Each such place is fused with a tiny ball of
-    // material (under a tenth of a millimetre, far below the print resolution), which makes the neck an ordinary thick part of the surface; the half is then
-    // judged again, and kept only if it is now one closed solid.
-    for (Geometry* g : {&A, &B}) {
-      g->facts = analyzeSolidBody(g->mesh);
-      if (g->facts.componentCount == 1 && g->facts.watertight && g->facts.manifold && g->facts.volumeMm3 > 0) continue;
-      SolidPtr& half = g == &A ? wa : wb;
-      try {
-        const std::vector<V3> pinches = pinchPoints(g->mesh, 4000);
-        if (pinches.empty()) continue;
-        std::vector<SolidPtr> parts{half};
-        for (const V3& p : pinches) parts.push_back(engine.sphere(5e-4 * extent, 12, toPoint(p)));
-        const SolidPtr healed = engine.unionOf(parts);
-        if (!healed || !healed->isValid() || healed->isEmpty()) continue;
-        MeshPayload mesh = exportMesh(engine, healed, "Working half heal");
-        const MasterBodyFacts facts = analyzeSolidBody(mesh);
-        if (facts.componentCount == 1 && facts.watertight && facts.manifold && facts.volumeMm3 > 0) { half = healed; g->solid = healed; g->mesh = std::move(mesh); }
-      } catch (const CodedError& error) {
-        if (error.code() == "cancelled") throw;
-      } catch (const std::exception&) {}
-    }
-    A.facts = analyzeSolidBody(A.mesh);
-    B.facts = analyzeSolidBody(B.mesh);
-    for (const Geometry* g : {&A, &B}) {
-      if (g->facts.componentCount != 1 || !g->facts.watertight || !g->facts.manifold || !(g->facts.volumeMm3 > 0))
-        return {std::nullopt, failureOf(MasterOutcomeCode::NoFeasiblePlan, MasterReleaseStage::None, g->label + " is not a single closed solid for this pair of directions (" + factsText(g->mesh) + "); " + bodyVolumes(g->mesh) + "; " + pinchEdges(g->mesh) + ".")};
-    }
-
-    // ---- masters: each half stands with its release direction up and its lowest point on the base ----
-    throwIfCancelled(hooks);
-    emit("inverting_masters", "inverting each half into its own master");
-    const double baseT = std::max(profile.masterBaseMm, keyH + clr + 3.0);
-    const double mw = profile.masterWallMm, free = profile.freeboardMm;
-    struct MasterBuild {
-      SolidPtr pourHalf, solid;
-      MeshPayload mesh, pourHalfMesh;
-      MasterBodyFacts facts;
-      Affine pourFromPull;
-      double fillVolume = 0, headVolume = 0;
-    };
-    const auto invert = [&](const SolidPtr& half, const Affine& rotation, const char* name) {
-      MasterBuild m;
-      const SolidPtr turned = engine.transform(half, rotation.m);
-      const double dz = baseT - turned->bounds().min.z;
-      Affine lift;
-      lift.m = {1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, dz};
-      m.pourFromPull = compose(lift, rotation);
-      m.pourHalf = engine.translate(turned, 0, 0, dz);
-      m.pourHalfMesh = exportMesh(engine, m.pourHalf, name);
-      const Bounds3 pour = m.pourHalf->bounds();
-      const Bounds3 tool = boundsFromCorners(pour.min.x - mw, pour.min.y - mw, 0, pour.max.x + mw, pour.max.y + mw, pour.max.z + free);
-      const SolidPtr head = engine.box(boundsFromCorners(pour.min.x, pour.min.y, pour.max.z, pour.max.x, pour.max.y, pour.max.z + free));
-      m.headVolume = head->volume();
-      m.solid = engine.subtract(engine.box(tool), engine.unionOf({m.pourHalf, head}));
-      m.mesh = exportMesh(engine, m.solid, name);
-      m.facts = analyzeSolidBody(m.mesh);
-      m.fillVolume = engine.box(tool)->volume() - m.facts.volumeMm3 - m.headVolume;
-      return m;
-    };
-    const Affine identity;
-    MasterBuild mA = invert(wa, identity, "Master A");
-    MasterBuild mB = invert(wb, toB, "Master B");
-    MasterBuild* builds[2] = {&mA, &mB};
-    Geometry* halves[2] = {&A, &B};
-    for (int i = 0; i < 2; ++i) {
-      MasterBuild& m = *builds[i];
-      const std::string tool = masterToolName(static_cast<MasterToolId>(i));
-      if (m.facts.componentCount != 1 || !m.facts.watertight || !m.facts.manifold || !(m.facts.volumeMm3 > 0))
-        return {std::nullopt, failureOf(MasterOutcomeCode::NoFeasiblePlan, MasterReleaseStage::None, tool + " is not a single closed printable solid (" + factsText(m.mesh) + ").")};
-      const double expected = halves[i]->facts.volumeMm3;
-      if (std::fabs(m.fillVolume - expected) > 1e-6 * expected + 1e-6)
-        return {std::nullopt, failureOf(MasterOutcomeCode::InternalError, MasterReleaseStage::None,
-                                        tool + ": the fill domain reconstructed from the master (" + fmt(m.fillVolume) + " mm^3) does not match its working half (" + fmt(expected) + " mm^3).")};
-      if (seed.printerBuildVolume) {
-        const Point3& bv = *seed.printerBuildVolume;
-        if (m.facts.bounds.max.x - m.facts.bounds.min.x > bv.x || m.facts.bounds.max.y - m.facts.bounds.min.y > bv.y || m.facts.bounds.max.z - m.facts.bounds.min.z > bv.z)
-          return {std::nullopt, failureOf(MasterOutcomeCode::NoFeasiblePlan, MasterReleaseStage::None, tool + " does not fit the printer build volume.")};
-      }
-    }
-
-    // ---- release verification on the final solids ----
-    throwIfCancelled(hooks);
-    emit("verifying_release", "sweeping each release motion over the final solids");
-    MasterMoldPlan plan;
-    plan.sourceGeometryVersion = seed.sourceGeometryVersion;
-    double sliding = 0;
-    const Point3 dirA = toPoint(cand.axis), dirB = toPoint(bModel), dirBBack = toPoint(scaled(bModel, -1));
-    const auto record = [&](MasterReleaseStage stage, MasterToolId subject, const Point3& dir, const SweepOutcome& s, const std::string& what) -> std::optional<MasterFailure> {
-      MasterReleaseCheck chk;
-      chk.stage = stage;
-      chk.subject = subject;
-      chk.verification = s.verification;
-      chk.direction = dir;
-      chk.marginMm = 0;
-      chk.method = "translation-sweep (opposing faces extruded back over the moving solid, exact intersection)";
-      chk.note = what + ": " + std::to_string(s.opposingFaces) + " opposing face(s)" + (s.slidingAreaMm2 > 0 ? ", " + fmt(s.slidingAreaMm2) + " mm^2 zero-draft sliding contact" : "") + (s.note.empty() ? "" : "; " + s.note);
-      sliding += s.slidingAreaMm2;
-      plan.releaseChecks.push_back(chk);
-      if (s.verification == MasterVerification::Blocked) return failureOf(MasterOutcomeCode::BlockedRelease, stage, what + " is blocked: " + s.note);
-      if (s.verification == MasterVerification::Unverified) return failureOf(MasterOutcomeCode::UnresolvedVerification, stage, what + " could not be certified: " + s.note);
-      return std::nullopt;
-    };
-    if (auto f = record(MasterReleaseStage::MasterToWorkingMold, MasterToolId::A, dirA, verifySweep(engine, mA.pourHalf, mA.pourHalfMesh, 1, {&mA.mesh}, profile, toleranceMm, reachMm), "working half A out of Master A")) return {std::nullopt, *f};
-    if (auto f = record(MasterReleaseStage::MasterToWorkingMold, MasterToolId::B, dirB, verifySweep(engine, mB.pourHalf, mB.pourHalfMesh, 1, {&mB.mesh}, profile, toleranceMm, reachMm), "working half B out of Master B")) return {std::nullopt, *f};
-    const auto interference = [&](const SolidPtr& s) {
-      if (s->isEmpty() || s->volume() <= profile.clearVolumeMm3) return 0.0;
-      const double area = meshArea(exportMesh(engine, s, "Mating overlap"));
-      return area > 0 && 2 * s->volume() / area <= 2 * toleranceMm ? 0.0 : s->volume();
-    };
-    const double overlap = interference(engine.intersect(wa, wb)) + interference(engine.intersect(wa, part)) + interference(engine.intersect(wb, part));
-    if (overlap > 0) return {std::nullopt, failureOf(MasterOutcomeCode::BlockedRelease, MasterReleaseStage::WorkingMoldAssembly, "the assembled halves and the product overlap by " + fmt(overlap) + " mm^3.")};
-    // A leaves first, with B and the product still in place; B then leaves along b with only the product in its way. The product leaves B along -b: that is the
-    // same relative motion, so the one sweep answers both.
-    if (auto f = record(MasterReleaseStage::WorkingMoldAssembly, MasterToolId::A, dirA, verifySweep(engine, wa, A.mesh, 1, {&B.mesh, &partMesh}, profile, toleranceMm, reachMm), "working half A off half B and the product")) return {std::nullopt, *f};
-    const SweepOutcome bOff = verifySweepAlong(engine, wb, B.mesh, bA, {&partMesh}, profile, toleranceMm, reachMm);
-    if (auto f = record(MasterReleaseStage::WorkingMoldAssembly, MasterToolId::B, dirB, bOff, "working half B off the product (after half A has left)")) return {std::nullopt, *f};
-    if (auto f = record(MasterReleaseStage::ProductRelease, MasterToolId::A, dirBBack, bOff, "product out of half B (the same relative motion as half B off the product)")) return {std::nullopt, *f};
-
-    // ---- reproduction fidelity ----
-    throwIfCancelled(hooks);
-    emit("finalizing", "measuring reproduction fidelity");
-    const Bounds3 region = boundsFromCorners(pb.min.x - 1, pb.min.y - 1, pb.min.z - 1, pb.max.x + 1, pb.max.y + 1, pb.max.z + 1);
-    const SolidPtr regionBox = engine.box(region);
-    const SolidPtr recon = engine.intersect(engine.subtract(envSolid, engine.unionOf({wa, wb})), regionBox);
-    const SolidPtr reference = engine.intersect(engine.unionOf({part, sprue}), regionBox);
-    const SolidPtr reconOnly = engine.subtract(recon, reference), referenceOnly = engine.subtract(reference, recon);
-    const double xorVolume = (reconOnly->isEmpty() ? 0 : reconOnly->volume()) + (referenceOnly->isEmpty() ? 0 : referenceOnly->volume());
-    plan.fidelity.toleranceMm = profile.fidelityToleranceMm;
-    plan.fidelity.maxDeviationMm = xorVolume / std::max(meshArea(partMesh), 1e-12);
-    plan.fidelity.measured = true;
-    plan.fidelity.method = "xor-volume-per-product-area (assembled halves vs product + inlet, excluding the flange keys)";
-
-    // ---- the contract ----
-    plan.seam.kind = "two-direction";
-    plan.seam.pullAxis = dirA;
-    plan.seam.secondAxis = dirB;
-    plan.seam.planeOffsetMm = ledgeZ;
-    plan.seam.description = "half A leaves first along " + axisText(cand.axis) + ", then half B along " + axisText(bModel) + " (" + fmt(std::acos(std::clamp(dot(cand.axis, bModel), -1.0, 1.0)) * 180 / kPi) +
-                            " degrees apart); they meet on a ledge beside the product and on the vertical skirt of its shadow";
-    const Affine fromModel = fromFrame(frame);
-    const auto toModel = [&](const V3& p) { return frame.inverse(p); };
-    const double wallMin = std::min(mw, baseT - keyH);
-    for (int i = 0; i < 2; ++i) {
-      const MasterBuild& m = *builds[i];
-      const auto id = static_cast<MasterToolId>(i);
-      MasterTool& tool = plan.masters[static_cast<std::size_t>(i)];
-      tool.id = id;
-      tool.name = masterToolName(id);
-      tool.mesh = m.mesh;
-      tool.facts = m.facts;
-      tool.printFromModel = toColumnMajor4(compose(m.pourFromPull, fromModel));
-      tool.pourDirection = {0, 0, 1};
-      tool.fillVolumeMm3 = m.fillVolume;
-      tool.minimumWallMm = wallMin;
-      tool.registrationFeatureIds = i == 0 ? std::vector<std::string>{"A:pit-key-1", "A:pit-key-2", "A:pin-key-3"} : std::vector<std::string>{"B:pin-key-1", "B:pin-key-2", "B:pit-key-3"};
-      if (i == 0) tool.ventFeatureIds = {"A:inlet-post"};
-      VirtualWorkingHalf& half = plan.halves[static_cast<std::size_t>(i)];
-      half.id = id;
-      half.name = halves[i]->label;
-      half.mesh = mapMesh(halves[i]->mesh, toModel);
-      half.facts = analyzeSolidBody(half.mesh);
-      half.releaseDirection = i == 0 ? dirA : dirB;
-      plan.materials[static_cast<std::size_t>(i)] = estimateMasterMaterial(id, m.fillVolume, profile.wasteMargin, profile.workingMoldDensityGPerCm3);
-    }
-    if (sliding > 0)
-      plan.warnings.push_back(fmt(sliding) + " mm^2 of faces are parallel to a release motion (zero draft), notably the vertical skirt where the two halves meet under the product. They slide without interference in the digital model, but friction, adhesion and shrinkage can bind them in practice.");
-    const std::vector<V3> maxima = localCeilingMaxima(partMesh, {ax, ay, 0}, sprueRActual);
-    if (!maxima.empty()) plan.warnings.push_back(std::to_string(maxima.size()) + " local high point(s) of the product cavity are not served by the inlet; air could be trapped there during the final cast (add a vent).");
-    if (dustBodies > 0) plan.warnings.push_back(std::to_string(dustBodies) + " numerical-dust shell(s) left by the Boolean construction (total volume " + fmt(dustVolume) + " mm^3, each under 1e-3 mm^3 and 0.5 mm across) were removed from the working halves.");
-    plan.residualUncertainty = {
-        "Digital validation only: shrinkage, adhesion, print quality, release-agent behaviour and material properties are not modelled.",
-        "The halves leave in two different directions and in a fixed order: half A first, then half B. Half B cannot be removed while half A is in place.",
-        "Release is verified for translation along one direction per half; other release motions were not searched.",
-        "Air entrapment is assessed geometrically (no fluid simulation); working-mold vents beyond the inlet are not generated.",
-        "The working-mold material, the master print material and the final cast material are three separate roles; none is assumed flexible."};
-    plan.fingerprint = "master-plan:" + finishHash(hashText(seed.seedId + "|" + seed.sourceGeometryVersion + "|" + axisText(cand.axis) + "|" + axisText(bModel) + "|" + fmt(mA.fillVolume) + "|" + fmt(mB.fillVolume)));
-    result.plan = std::move(plan);
-  } catch (const CodedError& error) {
-    if (error.code() == "cancelled") throw;
-    result.failure = failureOf(MasterOutcomeCode::InternalError, MasterReleaseStage::None, std::string("geometry kernel failure: ") + error.what());
-  } catch (const std::exception& error) {
-    result.failure = failureOf(MasterOutcomeCode::InternalError, MasterReleaseStage::None, std::string("geometry kernel failure: ") + error.what());
-  }
-  return result;
-}
-
 }  // namespace
 
 namespace {
@@ -1882,65 +1393,33 @@ std::optional<MasterSeedSnapshot> remeshSkin(IMeshGeometryEngine& engine, const 
 }  // namespace
 
 
-// The flat seam of least blocked surface along `u`, for halves that are peeled rather than slid. A face that opposes half A's pull blocks it when it lies above
-// the seam, one that opposes half B's pull blocks it when it lies below, so the cost of a seam at c is the area of the first kind above c plus the area of the
-// second kind below c. The best c is one of the faces' own extreme projections, found by sweeping the sorted breakpoints with prefix sums. The seam stays inside
-// the middle 76 % of the part's extent so both halves have material around the product.
-struct FlexibleSeam {
-  V3 axis{0, 0, 1};
-  double offset = 0, cost = kInf, extentLo = 0, extentHi = 0;
-};
-
-FlexibleSeam bestFlexibleSeam(const TriSet& tris, const V3& u, double slidingSine) {
-  struct Face { double p, area; };
-  std::vector<Face> againstA, againstB;  // keyed by the highest (A) or lowest (B) projection of the face
-  double mn = kInf, mx = -kInf;
-  for (std::size_t t = 0; t < tris.count(); ++t) {
-    const double nd = tris.n[3 * t] * u[0] + tris.n[3 * t + 1] * u[1] + tris.n[3 * t + 2] * u[2];
-    double lo = kInf, hi = -kInf;
-    V3 p[3];
-    for (int k = 0; k < 3; ++k) {
-      p[k] = {tris.v[t * 9 + static_cast<std::size_t>(3 * k)], tris.v[t * 9 + static_cast<std::size_t>(3 * k) + 1], tris.v[t * 9 + static_cast<std::size_t>(3 * k) + 2]};
-      const double d = dot(p[k], u);
-      lo = std::min(lo, d);
-      hi = std::max(hi, d);
-    }
-    mn = std::min(mn, lo);
-    mx = std::max(mx, hi);
-    const double area = 0.5 * norm(cross(sub(p[1], p[0]), sub(p[2], p[0])));
-    if (!(area > 0)) continue;
-    if (nd < -slidingSine) againstA.push_back({hi, area});
-    else if (nd > slidingSine) againstB.push_back({lo, area});
-  }
-  FlexibleSeam best;
-  best.axis = u;
-  best.extentLo = mn;
-  best.extentHi = mx;
-  if (!(mx > mn)) return best;
-  const auto byP = [](const Face& a, const Face& b) { return a.p < b.p; };
-  std::sort(againstA.begin(), againstA.end(), byP);
-  std::sort(againstB.begin(), againstB.end(), byP);
-  std::vector<double> prefixA(againstA.size() + 1, 0.0), prefixB(againstB.size() + 1, 0.0);
-  for (std::size_t i = 0; i < againstA.size(); ++i) prefixA[i + 1] = prefixA[i] + againstA[i].area;
-  for (std::size_t i = 0; i < againstB.size(); ++i) prefixB[i + 1] = prefixB[i] + againstB[i].area;
-  const double lo = mn + 0.12 * (mx - mn), hi = mx - 0.12 * (mx - mn);
-  const auto costAt = [&](double c) {
-    const std::size_t a = static_cast<std::size_t>(std::upper_bound(againstA.begin(), againstA.end(), Face{c, 0}, byP) - againstA.begin());  // A faces whose top is at or below c do not block
-    const std::size_t b = static_cast<std::size_t>(std::lower_bound(againstB.begin(), againstB.end(), Face{c, 0}, byP) - againstB.begin());  // B faces whose bottom is below c block
-    return (prefixA.back() - prefixA[a]) + prefixB[b];
+// Largest distance, in either direction, between the surfaces of two source meshes: the farthest sampled point of each from the other surface. Up to about
+// 30,000 points per side (every vertex when there are fewer, else an even stride), so it is a sampled bound, not a certified one; the stride is reported small
+// enough that a feature narrower than the budget cannot be missed between samples on these meshes.
+double surfaceDeviationMm(const MasterSeedSnapshot& a, const MasterSeedSnapshot& b) {
+  const auto toPayload = [](const MasterSeedSnapshot& s) {
+    MeshPayload p;
+    p.positions.assign(s.sourceMesh.positions.begin(), s.sourceMesh.positions.end());
+    p.indices = s.sourceMesh.indices;
+    return p;
   };
-  std::vector<double> breakpoints{0.5 * (lo + hi)};
-  for (const Face& f : againstA) if (f.p > lo && f.p < hi) breakpoints.push_back(f.p);
-  for (const Face& f : againstB) if (f.p > lo && f.p < hi) breakpoints.push_back(f.p);
-  const std::size_t stride = std::max<std::size_t>(1, breakpoints.size() / 4000);
-  for (std::size_t i = 0; i < breakpoints.size(); i += stride) {
-    const double cost = costAt(breakpoints[i]);
-    if (cost < best.cost - 1e-12 || (std::fabs(cost - best.cost) <= 1e-12 && std::fabs(breakpoints[i] - 0.5 * (lo + hi)) < std::fabs(best.offset - 0.5 * (lo + hi)))) {
-      best.cost = cost;
-      best.offset = breakpoints[i];
+  const MeshPayload pa = toPayload(a), pb = toPayload(b);
+  const SignedDistanceField fa(pa, 1e-7), fb(pb, 1e-7);
+  double worst = 0;
+  const auto sample = [&](const MeshPayload& from, const SignedDistanceField& to) {
+    const std::size_t stride = std::max<std::size_t>(1, from.vertexCount() / 30000);
+    for (std::size_t i = 0; i < from.vertexCount(); i += stride)
+      worst = std::max(worst, to.distanceToSurface({from.positions[3 * i], from.positions[3 * i + 1], from.positions[3 * i + 2]}));
+    for (std::size_t t = 0; t < from.triangleCount(); t += std::max<std::size_t>(1, from.triangleCount() / 30000)) {  // and the middle of a face
+      double c[3] = {0, 0, 0};
+      for (std::size_t k = 0; k < 3; ++k)
+        for (std::size_t d = 0; d < 3; ++d) c[d] += from.positions[3 * from.indices[3 * t + k] + d] / 3;
+      worst = std::max(worst, to.distanceToSurface({c[0], c[1], c[2]}));
     }
-  }
-  return best;
+  };
+  sample(pa, fb);
+  sample(pb, fa);
+  return worst;
 }
 
 MasterMoldOutcome planTwoPartMasters(IMeshGeometryEngine& engine, const MasterSeedSnapshot& inputSeed, const MasterProcessProfile& profile, const MasterMoldEngineHooks& hooks) {
@@ -1956,6 +1435,11 @@ MasterMoldOutcome planTwoPartMasters(IMeshGeometryEngine& engine, const MasterSe
 
   throwIfCancelled(hooks);
   emit("analyzing_geometry", "checking the source mesh");
+  std::string repairNote, repairRefusal;  // what was repaired (carried into the plan as a warning) and why a repair was refused
+  const auto noted = [&](MasterMoldOutcome o) {
+    if (!repairNote.empty() && o.plan) o.plan->warnings.insert(o.plan->warnings.begin(), repairNote);
+    return o;
+  };
   MasterSeedSnapshot seed = inputSeed;
   MeshPreflightResult preflight = runMeshPreflight(seed.sourceMesh.positions, seed.sourceMesh.indices);
   if (preflight.status == "invalid-for-master-mold") {
@@ -1968,36 +1452,30 @@ MasterMoldOutcome planTwoPartMasters(IMeshGeometryEngine& engine, const MasterSe
         std::optional<MasterSeedSnapshot> repaired = attempt == 0 ? mergeOverlappingBodies(engine, seed) : remeshSkin(engine, seed, hooks.cancel, attempt == 1 ? 320.0 : attempt == 2 ? 240.0 : 420.0);
         if (!repaired) continue;
         const MeshPreflightResult again = runMeshPreflight(repaired->sourceMesh.positions, repaired->sourceMesh.indices);
-        if (again.status != "invalid-for-master-mold") {
-          seed = std::move(*repaired);
-          preflight = again;
+        if (again.status == "invalid-for-master-mold") continue;
+        if (attempt == 0) {
+          repairNote = "The source mesh was several closed bodies overlapping; they were merged by a Boolean union (exact, nothing was rebuilt).";
+        } else {
+          // A rebuilt surface is accepted only if it stays within a fidelity budget of the original in BOTH directions: 0.5 % of the longest side, never less than
+          // 0.2 mm. Otherwise the repair would be changing the model, and the source is refused instead, with the reason.
+          const Bounds3 sb = boundsOfPositions(seed.sourceMesh.positions, seed.sourceMesh.positions.size() / 3);
+          const double budget = std::max(0.2, 0.005 * std::max({sb.max.x - sb.min.x, sb.max.y - sb.min.y, sb.max.z - sb.min.z}));
+          const double deviation = surfaceDeviationMm(seed, *repaired);
+          if (deviation > budget) {
+            repairRefusal = "the surface of the source crosses itself and a rebuilt surface deviates from it by " + fmt(deviation) + " mm (budget " + fmt(budget) + " mm), so it was not used";
+            continue;
+          }
+          repairNote = "The source mesh crossed itself and its surface was rebuilt on a lattice; the rebuilt surface is within " + fmt(deviation) + " mm of the original in both directions (sampled, budget " + fmt(budget) + " mm). Details thinner than the lattice were rounded.";
         }
+        seed = std::move(*repaired);
+        preflight = again;
       }
     }
   }
-  // A handful of triangles that cross other parts of the surface are not worth refusing the whole model for when a flexible mold is allowed: the kernel reads
-  // the mesh as a solid regardless, and the plan says so.
-  std::string sourceNote;
-  if (preflight.status == "invalid-for-master-mold" && profile.allowFlexibleMold) {
-    int crossing = 0;
-    bool onlyCrossing = true;
-    for (const MeshPreflightIssue& issue : preflight.issues) {
-      if (issue.severity != "error") continue;
-      if (issue.code == "self_intersection") crossing = issue.count;
-      else onlyCrossing = false;
-    }
-    if (onlyCrossing && crossing > 0 && crossing <= std::max(10, preflight.triangleCount / 2000)) {
-      sourceNote = std::to_string(crossing) + " triangle(s) of the source cross other parts of its own surface (too few to repair); the masters follow the geometry kernel's reading of the mesh there.";
-      preflight.status = "repairable-warning";
-    }
-  }
-  const auto noted = [&](MasterMoldOutcome o) {
-    if (!sourceNote.empty() && o.plan) o.plan->warnings.push_back(sourceNote);
-    return o;
-  };
   if (preflight.status == "invalid-for-master-mold") {
     std::string message;
     for (const auto& issue : preflight.issues) message += (message.empty() ? "" : " ") + issue.message;
+    if (!repairRefusal.empty()) message += " (" + repairRefusal + ")";
     return makeMasterFailure(failureOf(MasterOutcomeCode::InvalidInput, MasterReleaseStage::None, "the source mesh is not usable as a manufacturing solid: " + message), elapsed());
   }
 
@@ -2146,114 +1624,6 @@ MasterMoldOutcome planTwoPartMasters(IMeshGeometryEngine& engine, const MasterSe
     }
   }
 
-  // No rigid split exists. A flexible working mold (cast in silicone and peeled off) does not need one: plan a flat seam where the least surface is in the way
-  // and say what the halves must stretch over. Tried before the slow two-direction route, which has never produced masters that release.
-  if (profile.allowFlexibleMold) {
-    emit("choosing_seam", "no rigid split exists: planning a flexible mold");
-    std::vector<FlexibleSeam> flex;
-    for (std::size_t i = 0; i < std::min<std::size_t>(candidates.size(), 16); ++i) {
-      throwIfCancelled(hooks);
-      const FlexibleSeam s = bestFlexibleSeam(tris, candidates[i].u, profile.slidingSine);
-      if (std::isfinite(s.cost)) flex.push_back(s);
-    }
-    std::stable_sort(flex.begin(), flex.end(), [](const FlexibleSeam& a, const FlexibleSeam& b) { return a.cost < b.cost; });
-    for (std::size_t i = 0; i < std::min<std::size_t>(flex.size(), 2); ++i) {
-      throwIfCancelled(hooks);
-      V3 axis = flex[i].axis;
-      double seam = flex[i].offset, mn = flex[i].extentLo, mx = flex[i].extentHi;
-      if (mx - seam < seam - mn) {  // the taller half on the inlet side
-        axis = scaled(axis, -1);
-        seam = -seam;
-        const double nmn = -mx, nmx = -mn;
-        mn = nmn;
-        mx = nmx;
-      }
-      Candidate cand{axis, seam, 0.0};
-      cand.flexible = true;
-      BuildResult built = buildCandidate(engine, seed, profile, cand, policy.booleanToleranceMm, planeTol, hooks, emit);
-      if (built.plan) {
-        emit("finalizing", "publishing both masters");
-        return noted(makeMasterOutcome(std::move(*built.plan), elapsed()));
-      }
-      if (built.failure) curvedDiagnostics.push_back("flexible mold along " + axisText(axis) + ": " + built.failure->message);
-    }
-  }
-
-  // Among the pairs that trap nothing, prefer the ones whose two release boxes overlap most: the mold block is the part common to a box across each
-  // direction, and a pair far from square cuts most of the margin (and the room for the keys) away.
-  struct PairChoice { V3 a, b; double kept = 0, flat = 0, trapped = 0, cosine = 0; };
-  std::map<std::tuple<long, long, long>, double> flatCache;
-  const auto flatFraction = [&](const V3& d) {  // share of the surface within 15 degrees of facing d: a flat top is where the inlet can start
-    const auto key = std::make_tuple(std::lround(d[0] * 1000), std::lround(d[1] * 1000), std::lround(d[2] * 1000));
-    const auto hit = flatCache.find(key);
-    if (hit != flatCache.end()) return hit->second;
-    double facing = 0, all = 0;
-    for (std::size_t t = 0; t < tris.count(); ++t) {
-      const V3 pa{tris.v[t * 9], tris.v[t * 9 + 1], tris.v[t * 9 + 2]}, pb{tris.v[t * 9 + 3], tris.v[t * 9 + 4], tris.v[t * 9 + 5]}, pc{tris.v[t * 9 + 6], tris.v[t * 9 + 7], tris.v[t * 9 + 8]};
-      const double area = 0.5 * norm(cross(sub(pb, pa), sub(pc, pa)));
-      all += area;
-      if (tris.n[3 * t] * d[0] + tris.n[3 * t + 1] * d[1] + tris.n[3 * t + 2] * d[2] > 0.966) facing += area;
-    }
-    return flatCache[key] = all > 0 ? facing / all : 0.0;
-  };
-  std::vector<PairChoice> pairChoices;
-  {
-    const std::size_t vc = seed.sourceMesh.positions.size() / 3;
-    for (const DirectionPairCoverage& p : coverage.twoDirection) {
-      V3 a = unit({p.first.x, p.first.y, p.first.z}), b = unit({p.second.x, p.second.y, p.second.z});
-      const Frame fa = frameForAxis(a), fb = frameForAxis(b);
-      Bounds3 ba = {{kInf, kInf, kInf}, {-kInf, -kInf, -kInf}}, bb = ba;
-      const std::size_t stride = std::max<std::size_t>(1, vc / 20000);
-      for (std::size_t i = 0; i < vc; i += stride) {
-        const V3 w{seed.sourceMesh.positions[3 * i], seed.sourceMesh.positions[3 * i + 1], seed.sourceMesh.positions[3 * i + 2]};
-        const V3 qa = fa.apply(w), qb = fb.apply(w);
-        for (int k = 0; k < 3; ++k) {
-          ba.min[k] = std::min(ba.min[k], qa[static_cast<std::size_t>(k)]); ba.max[k] = std::max(ba.max[k], qa[static_cast<std::size_t>(k)]);
-          bb.min[k] = std::min(bb.min[k], qb[static_cast<std::size_t>(k)]); bb.max[k] = std::max(bb.max[k], qb[static_cast<std::size_t>(k)]);
-        }
-      }
-      const double wallA = workingWallFor(profile, ba);
-      // Fraction of the first box that is also inside the second (a fixed lattice of sample points; deterministic).
-      int inside = 0, total = 0;
-      for (int i = 0; i < 12; ++i)
-        for (int j = 0; j < 12; ++j)
-          for (int k = 0; k < 12; ++k) {
-            const V3 qa{ba.min.x - wallA + (ba.max.x - ba.min.x + 2 * wallA) * (i + 0.5) / 12, ba.min.y - wallA + (ba.max.y - ba.min.y + 2 * wallA) * (j + 0.5) / 12,
-                        ba.min.z - wallA + (ba.max.z - ba.min.z + 2 * wallA) * (k + 0.5) / 12};
-            const V3 qb = fb.apply(fa.inverse(qa));
-            if (qb[0] >= bb.min.x - wallA && qb[0] <= bb.max.x + wallA && qb[1] >= bb.min.y - wallA && qb[1] <= bb.max.y + wallA && qb[2] >= bb.min.z - wallA && qb[2] <= bb.max.z + wallA) ++inside;
-            ++total;
-          }
-      const double flatA = flatFraction(a), flatB = flatFraction(b);
-      if (flatB > flatA) std::swap(a, b);  // the half with the larger flat face looking out goes first: the inlet starts there
-      pairChoices.push_back({a, b, static_cast<double>(inside) / total, std::max(flatA, flatB), p.trappedMm3, dot(a, b)});
-    }
-    std::stable_sort(pairChoices.begin(), pairChoices.end(), [](const PairChoice& x, const PairChoice& y) {
-      if (std::fabs(x.kept - y.kept) > 0.02) return x.kept > y.kept;
-      if (std::fabs(x.flat - y.flat) > 0.02) return x.flat > y.flat;
-      if (x.trapped != y.trapped) return x.trapped < y.trapped;
-      return x.cosine < y.cosine;
-    });
-  }
-  // Still nothing: halves that leave in two different directions, a first and then a second. The census named the pairs that leave nothing trapped.
-  int pairsTried = 0;
-  for (const PairChoice& choice : pairChoices) {
-    if (pairsTried >= (profile.allowFlexibleMold ? 0 : profile.maxDirectionPairs)) break;  // the flexible mold replaces the two-direction route, which has never produced masters that release
-    throwIfCancelled(hooks);
-    V3 a = choice.a, b = choice.b;
-    ++pairsTried;
-    emit("choosing_seam", "building halves that leave along " + axisText(a) + " and then " + axisText(b));
-    BuildResult built = buildPairCandidate(engine, seed, profile, {a, 0, 0, nullptr, b}, policy.booleanToleranceMm, planeTol, hooks, emit);
-    if (built.plan) {
-      emit("finalizing", "publishing both masters");
-      return noted(makeMasterOutcome(std::move(*built.plan), elapsed()));
-    }
-    if (built.failure) {
-      curvedDiagnostics.push_back("directions " + axisText(a) + " then " + axisText(b) + ": " + built.failure->message);
-      if (!lastFailure || built.failure->code == MasterOutcomeCode::BlockedRelease || (built.failure->code == MasterOutcomeCode::UnresolvedVerification && lastFailure->code != MasterOutcomeCode::BlockedRelease)) lastFailure = built.failure;
-    }
-  }
-
   // What the census says about the part as a whole, whatever the seam search found: it separates a witnessed obstruction from a search that was too narrow.
   if (coverage.ran) {
     char buf[1100];
@@ -2283,108 +1653,5 @@ MasterMoldOutcome planTwoPartMasters(IMeshGeometryEngine& engine, const MasterSe
   f.diagnostics.insert(f.diagnostics.end(), curvedDiagnostics.begin(), curvedDiagnostics.end());
   f.diagnostics.push_back("constructed " + std::to_string(constructed) + " flat and " + std::to_string(curvedConstructed) + " curved candidate(s).");
   return makeMasterFailure(std::move(f), elapsed());
-}
-namespace {
-MasterSeedSnapshot pieceSeed(const MasterSeedSnapshot& base, const MeshPayload& mesh, const std::string& id) {
-  MasterSeedInput input;
-  auto& g = input.sourcePartGeometry;
-  g.modelId = base.sourceModelId + "#" + id;
-  g.positions = mesh.positions;
-  g.indices = mesh.indices;
-  g.transform = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
-  Bounds3 b = emptyBounds();
-  for (std::size_t i = 0; i < mesh.vertexCount(); ++i)
-    for (int a = 0; a < 3; ++a) {
-      b.min[a] = std::min(b.min[a], mesh.positions[3 * i + static_cast<std::size_t>(a)]);
-      b.max[a] = std::max(b.max[a], mesh.positions[3 * i + static_cast<std::size_t>(a)]);
-    }
-  g.localBounds = b;
-  g.geometryVersion = base.sourceGeometryVersion + "#" + id;
-  input.printerBuildVolume = base.printerBuildVolume;
-  input.processProfile = base.processProfile;
-  input.projectRevision = base.sourceProjectRevision;
-  return worldMeshFromSnapshot(buildMasterMoldSeedSnapshot(input));
-}
-
-/// Cuts a source mesh by the plane axis . x = offset; empty when the kernel cannot (the mesh is not a solid) or one side is empty.
-std::optional<std::pair<MeshPayload, MeshPayload>> cutMesh(IMeshGeometryEngine& engine, const MasterSeedSnapshot& seed, int axis, double offset) {
-  try {
-    MeshPayload payload;
-    payload.positions.assign(seed.sourceMesh.positions.begin(), seed.sourceMesh.positions.end());
-    payload.indices = seed.sourceMesh.indices;
-    const std::size_t vertexCount = seed.sourceMesh.positions.size() / 3;
-    const SolidPtr solid = engine.solidFromMesh(payload, weldToleranceMmFor(boundsOfPositions(seed.sourceMesh.positions, vertexCount)), "master-piece-cut");
-    if (!solid || !solid->isValid() || solid->isEmpty()) return std::nullopt;
-    Point3 normal{0, 0, 0};
-    normal[axis] = 1;
-    const auto [above, below] = engine.splitByPlane(solid, normal, offset);
-    if (!above || !below || above->isEmpty() || below->isEmpty()) return std::nullopt;
-    return std::make_pair(engine.meshFromSolid(above, {}, "master-piece-cut"), engine.meshFromSolid(below, {}, "master-piece-cut"));
-  } catch (const CodedError& error) {
-    if (error.code() == "cancelled") throw;
-    return std::nullopt;
-  } catch (const std::exception&) {
-    return std::nullopt;
-  }
-}
-
-struct PieceBudget {
-  std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
-  double ms = 0;  // 0 = unlimited
-  bool spent() const { return ms > 0 && std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count() > ms; }
-};
-
-void planPieceRecursively(IMeshGeometryEngine& engine, const MasterSeedSnapshot& seed, const MasterProcessProfile& wholeProfile, const MasterProcessProfile& pieceProfile, const MasterMoldEngineHooks& hooks,
-                          const std::string& id, int depth, int maxDepth, bool tryWhole, const PieceBudget& budget, std::vector<MasterPiece>& out) {
-  throwIfCancelled(hooks);
-  const MasterProcessProfile& profile = depth == 0 ? wholeProfile : pieceProfile;
-  MasterPiece piece;
-  piece.id = id;
-  piece.seed = seed;
-  piece.depth = depth;
-  const std::size_t vc = seed.sourceMesh.positions.size() / 3;
-  piece.bounds = boundsOfPositions(seed.sourceMesh.positions, vc);
-  const auto planNow = [&] {
-    if (budget.spent()) {
-      piece.outcome = makeMasterFailure(failureOf(MasterOutcomeCode::UnresolvedVerification, MasterReleaseStage::None, "not planned: the time budget for cutting the model into pieces ran out."), 0);
-    } else {
-      piece.outcome = planTwoPartMasters(engine, seed, profile, hooks);
-    }
-  };
-  if (tryWhole) {
-    planNow();
-    if (piece.outcome.success()) { out.push_back(std::move(piece)); return; }
-  }
-  const Bounds3& b = piece.bounds;
-  const double size[3] = {b.max.x - b.min.x, b.max.y - b.min.y, b.max.z - b.min.z};
-  int axis = 0;
-  for (int a = 1; a < 3; ++a)
-    if (size[a] > size[axis]) axis = a;
-  const auto giveUp = [&] {
-    if (!tryWhole) planNow();
-    out.push_back(std::move(piece));
-  };
-  if (depth >= maxDepth || size[axis] < 12.0 || budget.spent()) { giveUp(); return; }  // too small to cut again, or no time left: report what planning said
-  const double offset = 0.5 * (b.min[axis] + b.max[axis]);
-  const auto cut = cutMesh(engine, seed, axis, offset);
-  if (!cut) { giveUp(); return; }
-  static const char* const names = "xyz";
-  const std::string idLow = id + "." + names[axis] + "0", idHigh = id + "." + names[axis] + "1";
-  planPieceRecursively(engine, pieceSeed(seed, cut->second, idLow), wholeProfile, pieceProfile, hooks, idLow, depth + 1, maxDepth, true, budget, out);
-  planPieceRecursively(engine, pieceSeed(seed, cut->first, idHigh), wholeProfile, pieceProfile, hooks, idHigh, depth + 1, maxDepth, true, budget, out);
-}
-}  // namespace
-
-std::vector<MasterPiece> planMasterPieces(IMeshGeometryEngine& engine, const MasterSeedSnapshot& seed, const MasterProcessProfile& profile, const MasterMoldEngineHooks& hooks, int maxDepth,
-                                          double budgetMs) {
-  // The whole model is planned with the profile as given. Pieces are small and simple on purpose: for them the slow two-direction fallback is left out, the cut
-  // is the fallback.
-  MasterProcessProfile pieceProfile = profile;
-  pieceProfile.maxDirectionPairs = 0;
-  PieceBudget budget;
-  budget.ms = budgetMs;
-  std::vector<MasterPiece> out;
-  planPieceRecursively(engine, seed, profile, pieceProfile, hooks, "whole", 0, maxDepth, true, budget, out);
-  return out;
 }
 }  // namespace craft

@@ -214,28 +214,6 @@ CoverageAnalysis analyzeTwoDirectionCoverage(const std::vector<float>& positions
       out.opposing.push_back(p);
     }
   }
-  // Pairs of different directions that trap (almost) nothing. The second direction must not rise against the first: the ledge under the product is
-  // released along the second direction and must not run into the product on the way.
-  {
-    struct Entry { std::uint64_t n; double cosine; std::size_t a, c; };
-    std::vector<Entry> ranked;
-    const std::uint64_t limit = static_cast<std::uint64_t>(1e-4 * static_cast<double>(moldCount));
-    for (std::size_t a = 0; a < dirs.size(); ++a)
-      for (std::size_t c = 0; c < dirs.size(); ++c) {
-        if (a == c) continue;
-        const double cosine = dirs[a][0] * dirs[c][0] + dirs[a][1] * dirs[c][1] + dirs[a][2] * dirs[c][2];
-        if (cosine > 0.05 || cosine < -0.999) continue;  // an exactly opposite pair is the opposing case above
-        const std::uint64_t n = popcount(blocked[a], blocked[c]);
-        if (n <= limit) ranked.push_back({n, cosine, a, c});
-      }
-    std::sort(ranked.begin(), ranked.end(), [](const Entry& x, const Entry& y) { return x.n != y.n ? x.n < y.n : x.cosine < y.cosine; });
-    for (const Entry& e : ranked) {
-      if (out.twoDirection.size() >= 600) break;
-      DirectionPairCoverage p;
-      fill(p, e.a, e.c, e.n);
-      out.twoDirection.push_back(p);
-    }
-  }
   // The pockets of the best pair: how many separate regions are trapped, how big the largest is, and where.
   std::vector<std::uint8_t> trapped(total, 0);
   for (std::size_t w = 0; w < words; ++w) {

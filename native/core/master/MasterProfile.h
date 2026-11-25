@@ -29,8 +29,6 @@ struct MasterProcessProfile {
   double fidelityToleranceMm = 1e-3;
   int maxConstructedCandidates = 4;
   int maxSweepPrisms = 4000;                // beyond this the sweep is reported unverified instead of being cut short
-  bool allowFlexibleMold = true;            // when no rigid split exists: plan a planar split whose halves are cast in flexible mold-making material and peeled off
-  int maxDirectionPairs = 1;                // pairs of different release directions built when no seam along one axis works
   int maxCurvedAxes = 4;                    // release axes tried for a curved seam when no flat seam works
   std::vector<int> curvedSeamResolutions{64, 160};
   int coverageResolution = 128;             // voxels along the longest side for the trapped-mold census that ranks release axes

@@ -723,7 +723,7 @@ class AppController : public QObject {
   std::unique_ptr<WorkerProcess> masterWorker_;
   std::unique_ptr<WorkerProcess> moldWorker_;
   int masterRunGeneration_ = 0;
-  int masterTimeoutMs_ = 900000;  // a model cut into pieces plans each piece in turn (about a minute each for a detailed one); progress is shown and Cancel works throughout
+  int masterTimeoutMs_ = 180000;  // DEFAULT_MASTER_MOLD_WORKER_TIMEOUT_MS
   bool masterRunning_ = false;
   QString masterTimeoutMessage_;
   bool masterExporting_ = false;

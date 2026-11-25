@@ -106,7 +106,7 @@ struct ProjectBench::Impl {
           if (okX && okY && okZ) app.setPrinterVolume(x, y, z);
         }
       }
-      // The application's limit is 15 minutes (a model cut into pieces plans each in turn); a measurement can ask for longer to see how long a part really takes.
+      // The application's limit is the reference's 180 s; a measurement can ask for longer to see how long a part really takes.
       bool limitOk = false;
       const int limitMs = qEnvironmentVariable("CRAFT_BENCH_MASTER_TIMEOUT_MS").toInt(&limitOk);
       if (limitOk && limitMs > 0) app.setMasterMoldTimeoutMs(limitMs);
