@@ -185,3 +185,24 @@ The duck needs, per the census, a split with two different release directions; t
 - **Structured outcome categories** (input defect repairable/ambiguous, search exhausted, witnessed obstruction, resource limit, ...) exist only partly (`invalid_input`, `no_feasible_plan`, `blocked_release`, `unresolved_verification`, `internal_error`).
 - **Fixture families, holdout set, parameterised/transformed tests, preparation pass rates, p95 latency (section 8):** not built; only the existing fixtures and the sample parts above were run.
 - Saved/reopened and exported/re-imported round trips were not re-run beyond the existing CTest suite. No physical print or cast was performed.
+
+### Independent intersection check (V2 section 3), 2026-11-25
+
+Tool: `native/tools/selfintersection_oracle.mjs` (Node, development only). Exact BigInt orientation predicates on the float32 coordinates with a double filter, no tolerance, no vertex weld, adjacent triangles included, so a pair sharing a vertex is still tested for crossing and coplanar overlap. It shares no code and no algorithm with the C++ preflight (a double-precision interval test with a welded vertex-sharing skip and a plane tolerance). Pairs are classified as proper crossing (an edge passes strictly through the other triangle's interior), coplanar overlap of positive area, touch, or none; for crossings the interpenetration depth is the smaller side's farthest vertex distance from the other plane.
+
+| Input | Triangles | Exact: unique triangles in a proper crossing | in a coplanar overlap | crossings deeper than 1 um / 10 um / 0.1 mm | C++ preflight |
+|---|---|---|---|---|---|
+| gear_s (valid control) | 7,680 | 0 | 0 | 0 / 0 / 0 | valid |
+| cup_s (valid control) | 2,640 | 0 | 0 | 0 / 0 / 0 | valid |
+| flower_s (valid control) | 6,400 | 0 | 0 | 0 / 0 / 0 | valid |
+| Tubby Duck | 242,884 | 66 | 22 | 0 / 0 / 0 (19 deeper than 0.1 um) | valid (41 `surface_contact` warnings) |
+| MBK-161 boat | 127,752 | 2,470 | 1,575 | 2,023 / 294 / 39 | **refused: 341 triangles** |
+
+Findings (measured):
+
+1. The boat's refusal is **real, not a validator artefact.** 39 triangles interpenetrate by more than 0.1 mm and 294 by more than 10 um (3.7 million box-overlapping pairs classified exactly; 4,005 unique offending triangles in total, 123,747 only touching). The C++ count of 341 sits between the exact counts at 10 um (294) and 1 um (2,023): its plane tolerance acts as a scale-aware threshold of roughly 10 um, which is the right order for a 170 mm model; the oracle without a tolerance finds crossings that are float32 noise (the first example crossing is two vertices 2.3 um apart) as well as the real ones.
+2. The duck is **numerically clean** at 1 um: the 66 + 22 exact findings are all shallower than 1 um or zero-area-width slivers, so the C++ verdict "valid, with contact warnings" is right and the duck's failure is a planning one, not an input one.
+3. The valid controls give **zero** exact findings, so the exact test has no false positives on them. (The earlier `probe_selfx` pair loop, which has no tolerance, flagged 130 to 176 pairs on flower_s and gear_s; that probe was the unreliable one, not the preflight.)
+4. Not covered: a deliberately invalid control set (known crossing boxes, coplanar duplicates, scale variants) was not run through the oracle in this pass; only the models above were.
+
+Consequence for the repair: the boat's surface genuinely crosses itself at depths up to the 0.1 mm class, so the lattice rebuild's 1.70 mm deviation (budget 0.85 mm) is a refusal on evidence, not on a suspect number.
