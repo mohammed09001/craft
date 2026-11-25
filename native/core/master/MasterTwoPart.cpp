@@ -1423,6 +1423,125 @@ double surfaceDeviationMm(const MasterSeedSnapshot& a, const MasterSeedSnapshot&
   return worst;
 }
 
+// --- flat seam search: where along each feasible axis ---------------------------------------------------------------------------------------------------
+//
+// For an axis whose flat seam is feasible, every offset inside the exact feasible interval [lo, hi] releases both halves; they differ in quality. Offsets are
+// scored on three normalised preferences (never hard constraints; the hard ones are the interval itself and the two halves not being degenerate):
+//   clearance  min(c - lo, hi - c) / (width / 2): 1 at the middle of the interval, 0 at its ends, where a face begins to oppose the pull (release margin);
+//   seam       1 - L(c) / Lmax: L is the length of the parting line, the cut of the plane through the surface (short = simpler seam, less to seal and register),
+//              Lmax the longest of all the candidates';
+//   balance    min(hA, hB) / max(hA, hB) for the two halves' heights along the axis (print height; a preference, halves need not be equal).
+// score = 0.45 clearance + 0.35 seam + 0.20 balance. Offsets are generated coarse to fine: seven fractions of the interval plus the centroid projection, then the
+// neighbourhood of the best of them is refined at half and quarter spacing. The halves are built around the working-mold envelope, so even a seam at the end of
+// the part leaves material on both sides; their validity is decided by building them.
+struct SeamOffset {
+  double offset = 0, clearance = 0, seamLength = 0, balance = 0, seamScore = 0, score = 0;
+};
+struct SeamAxis {
+  V3 axis{0, 0, 1};
+  int order = 0;  // the axis's rank in the candidate list, for deterministic ties
+  double lo = 0, hi = 0, mn = 0, mx = 0;
+  std::vector<SeamOffset> offsets;  // best first
+};
+
+/// Length of the cut of the plane u . x = c through the surface, from the triangles' projections (3 per triangle, precomputed).
+double partingLineLength(const TriSet& tris, const std::vector<double>& proj, double c) {
+  double length = 0;
+  for (std::size_t t = 0; t < tris.count(); ++t) {
+    const double d[3] = {proj[3 * t] - c, proj[3 * t + 1] - c, proj[3 * t + 2] - c};
+    if ((d[0] > 0 && d[1] > 0 && d[2] > 0) || (d[0] < 0 && d[1] < 0 && d[2] < 0)) continue;
+    V3 pts[2];
+    int found = 0;
+    for (int e = 0; e < 3 && found < 2; ++e) {
+      const int f = (e + 1) % 3;
+      if ((d[e] > 0) == (d[f] > 0) && d[e] != 0 && d[f] != 0) continue;
+      if (d[e] == d[f]) continue;
+      const double s = d[e] / (d[e] - d[f]);
+      if (s < 0 || s > 1) continue;
+      for (int a = 0; a < 3; ++a)
+        pts[found][static_cast<std::size_t>(a)] = tris.v[t * 9 + static_cast<std::size_t>(3 * e + a)] + s * (tris.v[t * 9 + static_cast<std::size_t>(3 * f + a)] - tris.v[t * 9 + static_cast<std::size_t>(3 * e + a)]);
+      ++found;
+    }
+    if (found == 2) length += norm(sub(pts[0], pts[1]));
+  }
+  return length;
+}
+
+std::vector<SeamAxis> rankFlatSeams(const TriSet& tris, const std::vector<AxisCandidate>& feasible, const V3& centroid, std::size_t maxAxes, const MasterMoldEngineHooks& hooks) {
+  std::vector<SeamAxis> axes;
+  double lMax = 0;
+  for (std::size_t i = 0; i < feasible.size() && axes.size() < maxAxes; ++i) {
+    throwIfCancelled(hooks);
+    const AxisCandidate& cand = feasible[i];
+    SeamAxis a;
+    a.axis = cand.u;
+    a.order = cand.order;
+    a.lo = cand.e.lowerMm;
+    a.hi = cand.e.upperMm;
+    a.mn = cand.e.minProjectionMm;
+    a.mx = cand.e.maxProjectionMm;
+    const double ext = a.mx - a.mn;
+    if (!(ext > 0)) continue;
+    // The halves are built around the working-mold envelope, not just the part, so a seam at the very end of the part still leaves material on both sides;
+    // only an interval outside the part is empty. Whether the halves are valid is decided by building them.
+    const double lo = std::clamp(a.lo, a.mn, a.mx), hi = std::clamp(std::max(a.lo, a.hi), a.mn, a.mx);  // the feasible interval clamped to the part's extent (it may start or end outside it)
+    std::vector<double> proj(tris.count() * 3);
+    for (std::size_t t = 0; t < tris.count(); ++t)
+      for (std::size_t k = 0; k < 3; ++k) proj[3 * t + k] = tris.v[t * 9 + 3 * k] * cand.u[0] + tris.v[t * 9 + 3 * k + 1] * cand.u[1] + tris.v[t * 9 + 3 * k + 2] * cand.u[2];
+    const double w = hi - lo;
+    std::vector<double> coarse;
+    if (w <= 0) {
+      coarse.push_back(lo);
+    } else {
+      for (const double f : {0.1, 0.25, 0.4, 0.5, 0.6, 0.75, 0.9}) coarse.push_back(lo + f * w);
+      coarse.push_back(std::clamp(dot(centroid, cand.u), lo, hi));
+    }
+    const auto measure = [&](double c) {
+      SeamOffset s;
+      s.offset = c;
+      s.clearance = a.hi - a.lo > 0 ? std::min(c - a.lo, a.hi - c) / (0.5 * (a.hi - a.lo)) : 1.0;
+      s.seamLength = partingLineLength(tris, proj, c);
+      const double hA = a.mx - c, hB = c - a.mn;
+      s.balance = std::max(hA, hB) > 0 ? std::min(hA, hB) / std::max(hA, hB) : 0.0;
+      return s;
+    };
+    for (const double c : coarse) a.offsets.push_back(measure(c));
+    if (w > 0) {  // refine around the best coarse offset (by clearance and balance alone: the seam term needs the global maximum), at half and quarter spacing
+      const double spacing = 0.15 * w;
+      double localMax = 0;
+      for (const SeamOffset& s : a.offsets) localMax = std::max(localMax, s.seamLength);
+      const auto local = [&](const SeamOffset& s) { return 0.45 * s.clearance + 0.35 * (localMax > 0 ? 1.0 - s.seamLength / localMax : 1.0) + 0.20 * s.balance; };
+      std::size_t best = 0;
+      for (std::size_t k = 1; k < a.offsets.size(); ++k)
+        if (local(a.offsets[k]) > local(a.offsets[best])) best = k;
+      const double centre = a.offsets[best].offset;
+      for (const double d : {-0.5 * spacing, 0.5 * spacing, -0.25 * spacing, 0.25 * spacing}) {
+        const double c = centre + d;
+        if (c >= lo && c <= hi) a.offsets.push_back(measure(c));
+      }
+    }
+    for (const SeamOffset& s : a.offsets) lMax = std::max(lMax, s.seamLength);
+    axes.push_back(std::move(a));
+  }
+  for (SeamAxis& a : axes) {
+    for (SeamOffset& s : a.offsets) {
+      s.seamScore = lMax > 0 ? 1.0 - s.seamLength / lMax : 1.0;
+      s.score = 0.45 * s.clearance + 0.35 * s.seamScore + 0.20 * s.balance;
+    }
+    std::stable_sort(a.offsets.begin(), a.offsets.end(), [](const SeamOffset& x, const SeamOffset& y) { return x.score > y.score; });
+    // Distinct offsets only: two within 3 % of the interval are the same choice.
+    std::vector<SeamOffset> distinct;
+    for (const SeamOffset& s : a.offsets) {
+      bool dup = false;
+      for (const SeamOffset& d : distinct) dup = dup || std::fabs(d.offset - s.offset) <= 0.03 * std::max(1e-9, a.hi - a.lo);
+      if (!dup) distinct.push_back(s);
+    }
+    a.offsets = std::move(distinct);
+  }
+  std::stable_sort(axes.begin(), axes.end(), [](const SeamAxis& x, const SeamAxis& y) { return x.offsets.front().score != y.offsets.front().score ? x.offsets.front().score > y.offsets.front().score : x.order < y.order; });
+  return axes;
+}
+
 MasterMoldOutcome planTwoPartMasters(IMeshGeometryEngine& engine, const MasterSeedSnapshot& inputSeed, const MasterProcessProfile& profile, const MasterMoldEngineHooks& hooks) {
   const auto started = std::chrono::steady_clock::now();
   const auto elapsed = [&] { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count(); };
@@ -1437,7 +1556,9 @@ MasterMoldOutcome planTwoPartMasters(IMeshGeometryEngine& engine, const MasterSe
   throwIfCancelled(hooks);
   emit("analyzing_geometry", "checking the source mesh");
   std::string repairNote, repairRefusal;  // what was repaired (carried into the plan as a warning) and why a repair was refused
+  std::vector<std::string> searchLog;  // what the search explored, kept on the plan or on the failure
   const auto noted = [&](MasterMoldOutcome o) {
+    if (o.plan) o.plan->searchLog = searchLog;
     if (!repairNote.empty() && o.plan) o.plan->warnings.insert(o.plan->warnings.begin(), repairNote);
     return o;
   };
@@ -1533,7 +1654,7 @@ MasterMoldOutcome planTwoPartMasters(IMeshGeometryEngine& engine, const MasterSe
                                 " mm (gap " + fmt(c.e.widthMm) + " mm); no flat seam separates them.");
   }
 
-  // Centroid projection decides where inside the feasible interval the seam sits (balanced halves, away from the interval's ends).
+  // Centroid projection is one of the offsets tried (the one that balances the halves by mass); the rest are spread across the feasible interval.
   V3 centroid{0, 0, 0};
   {
     const std::size_t vc = seed.sourceMesh.positions.size() / 3;
@@ -1542,16 +1663,37 @@ MasterMoldOutcome planTwoPartMasters(IMeshGeometryEngine& engine, const MasterSe
   }
 
   throwIfCancelled(hooks);
+  emit("choosing_seam", "scoring seam offsets along each feasible axis");
+  const std::vector<SeamAxis> seamAxes = rankFlatSeams(tris, feasible, centroid, 12, hooks);
+  searchLog.push_back("orientations: " + std::to_string(axesEvaluated) + " candidate release axes judged on every triangle (world axes, principal axes, dominant face normals, a hemisphere sample, local refinement of the best four); " + std::to_string(feasible.size()) +
+                      " have a feasible flat seam interval, " + std::to_string(seamAxes.size()) + " kept for offset search.");
+  for (const SeamAxis& a : seamAxes) {
+    std::string line = "axis " + axisText(a.axis) + ": seam interval " + fmt(a.lo) + ".." + fmt(a.hi) + " mm of " + fmt(a.mn) + ".." + fmt(a.mx) + "; offsets (score = 0.45 clearance + 0.35 seam + 0.20 balance):";
+    for (std::size_t k = 0; k < a.offsets.size() && k < 4; ++k)
+      line += " " + fmt(a.offsets[k].offset) + " (" + fmt(a.offsets[k].score) + ": clearance " + fmt(a.offsets[k].clearance) + ", parting line " + fmt(a.offsets[k].seamLength) + " mm, balance " + fmt(a.offsets[k].balance) + ")";
+    searchLog.push_back(std::move(line));
+  }
+  // Build order: the best offset of the best axis first; an axis's second-best offset ranks like the axis two places further down, so a construction that
+  // fails at one offset (a key with no room, an inlet with no disc, a half in two bodies) is retried elsewhere on the axis as well as on other axes.
+  struct Pick { const SeamAxis* axis; std::size_t axisIndex, rank; };
+  std::vector<Pick> order;
+  for (std::size_t ai = 0; ai < seamAxes.size(); ++ai)
+    for (std::size_t r = 0; r < seamAxes[ai].offsets.size() && r < 3; ++r) order.push_back({&seamAxes[ai], ai, r});
+  std::stable_sort(order.begin(), order.end(), [](const Pick& x, const Pick& y) {
+    const std::size_t kx = x.axisIndex + 2 * x.rank, ky = y.axisIndex + 2 * y.rank;
+    return kx != ky ? kx < ky : x.axisIndex < y.axisIndex;
+  });
+
   emit("choosing_seam", "choosing the seam");
   std::optional<MasterFailure> lastFailure;
   int constructed = 0;
-  for (const AxisCandidate& cand : feasible) {
+  for (const Pick& pick : order) {
     if (constructed >= profile.maxConstructedCandidates) break;
     ++constructed;
-    V3 axis = cand.u;
-    double lo = cand.e.lowerMm, hi = cand.e.upperMm, mn = cand.e.minProjectionMm, mx = cand.e.maxProjectionMm;
-    const double w = std::max(0.0, hi - lo);
-    double seam = w > 0 ? std::clamp(dot(centroid, axis), lo + 0.1 * w, hi - 0.1 * w) : 0.5 * (lo + hi);
+    const SeamAxis& cand = *pick.axis;
+    V3 axis = cand.axis;
+    double lo = cand.lo, hi = cand.hi, mn = cand.mn, mx = cand.mx;
+    double seam = cand.offsets[pick.rank].offset;
     if (mx - seam < seam - mn) {  // put the taller half on the inlet side
       axis = scaled(axis, -1);
       seam = -seam;
@@ -1559,6 +1701,8 @@ MasterMoldOutcome planTwoPartMasters(IMeshGeometryEngine& engine, const MasterSe
       lo = nlo; hi = nhi; mn = nmn; mx = nmx;
     }
     BuildResult built = buildCandidate(engine, seed, profile, {axis, seam, std::max(0.0, hi - lo)}, policy.booleanToleranceMm, planeTol, hooks, emit);
+    searchLog.push_back("built candidate " + std::to_string(constructed) + ": axis " + axisText(axis) + ", offset " + fmt(seam) + " mm, score " + fmt(cand.offsets[pick.rank].score) + " -> " +
+                        (built.plan ? std::string("success") : built.failure ? std::string(masterOutcomeCodeName(built.failure->code)) + (built.failure->subcode.empty() ? "" : "/" + built.failure->subcode) + ": " + built.failure->message.substr(0, 110) : std::string("no result")));
     if (built.plan) {
       emit("finalizing", "publishing both masters");
       return noted(makeMasterOutcome(std::move(*built.plan), elapsed()));
@@ -1668,10 +1812,12 @@ MasterMoldOutcome planTwoPartMasters(IMeshGeometryEngine& engine, const MasterSe
       none.message = "mold is trapped for every pair of release directions sampled by the census: a witnessed obstruction under translation release (evidence at the census resolution, which leans toward 'free'; not a proof for every motion). " + none.message;
       if (std::isfinite(coverage.trappedBounds.min.x)) none.region = coverage.trappedBounds;
     }
+    for (const std::string& line : searchLog) none.diagnostics.push_back("search: " + line);
     return makeMasterFailure(std::move(none), elapsed());
   }
   MasterFailure f = *lastFailure;
   f.diagnostics.insert(f.diagnostics.end(), curvedDiagnostics.begin(), curvedDiagnostics.end());
+  for (const std::string& line : searchLog) f.diagnostics.push_back("search: " + line);
   f.diagnostics.push_back("constructed " + std::to_string(constructed) + " flat and " + std::to_string(curvedConstructed) + " curved candidate(s).");
   return makeMasterFailure(std::move(f), elapsed());
 }

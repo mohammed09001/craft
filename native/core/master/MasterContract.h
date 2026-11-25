@@ -143,6 +143,7 @@ struct MasterMoldPlan {
   std::vector<std::string> warnings;
   std::vector<std::string> residualUncertainty;  // digital validation is not physical qualification; list what remains unverified
   std::string fingerprint;
+  std::vector<std::string> searchLog;  // what the seam search explored: orientations judged, offsets scored with their parts, candidates built and how each ended
 };
 
 struct MasterFailure {

@@ -303,6 +303,42 @@ class TstMasterTwoPart : public QObject {
   void box_succeeds() { runAndVerify(box(30, 20, 40), "box"); }
   void sphere_succeeds() { runAndVerify(sphere(25, 24, 48), "sphere"); }
   void cylinder_succeeds() { runAndVerify(cylinder(15, 40, 48), "cylinder"); }
+  void search_theLogRecordsOrientationsOffsetsAndBuildsAndIsDeterministic() {
+    const MeshPayload m = box(30, 20, 40);  // a flat seam is feasible on every face axis
+    const MasterMoldOutcome a = planTwoPartMasters(*engine_, seedFor(m, "log"));
+    const MasterMoldOutcome b = planTwoPartMasters(*engine_, seedFor(m, "log"));
+    QVERIFY2(a.success() && b.success(), describe(a).c_str());
+    const std::vector<std::string>& log = a.plan->searchLog;
+    QVERIFY(log.size() >= 3);
+    QVERIFY(log.front().find("orientations:") != std::string::npos);
+    QVERIFY(std::any_of(log.begin(), log.end(), [](const std::string& l) { return l.find("offsets (score = 0.45 clearance + 0.35 seam + 0.20 balance)") != std::string::npos; }));
+    QVERIFY(std::any_of(log.begin(), log.end(), [](const std::string& l) { return l.find("built candidate 1:") != std::string::npos && l.find("-> success") != std::string::npos; }));
+    QCOMPARE(a.plan->searchLog, b.plan->searchLog);  // the same input explores the same candidates in the same order
+  }
+  void search_aSeamAwayFromTheMiddleOfTheOnlyFeasibleIntervalIsFound() {
+    // A mushroom: a stem with a wide cap. Along its own axis the underside of the cap opposes half A's pull, so a flat seam must lie at or above the cap's
+    // underside (z 20 to 28), well away from the part's centre of mass and middle; across the axis any offset is feasible. Whatever axis and offset the search
+    // picks is re-verified independently by runAndVerify.
+    runAndVerify(lathe({{0, 0}, {5, 0}, {5, 20}, {15, 20}, {15, 28}, {0, 28}}, 48), "mushroom");
+  }
+  void search_aRotatedMushroomIsStillFound() {
+    MeshPayload m = lathe({{0, 0}, {5, 0}, {5, 20}, {15, 20}, {15, 28}, {0, 28}}, 48);
+    rotate(m, 2, 1, 3, 53);
+    runAndVerify(m, "mushroom-rotated");
+  }
+  void search_rankingOnThreeGeometries_isPrintedForTheRecord() {
+    // Evidence for the report: the axes and offsets the search scores on a box, a mushroom (narrow off-centre interval) and a rotated mushroom.
+    struct Case { const char* name; MeshPayload mesh; };
+    MeshPayload rotated = lathe({{0, 0}, {5, 0}, {5, 20}, {15, 20}, {15, 28}, {0, 28}}, 48);
+    rotate(rotated, 2, 1, 3, 53);
+    for (const Case& c : {Case{"box 30x20x40", box(30, 20, 40)}, Case{"mushroom", lathe({{0, 0}, {5, 0}, {5, 20}, {15, 20}, {15, 28}, {0, 28}}, 48)}, Case{"mushroom rotated", rotated}}) {
+      const MasterMoldOutcome o = planTwoPartMasters(*engine_, seedFor(c.mesh, c.name));
+      QVERIFY2(o.success(), describe(o).c_str());
+      int shown = 0;
+      for (const std::string& line : o.plan->searchLog)
+        if (shown++ < 4 || line.rfind("built candidate", 0) == 0) qInfo("[%s] %s", c.name, line.substr(0, 420).c_str());
+    }
+  }
   void taperedSolid_succeeds() { runAndVerify(frustum(20, 8, 35, 48), "frustum"); }
   void torus_succeeds() { runAndVerify(torus(25, 8, 48, 24), "torus"); }
   void dimpledBlob_succeeds() { runAndVerify(dimpledBlob(48), "dimpled-blob"); }

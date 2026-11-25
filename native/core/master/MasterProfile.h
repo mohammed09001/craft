@@ -27,7 +27,7 @@ struct MasterProcessProfile {
   double wasteMargin = 0.10;                // added to each fill volume for the material estimate
   std::optional<double> workingMoldDensityGPerCm3;  // mass is reported only when this is known
   double fidelityToleranceMm = 1e-3;
-  int maxConstructedCandidates = 4;
+  int maxConstructedCandidates = 6;
   int maxSweepPrisms = 4000;                // beyond this the sweep is reported unverified instead of being cut short
   int maxCurvedAxes = 4;                    // release axes tried for a curved seam when no flat seam works
   std::vector<int> curvedSeamResolutions{64, 160};
