@@ -33,6 +33,8 @@ constexpr double kInf = std::numeric_limits<double>::infinity();
 std::string fmt(double v);
 double meshArea(const MeshPayload& m);
 MeshPayload exportMesh(IMeshGeometryEngine& engine, const SolidPtr& solid, const char* operation);
+std::string bodyVolumes(const MeshPayload& m);  // defined below: the bodies of a mesh with their volumes, largest first
+std::string pinchEdges(const MeshPayload& m);   // defined below: edges shared by more than two triangles, with where they are
 
 V3 sub(const V3& a, const V3& b) { return {a[0] - b[0], a[1] - b[1], a[2] - b[2]}; }
 V3 cross(const V3& a, const V3& b) { return {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]}; }
@@ -986,7 +988,7 @@ BuildResult buildCandidate(IMeshGeometryEngine& engine, const MasterSeedSnapshot
     for (const Geometry* g : {&A, &B}) {
       if (g->facts.componentCount != 1 || !g->facts.watertight || !g->facts.manifold || !(g->facts.volumeMm3 > 0))
         return {std::nullopt, failureOf(MasterOutcomeCode::ConstructionFailure, MasterReleaseStage::None,
-                                        g->label + " is not a single closed solid for this seam (" + factsText(g->mesh) + ").", {}, "not_single_closed_solid")};
+                                        g->label + " is not a single closed solid for this seam (" + factsText(g->mesh) + "); " + bodyVolumes(g->mesh) + (pinchEdges(g->mesh).find("0 pinched") == 0 ? "" : "; " + pinchEdges(g->mesh)) + ".", {}, "not_single_closed_solid")};
     }
 
     // ---- masters ----
@@ -1042,7 +1044,7 @@ BuildResult buildCandidate(IMeshGeometryEngine& engine, const MasterSeedSnapshot
       MasterBuild& m = *builds[i];
       const std::string tool = masterToolName(static_cast<MasterToolId>(i));
       if (m.facts.componentCount != 1 || !m.facts.watertight || !m.facts.manifold || !(m.facts.volumeMm3 > 0))
-        return {std::nullopt, failureOf(MasterOutcomeCode::ConstructionFailure, MasterReleaseStage::None, tool + " is not a single closed printable solid (" + factsText(m.mesh) + ").", {}, "not_single_closed_solid")};
+        return {std::nullopt, failureOf(MasterOutcomeCode::ConstructionFailure, MasterReleaseStage::None, tool + " is not a single closed printable solid (" + factsText(m.mesh) + "); " + bodyVolumes(m.mesh) + (pinchEdges(m.mesh).find("0 pinched") == 0 ? "" : "; " + pinchEdges(m.mesh)) + ".", {}, "not_single_closed_solid")};
       const double expected = halves[i]->facts.volumeMm3;
       if (std::fabs(m.fillVolume - expected) > 1e-6 * expected + 1e-6)
         return {std::nullopt, failureOf(MasterOutcomeCode::InternalError, MasterReleaseStage::None,
@@ -1247,30 +1249,6 @@ std::string pinchEdges(const MeshPayload& m) {
     if (shown < 4 && count % 97 == 1) { s += " (" + fmt(mid[0]) + ", " + fmt(mid[1]) + ", " + fmt(mid[2]) + ")x" + std::to_string(kv.second.first); ++shown; }
   }
   return std::to_string(count) + " pinched edge(s) in x " + fmt(box.min.x) + ".." + fmt(box.max.x) + ", y " + fmt(box.min.y) + ".." + fmt(box.max.y) + ", z " + fmt(box.min.z) + ".." + fmt(box.max.z) + "; e.g." + s;
-}
-
-/// Midpoints of the edges (exactly coincident vertices welded) that more than two triangles use, at most `limit` of them.
-std::vector<V3> pinchPoints(const MeshPayload& m, std::size_t limit) {
-  std::map<std::tuple<double, double, double>, std::uint32_t> ids;
-  std::vector<std::uint32_t> canon(m.vertexCount());
-  for (std::size_t v = 0; v < m.vertexCount(); ++v) canon[v] = ids.emplace(std::make_tuple(m.positions[3 * v], m.positions[3 * v + 1], m.positions[3 * v + 2]), static_cast<std::uint32_t>(ids.size())).first->second;
-  std::map<std::pair<std::uint32_t, std::uint32_t>, std::pair<int, std::array<std::size_t, 2>>> uses;
-  for (std::size_t t = 0; t < m.triangleCount(); ++t)
-    for (std::size_t k = 0; k < 3; ++k) {
-      const std::size_t i0 = m.indices[3 * t + k], i1 = m.indices[3 * t + (k + 1) % 3];
-      std::uint32_t a = canon[i0], b = canon[i1];
-      if (a > b) std::swap(a, b);
-      auto& u = uses[{a, b}];
-      u.first++;
-      u.second = {i0, i1};
-    }
-  std::vector<V3> points;
-  for (const auto& kv : uses) {
-    if (kv.second.first <= 2 || points.size() >= limit) continue;
-    const std::size_t i0 = kv.second.second[0], i1 = kv.second.second[1];
-    points.push_back({0.5 * (m.positions[3 * i0] + m.positions[3 * i1]), 0.5 * (m.positions[3 * i0 + 1] + m.positions[3 * i1 + 1]), 0.5 * (m.positions[3 * i0 + 2] + m.positions[3 * i1 + 2])});
-  }
-  return points;
 }
 
 /// Diagnostic: the bodies of a mesh with their volumes, largest first.
