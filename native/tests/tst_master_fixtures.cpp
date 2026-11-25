@@ -402,6 +402,9 @@ class TstMasterFixtures : public QObject {
   // it stays as a regression reference. The second draw below was generated afterwards, from a seed chosen after the fix, and had not been looked at.
   void feasible_holdoutSet() { runHoldout(0x5EEDF00D1234ABCDull, "feasible-holdout"); }
   void feasible_holdoutSetSecondDraw() { runHoldout(0xC0FFEE0BADF00D11ull, "feasible-holdout-2"); }
+  // The third draw: its seed is the first 16 hex digits of the hash of the commit it was written on top of (dedd9db3919a51fe...), so it was not chosen. It was run
+  // once, with no change to the planner afterwards.
+  void feasible_holdoutSetThirdDraw() { runHoldout(0xdedd9db3919a51feull, "feasible-holdout-3"); }
 
   // --- 6. the defect the first holdout draw found, as development fixtures ---------------------------------------------------------------------------------
   // A tapered body has its end face on the only feasible flat seam; a face of the product lying ON the seam plane used to leave the kernel's sealed membrane
