@@ -1031,14 +1031,19 @@ BuildResult buildCandidate(IMeshGeometryEngine& engine, const MasterSeedSnapshot
       double fillTop = 0, fillVolume = 0, headVolume = 0;
       Bounds3 envelope;
     };
-    const auto invert = [&](const SolidPtr& half, const Affine& t, double yLo, double yHi, double fillHeight, const char* name) {
+    const auto invert = [&](const SolidPtr& half, const Affine& t, const char* name) {
       MasterBuild m;
       m.pourHalf = engine.transform(half, t.m);
       m.pourHalfMesh = exportMesh(engine, m.pourHalf, name);
-      m.fillTop = baseT + fillHeight;
-      const Bounds3 tool = boundsFromCorners(env.min.x - mw, yLo - mw, 0, env.max.x + mw, yHi + mw, m.fillTop + free);
+      // The headspace box sits on the pour half's top face and shares its four side faces. Its extents are taken from the transformed half itself, not
+      // recomputed from the envelope and the lift (the same numbers reached by a different sum of doubles can differ in the last bit), so that its faces are
+      // exactly the half's faces: a union of two boxes whose faces only almost coincide leaves a zero-thickness sheet between them, which the master then
+      // carries as a pair of coincident triangles (pinched edges at the fill level; found on a curved-seam wavy plate).
+      const Bounds3 pour = m.pourHalf->bounds();
+      m.fillTop = pour.max.z;
+      const Bounds3 tool = boundsFromCorners(pour.min.x - mw, pour.min.y - mw, 0, pour.max.x + mw, pour.max.y + mw, m.fillTop + free);
       m.envelope = tool;
-      const SolidPtr head = engine.box(boundsFromCorners(env.min.x, yLo, m.fillTop, env.max.x, yHi, m.fillTop + free));
+      const SolidPtr head = engine.box(boundsFromCorners(pour.min.x, pour.min.y, m.fillTop, pour.max.x, pour.max.y, m.fillTop + free));
       m.headVolume = head->volume();
       const SolidPtr fill = engine.unionOf({m.pourHalf, head});
       m.solid = engine.subtract(engine.box(tool), fill);
@@ -1047,8 +1052,8 @@ BuildResult buildCandidate(IMeshGeometryEngine& engine, const MasterSeedSnapshot
       m.fillVolume = engine.box(tool)->volume() - m.facts.volumeMm3 - m.headVolume;
       return m;
     };
-    MasterBuild mA = invert(wa, tA, env.min.y, env.max.y, env.max.z - hLo, "Master A");
-    MasterBuild mB = invert(wb, tB, -env.max.y, -env.min.y, hHi - env.min.z, "Master B");
+    MasterBuild mA = invert(wa, tA, "Master A");
+    MasterBuild mB = invert(wb, tB, "Master B");
 
     MasterMoldPlan plan;
     plan.sourceGeometryVersion = seed.sourceGeometryVersion;

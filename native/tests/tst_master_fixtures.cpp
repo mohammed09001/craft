@@ -423,6 +423,26 @@ class TstMasterFixtures : public QObject {
     runAll(f);
   }
 
+  // --- 7. the second defect the first holdout draw found ---------------------------------------------------------------------------------------------------
+  // On a curved-seam wavy plate Master A carried a zero-thickness sheet at its fill level (the headspace box and the pour half met in faces that only almost
+  // coincided): pinched edges, so no closed printable solid. Eight deterministic rotations and translations of the wavy plate, with the proportions of the
+  // failing instance among them, must now all give two verified masters.
+  void feasible_aCurvedSeamMasterHasNoSheetAtTheFillLevel() {
+    Prng prng(0xAB1E0F00D5EA11E5ull);
+    std::vector<Fixture> f;
+    for (const Base& b : bases()) {
+      if (b.name != "wavy-plate") continue;
+      for (int i = 0; i < 8; ++i) {
+        const std::array<double, 3> k{prng.between(0.7, 1.3), prng.between(0.7, 1.3), prng.between(1.0, 1.3)};  // thickness >= the inlet floor: 3 mm x size x k
+        MeshPayload m = b.make(prng.between(1.0, 2.0), k);
+        rotate(m, prng.between(-1, 1), prng.between(-1, 1), prng.between(0.2, 1), prng.between(10, 170));
+        translate(m, prng.between(-100, 100), prng.between(-100, 100), prng.between(-100, 100));
+        f.push_back(plan("feasible-curved-fill", b.name + " #" + std::to_string(i + 1), m, Fixture::Expect::TwoMasters));
+      }
+    }
+    runAll(f);
+  }
+
   void cleanupTestCase() {
     // Rates by input class, median and p95 latency, and the process peak working set; written as JSON and summarised on the log.
     std::map<std::string, std::vector<const Record*>> byClass;
