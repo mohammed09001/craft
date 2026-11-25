@@ -941,8 +941,32 @@ BuildResult buildCandidate(IMeshGeometryEngine& engine, const MasterSeedSnapshot
     if (!curved) {
       const SolidPtr halfBoxA = engine.box(boundsFromCorners(env.min.x, env.min.y, c, env.max.x, env.max.y, env.max.z));
       const SolidPtr halfBoxB = engine.box(boundsFromCorners(env.min.x, env.min.y, env.min.z, env.max.x, env.max.y, c));
-      wa = engine.subtract(halfBoxA, part);
-      wb = engine.subtract(halfBoxB, part);
+      // A face of the product that lies ON the seam plane (the end face of a tapered body, the flat bottom of a cup) is the one case where the Boolean kernel
+      // cannot open the cavity: a half box minus a part whose end face is tangent to the box's own face leaves a zero-thickness sealed membrane over the
+      // footprint (the half then has an enclosed void, and its master comes out as two bodies). The faces on the plane are therefore extended through it,
+      // away from the part, by one wall: the solid that is subtracted from the half box then crosses the box's face transversally, which the kernel resolves
+      // exactly. A part above the plane (faces on it look down) is extended downward for the upper half box, one below it (faces look up) upward for the lower.
+      std::vector<SolidPtr> downward, upward;
+      for (std::size_t t = 0; t < pullMesh.triangleCount(); ++t) {
+        V3 p[3];
+        bool onPlane = true;
+        for (int k = 0; k < 3; ++k) {
+          const std::size_t vi = pullMesh.indices[3 * t + static_cast<std::size_t>(k)];
+          p[k] = {pullMesh.positions[3 * vi], pullMesh.positions[3 * vi + 1], pullMesh.positions[3 * vi + 2]};
+          onPlane = onPlane && p[k][2] == c;
+        }
+        if (!onPlane) continue;
+        const double nz = cross(sub(p[1], p[0]), sub(p[2], p[0]))[2];
+        if (nz == 0) continue;
+        (nz < 0 ? downward : upward).push_back(engine.solidFromMesh(prismMesh(p[0], p[1], p[2], {0, 0, nz < 0 ? -wall : wall}), toleranceMm, "Seam extension"));
+      }
+      const auto extended = [&](std::vector<SolidPtr>& extension) {
+        if (extension.empty()) return part;
+        extension.push_back(part);
+        return engine.unionOf(extension);
+      };
+      wa = engine.subtract(halfBoxA, extended(downward));
+      wb = engine.subtract(halfBoxB, extended(upward));
     } else {
       // Everything under the height field, one millimetre wider and deeper than the envelope so no face of it lies on a face of the envelope.
       const HeightField& field = *cand.field;
@@ -1178,6 +1202,7 @@ BuildResult buildCandidate(IMeshGeometryEngine& engine, const MasterSeedSnapshot
 struct BodySplit {
   std::vector<std::size_t> bodyOfTriangle;
   std::vector<double> volume, diagonal;
+  std::vector<Bounds3> bounds;
 };
 
 BodySplit splitBodies(const MeshPayload& m) {
@@ -1214,6 +1239,7 @@ BodySplit splitBodies(const MeshPayload& m) {
     }
     s.volume[b] += dot(p[0], cross(p[1], p[2])) / 6.0;
   }
+  s.bounds = box;
   for (const Bounds3& b : box) s.diagonal.push_back(std::sqrt((b.max.x - b.min.x) * (b.max.x - b.min.x) + (b.max.y - b.min.y) * (b.max.y - b.min.y) + (b.max.z - b.min.z) * (b.max.z - b.min.z)));
   return s;
 }
@@ -1254,10 +1280,14 @@ std::string pinchEdges(const MeshPayload& m) {
 /// Diagnostic: the bodies of a mesh with their volumes, largest first.
 std::string bodyVolumes(const MeshPayload& m) {
   const BodySplit s = splitBodies(m);
-  std::vector<double> v = s.volume;
-  std::sort(v.begin(), v.end(), [](double a, double b) { return std::fabs(a) > std::fabs(b); });
-  std::string out = std::to_string(v.size()) + " edge-connected body(ies), volumes:";
-  for (std::size_t i = 0; i < v.size() && i < 8; ++i) out += " " + fmt(v[i]);
+  std::vector<std::size_t> order(s.volume.size());
+  std::iota(order.begin(), order.end(), std::size_t{0});
+  std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return std::fabs(s.volume[a]) > std::fabs(s.volume[b]); });
+  std::string out = std::to_string(order.size()) + " edge-connected body(ies), largest first (volume mm^3, bounding box):";
+  for (std::size_t k = 0; k < order.size() && k < 8; ++k) {
+    const Bounds3& b = s.bounds[order[k]];
+    out += " " + fmt(s.volume[order[k]]) + " [x " + fmt(b.min.x) + ".." + fmt(b.max.x) + ", y " + fmt(b.min.y) + ".." + fmt(b.max.y) + ", z " + fmt(b.min.z) + ".." + fmt(b.max.z) + "]";
+  }
   return out;
 }
 

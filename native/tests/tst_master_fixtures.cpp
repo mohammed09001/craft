@@ -383,8 +383,9 @@ class TstMasterFixtures : public QObject {
   }
 
   // --- 5. holdout: parameterised and arbitrarily rotated instances nobody tuned against ----------------------------------------------------------------
-  void feasible_holdoutSet() {
-    Prng prng(0x5EEDF00D1234ABCDull);
+  /// One draw of the holdout: every base shape twice, proportions, size, rotation and translation from the sequence seeded with `seed`.
+  void runHoldout(std::uint64_t seed, const std::string& family) {
+    Prng prng(seed);
     std::vector<Fixture> f;
     for (const Base& b : bases())
       for (int instance = 0; instance < 2; ++instance) {
@@ -393,9 +394,33 @@ class TstMasterFixtures : public QObject {
         MeshPayload m = b.make(size, k);
         rotate(m, prng.between(-1, 1), prng.between(-1, 1), prng.between(0.2, 1), prng.between(10, 170));
         translate(m, prng.between(-100, 100), prng.between(-100, 100), prng.between(-100, 100));
-        f.push_back(plan("feasible-holdout", b.name + " #" + std::to_string(instance + 1), m, expectFor(b, size, k), true));
+        f.push_back(plan(family, b.name + " #" + std::to_string(instance + 1), m, expectFor(b, size, k), true));
       }
     runAll(f, false);
+  }
+  // The first draw. Its two failures led to a fix in the planner (a product face lying on the seam plane), so this draw is now SPENT as an acceptance holdout:
+  // it stays as a regression reference. The second draw below was generated afterwards, from a seed chosen after the fix, and had not been looked at.
+  void feasible_holdoutSet() { runHoldout(0x5EEDF00D1234ABCDull, "feasible-holdout"); }
+  void feasible_holdoutSetSecondDraw() { runHoldout(0xC0FFEE0BADF00D11ull, "feasible-holdout-2"); }
+
+  // --- 6. the defect the first holdout draw found, as development fixtures ---------------------------------------------------------------------------------
+  // A tapered body has its end face on the only feasible flat seam; a face of the product lying ON the seam plane used to leave the kernel's sealed membrane
+  // in the half and split its master in two. Rotated arbitrarily (float32 noise in the end face) it must now succeed: eight deterministic rotations of the
+  // jittered frustum that failed, and of a plain cylinder and box (flat ends on the seam too).
+  void feasible_aFaceOnTheSeamPlaneIsOpenedNotSealed() {
+    Prng prng(0xFACE0B5EA3D00D01ull);
+    std::vector<Fixture> f;
+    const std::array<double, 3> k{0.700955, 1.25897, 0.775967};  // proportions of the failing holdout instance
+    for (const Base& b : bases()) {
+      if (b.name != "frustum" && b.name != "cylinder" && b.name != "box") continue;
+      for (int i = 0; i < 8; ++i) {
+        MeshPayload m = b.make(1.77, b.name == "frustum" ? k : std::array<double, 3>{1, 1, 1});
+        rotate(m, prng.between(-1, 1), prng.between(-1, 1), prng.between(0.2, 1), prng.between(10, 170));
+        translate(m, prng.between(-100, 100), prng.between(-100, 100), prng.between(-100, 100));
+        f.push_back(plan("feasible-seam-face", b.name + " rotated #" + std::to_string(i + 1), m, Fixture::Expect::TwoMasters));
+      }
+    }
+    runAll(f);
   }
 
   void cleanupTestCase() {

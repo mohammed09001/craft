@@ -12,6 +12,22 @@
 
 namespace craft::fixtures {
 
+/// The volume the Boolean kernel can leave as a film on a shared interface of a mesh: the float32 spacing at its largest coordinate (the kernel stores single
+/// precision positions, so two faces that coincide in double precision differ by up to a few spacings) times its surface area, on top of 1e-2 mm^3. A real
+/// misfit of 0.01 mm over 1,000 mm^2 is 10 mm^3, far above this bound.
+inline double filmBound(const MeshPayload& m) {
+  double maxAbs = 0, area = 0;
+  for (const double c : m.positions) maxAbs = std::max(maxAbs, std::fabs(c));
+  for (std::size_t t = 0; t < m.triangleCount(); ++t) {
+    double p[3][3];
+    for (std::size_t k = 0; k < 3; ++k)
+      for (std::size_t a = 0; a < 3; ++a) p[k][a] = m.positions[3 * m.indices[3 * t + k] + a];
+    const double ux = p[1][0] - p[0][0], uy = p[1][1] - p[0][1], uz = p[1][2] - p[0][2], vx = p[2][0] - p[0][0], vy = p[2][1] - p[0][1], vz = p[2][2] - p[0][2];
+    area += 0.5 * std::sqrt((uy * vz - uz * vy) * (uy * vz - uz * vy) + (uz * vx - ux * vz) * (uz * vx - ux * vz) + (ux * vy - uy * vx) * (ux * vy - uy * vx));
+  }
+  return 1e-2 + 4 * 1.2e-7 * maxAbs * area;
+}
+
 inline std::string independentCheck(IMeshGeometryEngine& e, const MeshPayload& original, const MasterMoldOutcome& outcome) {
   if (!outcome.success()) return "not a success: " + describe(outcome);
   const MasterMoldPlan& plan = *outcome.plan;
@@ -41,11 +57,11 @@ inline std::string independentCheck(IMeshGeometryEngine& e, const MeshPayload& o
     if (std::fabs(tool.facts.bounds.min.z) >= 1e-6) return tool.name + " does not stand on the print bed";
     const SolidPtr master = e.solidFromMesh(tool.mesh, tol, "master");
     const SolidPtr half = e.solidFromMesh(mapped(plan.halves[static_cast<std::size_t>(i)].mesh, tool.printFromModel), tol, "half in print frame");
-    if (volumeOf(e, e.intersect(master, half)) >= 1e-2) return "the cast half overlaps " + tool.name;
+    const double overlapVolume = volumeOf(e, e.intersect(master, half));
+    const double film = filmBound(tool.mesh);
+    if (overlapVolume >= film) return "the cast half overlaps " + tool.name + " by " + std::to_string(overlapVolume) + " mm^3 (half " + std::to_string(half->volume()) + ", master " + std::to_string(master->volume()) + ")";
     const double flush = std::fabs(volumeOf(e, e.unionOf({master, half})) - (master->volume() + half->volume()));
-    // 1e-2 mm^3 plus one millionth of the volume: the Boolean kernel leaves a film of about 1e-7 of the volume on a large curved interface (measured on a rotated
-    // wavy plate: 0.0106 mm^3 of 178,669), while a real misfit of 0.001 mm over 1,000 mm^2 is 1 mm^3, five times the bound at this size.
-    if (flush >= 1e-2 + 1e-6 * (master->volume() + half->volume())) return "the cast half and " + tool.name + " do not form a flush pair (volume discrepancy " + std::to_string(flush) + " mm^3 of " + std::to_string(master->volume() + half->volume()) + ")";
+    if (flush >= film) return "the cast half and " + tool.name + " do not form a flush pair (volume discrepancy " + std::to_string(flush) + " mm^3 of " + std::to_string(master->volume() + half->volume()) + ")";
     for (const double t : {0.05, 1.0, 5.0, 30.0, 120.0})
       if (volumeOf(e, e.intersect(e.translate(half, 0, 0, t), master)) >= 1e-2) return "the cast half catches on " + tool.name;
     if (std::fabs(tool.fillVolumeMm3 - half->volume()) >= 1e-3 * half->volume()) return tool.name + ": the fill volume does not match the cast half";
