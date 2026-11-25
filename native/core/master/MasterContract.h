@@ -47,7 +47,7 @@ enum class MasterReleaseStage {
 };
 const char* masterReleaseStageName(MasterReleaseStage stage);
 
-enum class MasterVerification { NotRun, Verified, Blocked, Unverified };
+enum class MasterVerification { NotRun, Verified, Blocked, Unverified, FlexiblePeel };
 const char* masterVerificationName(MasterVerification v);
 
 /// One release check on the final feature-complete solids. `Verified` requires a continuous (swept, interval or conservative-bound) proof,

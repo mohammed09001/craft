@@ -530,6 +530,7 @@ QVariantMap AppController::masterMold() const {
                         .arg(QString::number(plan->masters[0].fillVolumeMm3 / 1000.0, 'f', 1), QString::number(plan->masters[1].fillVolumeMm3 / 1000.0, 'f', 1),
                              QString::number(plan->materials[0].wasteMargin * 100.0, 'f', 0))
                  << (s.allReleasesVerified ? QStringLiteral("All release checks verified (digital model only)") : QStringLiteral("Some release checks are not verified"));
+    if (plan->seam.kind == "flexible-planar") summaryLines << QStringLiteral("Flexible mold: cast the working-mold halves in silicone and peel them off");
     if (!store.pieces())
      for (const MasterMaterialEstimate& e : plan->materials)
       if (e.massG) summaryLines << QStringLiteral("%1 working half: about %2 g of mold-making material").arg(QString::fromLatin1(masterToolName(e.id)), QString::number(*e.massG, 'f', 0));

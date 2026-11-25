@@ -47,6 +47,7 @@ const char* masterVerificationName(MasterVerification v) {
     case MasterVerification::Verified: return "verified";
     case MasterVerification::Blocked: return "blocked";
     case MasterVerification::Unverified: return "unverified";
+    case MasterVerification::FlexiblePeel: return "flexible_peel";
   }
   return "not_run";
 }
@@ -201,13 +202,14 @@ std::vector<std::string> validateMasterPlan(const MasterMoldPlan& plan) {
                                  [&](const MasterReleaseCheck& c) { return c.stage == n.stage && c.subject == n.subject; });
     const std::string label = std::string(masterReleaseStageName(n.stage)) + " (" + masterToolName(n.subject) + ")";
     if (it == plan.releaseChecks.end()) { v.push_back("missing release check: " + label + "."); continue; }
-    if (it->verification != MasterVerification::Verified) v.push_back("release check not verified: " + label + " is " + masterVerificationName(it->verification) + ".");
+    const bool flexible = plan.seam.kind == "flexible-planar";
+    if (it->verification != MasterVerification::Verified && !(flexible && it->verification == MasterVerification::FlexiblePeel)) v.push_back("release check not verified: " + label + " is " + masterVerificationName(it->verification) + ".");
     if (it->method.empty()) v.push_back("release check without a recorded method: " + label + ".");
     if (it->marginMm < 0) v.push_back("release check with a negative margin: " + label + ".");
     if (!isUnit(it->direction)) v.push_back("release check without a unit direction: " + label + ".");
   }
   for (const MasterReleaseCheck& c : plan.releaseChecks) {
-    if (c.verification == MasterVerification::Blocked || c.verification == MasterVerification::Unverified)
+    if (c.verification == MasterVerification::Blocked || c.verification == MasterVerification::Unverified || (c.verification == MasterVerification::FlexiblePeel && plan.seam.kind != "flexible-planar"))
       v.push_back(std::string("a release check is ") + masterVerificationName(c.verification) + " at stage " + masterReleaseStageName(c.stage) + ".");
   }
 

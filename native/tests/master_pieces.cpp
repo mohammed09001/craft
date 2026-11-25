@@ -56,6 +56,9 @@ int main(int argc, char** argv) {
       ++ok;
       std::printf("piece %-12s OK    bbox %.0f..%.0f x %.0f..%.0f x %.0f..%.0f\n", piece.id.c_str(), piece.bounds.min.x, piece.bounds.max.x, piece.bounds.min.y, piece.bounds.max.y, piece.bounds.min.z, piece.bounds.max.z);
       const MasterMoldPlan& plan = *piece.outcome.plan;
+      std::printf("    seam: %s\n", plan.seam.description.c_str());
+      for (const std::string& w : plan.warnings) std::printf("    warning: %.360s\n", w.c_str());
+      for (const MasterTool& t : plan.masters) std::printf("    %s: %d triangles, volume %.0f mm^3, closed solid %s\n", t.name.c_str(), t.facts.triangleCount, t.facts.volumeMm3, t.facts.watertight && t.facts.manifold && t.facts.componentCount == 1 ? "yes" : "NO");
       for (std::size_t m = 0; m < plan.masters.size(); ++m)
         stl::writeBinary(std::filesystem::path(argv[2]) / (piece.id + "_master" + (m == 0 ? "A" : "B") + ".stl"), plan.masters[m].mesh);
     } else {

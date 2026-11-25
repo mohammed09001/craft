@@ -721,6 +721,7 @@ struct Candidate {
   double widthMm;
   std::shared_ptr<const HeightField> field;  // curved seam: h(x, y) in the frame of `axis`; null for a flat seam
   std::optional<V3> pairB;                   // two release directions: half B leaves along this model-frame direction after half A left along `axis`
+  bool flexible = false;                      // the halves are cast in flexible material and peeled: no release sweep may fail the plan, enclosed hollows are filled
 };
 
 struct BuildResult {
@@ -938,6 +939,26 @@ BuildResult buildCandidate(IMeshGeometryEngine& engine, const MasterSeedSnapshot
       wa = engine.subtract(engine.subtract(envBox, underSeam), part);
     }
 
+    // Flexible mold: mold material that is enclosed (a hollow inside the product, or a sliver the Boolean left) cannot be reached by the halves; only the body
+    // that touches the outside of the block is kept, so the product is cast solid where it had an enclosed hollow.
+    double hollowFilledMm3 = 0;
+    std::vector<SolidPtr> filledHollows;  // the enclosed mold the halves cannot reach: part of the product as cast
+    if (cand.flexible) {
+      for (SolidPtr* half : {&wa, &wb}) {
+        const std::vector<SolidPtr> shells = engine.decompose(*half);
+        if (shells.size() < 2) continue;
+        std::size_t best = 0;
+        for (std::size_t i = 1; i < shells.size(); ++i)
+          if (std::fabs(shells[i]->volume()) > std::fabs(shells[best]->volume())) best = i;
+        for (std::size_t i = 0; i < shells.size(); ++i)
+          if (i != best) {
+            hollowFilledMm3 += std::fabs(shells[i]->volume());
+            filledHollows.push_back(shells[i]);
+          }
+        *half = shells[best];
+      }
+    }
+
     // Final-cast inlet: a vertical channel from just under the highest level of the part up through the top of half A.
     const MeshPayload partMesh = exportMesh(engine, part, "Mesh export");
     double apexZ = -kInf;
@@ -945,6 +966,12 @@ BuildResult buildCandidate(IMeshGeometryEngine& engine, const MasterSeedSnapshot
     // The channel's base disc must lie wholly inside the product. Then everything directly below any point of the channel is product or channel, so the
     // channel can never form a blind pocket that catches half A as it lifts (the master's inlet post would otherwise have an underside).
     std::optional<Inlet> inlet = findInlet(engine, part, partMesh, apexZ, extent, sprueR, hooks);
+    if (!inlet && cand.flexible) {  // a flexible half can be peeled off a blind pocket: the channel may end in the surface at the highest point of the product
+      std::size_t top = 0;
+      for (std::size_t i = 1; i < partMesh.vertexCount(); ++i)
+        if (partMesh.positions[3 * i + 2] > partMesh.positions[3 * top + 2]) top = i;
+      inlet = Inlet{partMesh.positions[3 * top], partMesh.positions[3 * top + 1], apexZ - 0.3 * std::min(sprueR, 1.5), std::min(sprueR, 1.5)};
+    }
     if (!inlet) return {std::nullopt, failureOf(MasterOutcomeCode::NoFeasiblePlan, MasterReleaseStage::None, "no point near the top of the product can hold a final-cast inlet channel whose base lies wholly inside the product.")};
     const double ax = inlet->x, ay = inlet->y, sprueRActual = inlet->radius;
     const SolidPtr sprue = engine.cylinder(sprueRActual, env.max.z - inlet->baseZ + 1.0, 32, {0, 0, 1}, {ax, ay, inlet->baseZ});
@@ -1021,6 +1048,10 @@ BuildResult buildCandidate(IMeshGeometryEngine& engine, const MasterSeedSnapshot
       plan.seam.kind = "planar";
       plan.seam.description = "flat parting plane at " + fmt(c) + " mm along " + axisText(cand.axis) + "; seam interval width " + fmt(cand.widthMm) + " mm";
     }
+    if (cand.flexible) {
+      plan.seam.kind = "flexible-planar";
+      plan.seam.description = "flat parting plane at " + fmt(c) + " mm along " + axisText(cand.axis) + " for halves cast in flexible mold-making material (silicone) and peeled off";
+    }
     MasterBuild* builds[2] = {&mA, &mB};
     Geometry* halves[2] = {&A, &B};
     for (int i = 0; i < 2; ++i) {
@@ -1042,7 +1073,8 @@ BuildResult buildCandidate(IMeshGeometryEngine& engine, const MasterSeedSnapshot
     // ---- release verification on the final solids ----
     throwIfCancelled(hooks);
     emit("verifying_release", "sweeping each release motion over the final solids");
-    double sliding = 0;
+    double sliding = 0, peelMm3 = 0;
+    int peelUnmeasured = 0;
     const Point3 up = toPoint(cand.axis), down = toPoint(scaled(cand.axis, -1));
     const auto record = [&](MasterReleaseStage stage, MasterToolId subject, const Point3& dir, const SweepOutcome& s, const std::string& what) -> std::optional<MasterFailure> {
       MasterReleaseCheck chk;
@@ -1055,7 +1087,15 @@ BuildResult buildCandidate(IMeshGeometryEngine& engine, const MasterSeedSnapshot
       chk.note = what + ": " + std::to_string(s.opposingFaces) + " opposing face(s)" + (s.slidingAreaMm2 > 0 ? ", " + fmt(s.slidingAreaMm2) + " mm^2 zero-draft sliding contact" : "") +
                  (s.note.empty() ? "" : "; " + s.note);
       sliding += s.slidingAreaMm2;
+      if (cand.flexible && (s.verification == MasterVerification::Blocked || s.verification == MasterVerification::Unverified)) {
+        // Cast in flexible material the half is peeled over what a rigid one would be blocked by: the check records how much, it does not fail the plan.
+        chk.verification = MasterVerification::FlexiblePeel;
+        chk.method = "flexible-peel (translation sweep measured as the volume the flexible half must stretch over; not a rigid release)";
+        peelMm3 += s.overlapMm3;
+        if (s.verification == MasterVerification::Unverified) ++peelUnmeasured;  // too many faces for the sweep budget: the stretch was not measured
+      }
       plan.releaseChecks.push_back(chk);
+      if (cand.flexible && chk.verification == MasterVerification::FlexiblePeel) return std::nullopt;
       if (s.verification == MasterVerification::Blocked) return failureOf(MasterOutcomeCode::BlockedRelease, stage, what + " is blocked: " + s.note);
       if (s.verification == MasterVerification::Unverified) return failureOf(MasterOutcomeCode::UnresolvedVerification, stage, what + " could not be certified: " + s.note);
       return std::nullopt;
@@ -1083,7 +1123,9 @@ BuildResult buildCandidate(IMeshGeometryEngine& engine, const MasterSeedSnapshot
     const Bounds3 region = boundsFromCorners(pb.min.x - 1, pb.min.y - 1, pb.min.z - 1, pb.max.x + 1, pb.max.y + 1, pb.max.z + 1);
     const SolidPtr regionBox = engine.box(region);
     const SolidPtr recon = engine.intersect(engine.subtract(envBox, engine.unionOf({wa, wb})), regionBox);
-    const SolidPtr reference = engine.intersect(engine.unionOf({part, sprue}), regionBox);
+    std::vector<SolidPtr> referenceParts{part, sprue};
+    referenceParts.insert(referenceParts.end(), filledHollows.begin(), filledHollows.end());
+    const SolidPtr reference = engine.intersect(engine.unionOf(referenceParts), regionBox);
     const SolidPtr reconOnly = engine.subtract(recon, reference), referenceOnly = engine.subtract(reference, recon);
     const double xorVolume = (reconOnly->isEmpty() ? 0 : reconOnly->volume()) + (referenceOnly->isEmpty() ? 0 : referenceOnly->volume());
     plan.fidelity.toleranceMm = profile.fidelityToleranceMm;
@@ -1147,6 +1189,13 @@ BuildResult buildCandidate(IMeshGeometryEngine& engine, const MasterSeedSnapshot
         "The working-mold material, the master print material and the final cast material are three separate roles; none is assumed flexible."};
     if (curved) plan.residualUncertainty.push_back("The parting surface is a piecewise-linear height field on a " + std::to_string(cand.field->nx) + " x " + std::to_string(cand.field->ny) + " grid; its release was verified on the built solids, but the seam leaves a faceted line on the cast product.");
     plan.fingerprint = "master-plan:" + finishHash(hashText(seed.seedId + "|" + seed.sourceGeometryVersion + "|" + axisText(cand.axis) + "|" + fmt(c) + "|" + fmt(mA.fillVolume) + "|" + fmt(mB.fillVolume)));
+    if (cand.flexible) {
+      plan.warnings.insert(plan.warnings.begin(), "No pair of rigid halves can be pulled off this model along one direction, so this is a FLEXIBLE mold: cast the two working-mold halves in flexible mold-making material (silicone, about Shore A 20 to 40) and peel them off the masters and the product. The halves are not certified as rigid releases; " +
+                                                      (peelUnmeasured > 0 ? "how far they must stretch could not be measured for " + std::to_string(peelUnmeasured) + " of the 6 release motions (too many faces for the sweep), and for the others it is " + fmt(peelMm3) + " mm^3 of sweep volume." : "the sweep volume they must stretch over is " + fmt(peelMm3) + " mm^3."));
+      if (hollowFilledMm3 > 0)
+        plan.warnings.push_back(fmt(hollowFilledMm3) + " mm^3 of mold enclosed inside the product (a hollow with no opening, or a sliver) cannot be reached by either half: the product is cast solid there. A hollow product needs a removable core, which this plan does not make.");
+      plan.residualUncertainty.push_back("Flexible mold: how far the silicone halves can stretch over the undercuts, and whether the cast product survives being peeled out, is not modelled.");
+    }
     result.plan = std::move(plan);
   } catch (const CodedError& error) {
     if (error.code() == "cancelled") throw;
@@ -1820,6 +1869,67 @@ std::optional<MasterSeedSnapshot> remeshSkin(IMeshGeometryEngine& engine, const 
 }  // namespace
 
 
+// The flat seam of least blocked surface along `u`, for halves that are peeled rather than slid. A face that opposes half A's pull blocks it when it lies above
+// the seam, one that opposes half B's pull blocks it when it lies below, so the cost of a seam at c is the area of the first kind above c plus the area of the
+// second kind below c. The best c is one of the faces' own extreme projections, found by sweeping the sorted breakpoints with prefix sums. The seam stays inside
+// the middle 76 % of the part's extent so both halves have material around the product.
+struct FlexibleSeam {
+  V3 axis{0, 0, 1};
+  double offset = 0, cost = kInf, extentLo = 0, extentHi = 0;
+};
+
+FlexibleSeam bestFlexibleSeam(const TriSet& tris, const V3& u, double slidingSine) {
+  struct Face { double p, area; };
+  std::vector<Face> againstA, againstB;  // keyed by the highest (A) or lowest (B) projection of the face
+  double mn = kInf, mx = -kInf;
+  for (std::size_t t = 0; t < tris.count(); ++t) {
+    const double nd = tris.n[3 * t] * u[0] + tris.n[3 * t + 1] * u[1] + tris.n[3 * t + 2] * u[2];
+    double lo = kInf, hi = -kInf;
+    V3 p[3];
+    for (int k = 0; k < 3; ++k) {
+      p[k] = {tris.v[t * 9 + static_cast<std::size_t>(3 * k)], tris.v[t * 9 + static_cast<std::size_t>(3 * k) + 1], tris.v[t * 9 + static_cast<std::size_t>(3 * k) + 2]};
+      const double d = dot(p[k], u);
+      lo = std::min(lo, d);
+      hi = std::max(hi, d);
+    }
+    mn = std::min(mn, lo);
+    mx = std::max(mx, hi);
+    const double area = 0.5 * norm(cross(sub(p[1], p[0]), sub(p[2], p[0])));
+    if (!(area > 0)) continue;
+    if (nd < -slidingSine) againstA.push_back({hi, area});
+    else if (nd > slidingSine) againstB.push_back({lo, area});
+  }
+  FlexibleSeam best;
+  best.axis = u;
+  best.extentLo = mn;
+  best.extentHi = mx;
+  if (!(mx > mn)) return best;
+  const auto byP = [](const Face& a, const Face& b) { return a.p < b.p; };
+  std::sort(againstA.begin(), againstA.end(), byP);
+  std::sort(againstB.begin(), againstB.end(), byP);
+  std::vector<double> prefixA(againstA.size() + 1, 0.0), prefixB(againstB.size() + 1, 0.0);
+  for (std::size_t i = 0; i < againstA.size(); ++i) prefixA[i + 1] = prefixA[i] + againstA[i].area;
+  for (std::size_t i = 0; i < againstB.size(); ++i) prefixB[i + 1] = prefixB[i] + againstB[i].area;
+  const double lo = mn + 0.12 * (mx - mn), hi = mx - 0.12 * (mx - mn);
+  const auto costAt = [&](double c) {
+    const std::size_t a = static_cast<std::size_t>(std::upper_bound(againstA.begin(), againstA.end(), Face{c, 0}, byP) - againstA.begin());  // A faces whose top is at or below c do not block
+    const std::size_t b = static_cast<std::size_t>(std::lower_bound(againstB.begin(), againstB.end(), Face{c, 0}, byP) - againstB.begin());  // B faces whose bottom is below c block
+    return (prefixA.back() - prefixA[a]) + prefixB[b];
+  };
+  std::vector<double> breakpoints{0.5 * (lo + hi)};
+  for (const Face& f : againstA) if (f.p > lo && f.p < hi) breakpoints.push_back(f.p);
+  for (const Face& f : againstB) if (f.p > lo && f.p < hi) breakpoints.push_back(f.p);
+  const std::size_t stride = std::max<std::size_t>(1, breakpoints.size() / 4000);
+  for (std::size_t i = 0; i < breakpoints.size(); i += stride) {
+    const double cost = costAt(breakpoints[i]);
+    if (cost < best.cost - 1e-12 || (std::fabs(cost - best.cost) <= 1e-12 && std::fabs(breakpoints[i] - 0.5 * (lo + hi)) < std::fabs(best.offset - 0.5 * (lo + hi)))) {
+      best.cost = cost;
+      best.offset = breakpoints[i];
+    }
+  }
+  return best;
+}
+
 MasterMoldOutcome planTwoPartMasters(IMeshGeometryEngine& engine, const MasterSeedSnapshot& inputSeed, const MasterProcessProfile& profile, const MasterMoldEngineHooks& hooks) {
   const auto started = std::chrono::steady_clock::now();
   const auto elapsed = [&] { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count(); };
@@ -2000,6 +2110,39 @@ MasterMoldOutcome planTwoPartMasters(IMeshGeometryEngine& engine, const MasterSe
     if (built.failure) {
       curvedDiagnostics.push_back("axis " + axisText(axis) + ": " + built.failure->message);
       if (!lastFailure || (built.failure->code == MasterOutcomeCode::BlockedRelease) || (built.failure->code == MasterOutcomeCode::UnresolvedVerification && lastFailure->code != MasterOutcomeCode::BlockedRelease)) lastFailure = built.failure;
+    }
+  }
+
+  // No rigid split exists. A flexible working mold (cast in silicone and peeled off) does not need one: plan a flat seam where the least surface is in the way
+  // and say what the halves must stretch over. Tried before the slow two-direction route, which has never produced masters that release.
+  if (profile.allowFlexibleMold) {
+    emit("choosing_seam", "no rigid split exists: planning a flexible mold");
+    std::vector<FlexibleSeam> flex;
+    for (std::size_t i = 0; i < std::min<std::size_t>(candidates.size(), 16); ++i) {
+      throwIfCancelled(hooks);
+      const FlexibleSeam s = bestFlexibleSeam(tris, candidates[i].u, profile.slidingSine);
+      if (std::isfinite(s.cost)) flex.push_back(s);
+    }
+    std::stable_sort(flex.begin(), flex.end(), [](const FlexibleSeam& a, const FlexibleSeam& b) { return a.cost < b.cost; });
+    for (std::size_t i = 0; i < std::min<std::size_t>(flex.size(), 2); ++i) {
+      throwIfCancelled(hooks);
+      V3 axis = flex[i].axis;
+      double seam = flex[i].offset, mn = flex[i].extentLo, mx = flex[i].extentHi;
+      if (mx - seam < seam - mn) {  // the taller half on the inlet side
+        axis = scaled(axis, -1);
+        seam = -seam;
+        const double nmn = -mx, nmx = -mn;
+        mn = nmn;
+        mx = nmx;
+      }
+      Candidate cand{axis, seam, 0.0};
+      cand.flexible = true;
+      BuildResult built = buildCandidate(engine, seed, profile, cand, policy.booleanToleranceMm, planeTol, hooks, emit);
+      if (built.plan) {
+        emit("finalizing", "publishing both masters");
+        return makeMasterOutcome(std::move(*built.plan), elapsed());
+      }
+      if (built.failure) curvedDiagnostics.push_back("flexible mold along " + axisText(axis) + ": " + built.failure->message);
     }
   }
 
@@ -2205,13 +2348,10 @@ std::vector<MasterPiece> planMasterPieces(IMeshGeometryEngine& engine, const Mas
   // is the fallback.
   MasterProcessProfile pieceProfile = profile;
   pieceProfile.maxDirectionPairs = 0;
-  // A heavy object, or one whose surface crosses itself, would spend minutes failing as a whole before it is cut: cut it straight away.
-  const MeshPreflightResult preflight = runMeshPreflight(seed.sourceMesh.positions, seed.sourceMesh.indices);
-  const bool heavy = preflight.status == "invalid-for-master-mold" || preflight.triangleCount > 60000;
   PieceBudget budget;
   budget.ms = budgetMs;
   std::vector<MasterPiece> out;
-  planPieceRecursively(engine, seed, profile, pieceProfile, hooks, "whole", 0, maxDepth, !heavy, budget, out);
+  planPieceRecursively(engine, seed, profile, pieceProfile, hooks, "whole", 0, maxDepth, true, budget, out);
   return out;
 }
 }  // namespace craft

@@ -203,6 +203,19 @@ MasterSeedSnapshot seedFor(const MeshPayload& mesh, const std::string& name) {
   return worldMeshFromSnapshot(buildMasterMoldSeedSnapshot(input));
 }
 
+MasterProcessProfile rigidProfile() {
+  MasterProcessProfile p;
+  p.allowFlexibleMold = false;
+  return p;
+}
+
+/// The same seed with the flexible fallback off: the tests that are about what rigid halves can and cannot do.
+MasterSeedSnapshot rigidSeedFor(const MeshPayload& mesh, const std::string& name) {
+  MasterSeedSnapshot s = seedFor(mesh, name);
+  s.processProfile.allowFlexibleMold = false;
+  return s;
+}
+
 std::string describe(const MasterMoldOutcome& o) {
   if (o.success()) return "success";
   std::string s = std::string(masterOutcomeCodeName(o.code)) + ": " + o.failure->message;
@@ -357,7 +370,7 @@ class TstMasterTwoPart : public QObject {
     const std::uint32_t base = static_cast<std::uint32_t>(outer.vertexCount());
     outer.positions.insert(outer.positions.end(), inner.positions.begin(), inner.positions.end());
     for (std::size_t i = 0; i < inner.indices.size(); i += 3) outer.indices.insert(outer.indices.end(), {inner.indices[i] + base, inner.indices[i + 2] + base, inner.indices[i + 1] + base});
-    const MasterMoldOutcome o = planTwoPartMasters(*engine_, seedFor(outer, "hollow2"));
+    const MasterMoldOutcome o = planTwoPartMasters(*engine_, rigidSeedFor(outer, "hollow2"), rigidProfile());
     QVERIFY(!o.success());
     if (o.code == MasterOutcomeCode::NoFeasiblePlan) QVERIFY(o.failure->message.find("not proof") != std::string::npos);
   }
@@ -372,13 +385,13 @@ class TstMasterTwoPart : public QObject {
     const SolidPtr c = engine_->translate(engine_->rotate(spool(), -90, 0, 0), 90, -7.5, 0);
     const SolidPtr bar1 = engine_->cylinder(2.5, 45, 24, {1, 0, 0}, {0, 0, 0}), bar2 = engine_->cylinder(2.5, 45, 24, {1, 0, 0}, {45, 0, 0});
     const MeshPayload all = engine_->meshFromSolid(engine_->unionOf({a, b, c, bar1, bar2}), {}, "three spools");
-    const MasterSeedSnapshot seed = seedFor(all, "three-spools");
-    QVERIFY(!planTwoPartMasters(*engine_, seed).success());
-    const std::vector<MasterPiece> pieces = planMasterPieces(*engine_, seed, MasterProcessProfile{}, {}, 3);
+    const MasterSeedSnapshot seed = rigidSeedFor(all, "three-spools");
+    QVERIFY(!planTwoPartMasters(*engine_, seed, rigidProfile()).success());
+    const std::vector<MasterPiece> pieces = planMasterPieces(*engine_, seed, rigidProfile(), {}, 3);
     QVERIFY2(pieces.size() >= 2, "the model was not cut");
     for (const MasterPiece& piece : pieces) QVERIFY2(piece.outcome.success(), (piece.id + ": " + describe(piece.outcome)).c_str());
     // Through the engine entry the app uses: a success whose first plan is the first piece, with every piece listed.
-    const MasterMoldOutcome o = runMasterMoldEngine(*engine_, seed);
+    const MasterMoldOutcome o = runMasterMoldEngine(*engine_, seed);  // rigid only here: the flexible fallback would take this model whole
     QVERIFY2(o.success(), describe(o).c_str());
     QCOMPARE(o.pieces.size(), pieces.size());
     QVERIFY(o.pieces.front().plan.has_value());
@@ -390,19 +403,45 @@ class TstMasterTwoPart : public QObject {
     const std::uint32_t base = static_cast<std::uint32_t>(outer.vertexCount());
     outer.positions.insert(outer.positions.end(), inner.positions.begin(), inner.positions.end());
     for (std::size_t i = 0; i < inner.indices.size(); i += 3) outer.indices.insert(outer.indices.end(), {inner.indices[i] + base, inner.indices[i + 2] + base, inner.indices[i + 1] + base});
-    const MasterMoldOutcome o = planTwoPartMasters(*engine_, seedFor(outer, "hollow"));
+    const MasterMoldOutcome o = planTwoPartMasters(*engine_, rigidSeedFor(outer, "hollow"), rigidProfile());
     QVERIFY(!o.success());
     QVERIFY2(o.code == MasterOutcomeCode::NoFeasiblePlan || o.code == MasterOutcomeCode::InvalidInput, describe(o).c_str());
     QVERIFY(!o.plan.has_value());
   }
-  void crossHoledCube_isRejectedByEveryAxis() {
+  void flexible_aModelNoRigidPairCanReleaseGetsAFlexibleMold() {
+    // The cube with three crossing holes is refused by every rigid split (above); with the flexible fallback it is planned, and the plan says so.
     auto& e = *engine_;
     SolidPtr cube = e.box({{-20, -20, -20}, {20, 20, 20}});
     cube = e.subtract(cube, e.cylinder(6, 50, 32, {1, 0, 0}, {-25, 0, 0}));
     cube = e.subtract(cube, e.cylinder(6, 50, 32, {0, 1, 0}, {0, -25, 0}));
     cube = e.subtract(cube, e.cylinder(6, 50, 32, {0, 0, 1}, {0, 0, -25}));
     const MeshPayload m = e.meshFromSolid(cube, {}, "trap");
-    const MasterMoldOutcome o = planTwoPartMasters(e, seedFor(m, "trap"));
+    const MasterMoldOutcome o = planTwoPartMasters(e, seedFor(m, "trap-flex"));
+    QVERIFY2(o.success(), describe(o).c_str());
+    QCOMPARE(o.plan->seam.kind, std::string("flexible-planar"));
+    QVERIFY(std::any_of(o.plan->releaseChecks.begin(), o.plan->releaseChecks.end(), [](const MasterReleaseCheck& c) { return c.verification == MasterVerification::FlexiblePeel; }));
+    QVERIFY(o.plan->warnings.front().find("FLEXIBLE") != std::string::npos);
+    QVERIFY(validateMasterPlan(*o.plan).empty());
+  }
+  void flexible_aHollowIsCastSolidAndTheWarningSaysSo() {
+    MeshPayload outer = sphere(25, 24, 48), inner = sphere(10, 24, 48);
+    const std::uint32_t base = static_cast<std::uint32_t>(outer.vertexCount());
+    outer.positions.insert(outer.positions.end(), inner.positions.begin(), inner.positions.end());
+    for (std::size_t i = 0; i < inner.indices.size(); i += 3) outer.indices.insert(outer.indices.end(), {inner.indices[i] + base, inner.indices[i + 2] + base, inner.indices[i + 1] + base});
+    const MasterMoldOutcome o = planTwoPartMasters(*engine_, seedFor(outer, "hollow-flex"));
+    QVERIFY2(o.success(), describe(o).c_str());
+    const auto& w = o.plan->warnings;
+    QVERIFY(std::any_of(w.begin(), w.end(), [](const std::string& s) { return s.find("cast solid there") != std::string::npos; }));
+  }
+  void crossHoledCube_isRejectedByEveryAxis() {
+    // Rigid planning only: with the flexible fallback this model gets a flexible mold (see flexible_ tests).
+    auto& e = *engine_;
+    SolidPtr cube = e.box({{-20, -20, -20}, {20, 20, 20}});
+    cube = e.subtract(cube, e.cylinder(6, 50, 32, {1, 0, 0}, {-25, 0, 0}));
+    cube = e.subtract(cube, e.cylinder(6, 50, 32, {0, 1, 0}, {0, -25, 0}));
+    cube = e.subtract(cube, e.cylinder(6, 50, 32, {0, 0, 1}, {0, 0, -25}));
+    const MeshPayload m = e.meshFromSolid(cube, {}, "trap");
+    const MasterMoldOutcome o = planTwoPartMasters(e, rigidSeedFor(m, "trap"), rigidProfile());
     QVERIFY(!o.success());
     QCOMPARE(o.code, MasterOutcomeCode::NoFeasiblePlan);
     QVERIFY2(o.failure->message.find("not proof") != std::string::npos, "a bounded search must not claim impossibility");
