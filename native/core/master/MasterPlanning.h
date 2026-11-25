@@ -78,6 +78,7 @@ struct MeshPreflightIssue {
   std::string severity;  // "error" | "warning"
   std::string message;
   int count = 0;
+  std::optional<Bounds3> region;  // where it is, in the source mesh frame: the box around the offending triangles
 };
 
 struct MeshPreflightResult {

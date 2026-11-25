@@ -139,12 +139,17 @@ class TstMasterWire : public QObject {
     f.stage = MasterReleaseStage::WorkingMoldAssembly;
     f.message = "half A is blocked";
     f.diagnostics = {"near (1, 2, 3)"};
+    f.subcode = "swept_overlap";
+    f.region = Bounds3{{1, 2, 3}, {4, 5, 6}};
     result.outcome = makeMasterFailure(f, 12);
     const MasterMoldResult back = decodeMasterMoldResult(span(encodeMasterMoldResult(result)));
     QVERIFY(!back.outcome.success());
     QCOMPARE(back.outcome.code, MasterOutcomeCode::BlockedRelease);
     QCOMPARE(back.outcome.failure->stage, MasterReleaseStage::WorkingMoldAssembly);
     QCOMPARE(back.outcome.failure->diagnostics, f.diagnostics);
+    QCOMPARE(back.outcome.failure->subcode, std::string("swept_overlap"));
+    QVERIFY(back.outcome.failure->region.has_value());
+    QCOMPARE(back.outcome.failure->region->max.z, 6.0);
   }
 
   void aForgedSuccessIsRefused() {

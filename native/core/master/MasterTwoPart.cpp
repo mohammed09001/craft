@@ -728,9 +728,10 @@ struct BuildResult {
   std::optional<MasterFailure> failure;
 };
 
-MasterFailure failureOf(MasterOutcomeCode code, MasterReleaseStage stage, std::string message, std::vector<std::string> diagnostics = {}) {
+MasterFailure failureOf(MasterOutcomeCode code, MasterReleaseStage stage, std::string message, std::vector<std::string> diagnostics = {}, std::string subcode = {}) {
   MasterFailure f;
   f.code = code;
+  f.subcode = std::move(subcode);
   f.stage = stage;
   f.message = std::move(message);
   f.diagnostics = std::move(diagnostics);
@@ -914,7 +915,7 @@ BuildResult buildCandidate(IMeshGeometryEngine& engine, const MasterSeedSnapshot
     const double wall = workingWallFor(profile, pb);
     const double sprueR = profile.sprueRadiusMm.value_or(std::clamp(0.04 * extent, 3.0, 8.0));
     const double keyR = profile.keyRadiusMm, keyH = profile.keyHeightMm, clr = profile.keyClearanceMm;
-    if (wall < 2 * (keyR + clr) + 2) return {std::nullopt, failureOf(MasterOutcomeCode::NoFeasiblePlan, MasterReleaseStage::None, "the working-mold margin is too small for the registration keys.")};
+    if (wall < 2 * (keyR + clr) + 2) return {std::nullopt, failureOf(MasterOutcomeCode::ConstructionFailure, MasterReleaseStage::None, "the working-mold margin is too small for the registration keys.", {}, "registration_keys")};
 
     // ---- working halves, pull frame (+Z is half A's pull) ----
     throwIfCancelled(hooks);
@@ -931,7 +932,7 @@ BuildResult buildCandidate(IMeshGeometryEngine& engine, const MasterSeedSnapshot
       const double heightA = baseT + (env.max.z - hLo) + free, heightB = baseT + (hHi - env.min.z) + free;
       for (const auto& [name, height] : {std::pair<const char*, double>{"Master A", heightA}, std::pair<const char*, double>{"Master B", heightB}})
         if (width > bv.x || depth > bv.y || height > bv.z)
-          return {std::nullopt, failureOf(MasterOutcomeCode::NoFeasiblePlan, MasterReleaseStage::None, std::string(name) + " does not fit the printer build volume (" + fmt(width) + " x " + fmt(depth) + " x " + fmt(height) + " mm against " + fmt(bv.x) + " x " + fmt(bv.y) + " x " + fmt(bv.z) + " mm).")};
+          return {std::nullopt, failureOf(MasterOutcomeCode::ResourceLimit, MasterReleaseStage::None, std::string(name) + " does not fit the printer build volume (" + fmt(width) + " x " + fmt(depth) + " x " + fmt(height) + " mm against " + fmt(bv.x) + " x " + fmt(bv.y) + " x " + fmt(bv.z) + " mm).", {}, "printer_volume")};
     }
 
     SolidPtr wa, wb;
@@ -944,7 +945,7 @@ BuildResult buildCandidate(IMeshGeometryEngine& engine, const MasterSeedSnapshot
       // Everything under the height field, one millimetre wider and deeper than the envelope so no face of it lies on a face of the envelope.
       const HeightField& field = *cand.field;
       if (field.x0 > env.min.x - 0.5 || field.y0 > env.min.y - 0.5 || field.xAt(field.nx) < env.max.x + 0.5 || field.yAt(field.ny) < env.max.y + 0.5)
-        return {std::nullopt, failureOf(MasterOutcomeCode::InternalError, MasterReleaseStage::None, "the seam height field does not cover the working-mold envelope.")};
+        return {std::nullopt, failureOf(MasterOutcomeCode::ConstructionFailure, MasterReleaseStage::None, "the seam height field does not cover the working-mold envelope.", {}, "seam_field")};
       const SolidPtr below = engine.solidFromMesh(heightFieldBody(field, env.min.z - 1.0), toleranceMm, "Seam body");
       const SolidPtr underSeam = engine.intersect(below, envBox);
       wb = engine.subtract(underSeam, part);
@@ -959,7 +960,7 @@ BuildResult buildCandidate(IMeshGeometryEngine& engine, const MasterSeedSnapshot
     // The channel's base disc must lie wholly inside the product. Then everything directly below any point of the channel is product or channel, so the
     // channel can never form a blind pocket that catches half A as it lifts (the master's inlet post would otherwise have an underside).
     std::optional<Inlet> inlet = findInlet(engine, part, partMesh, apexZ, extent, sprueR, hooks);
-    if (!inlet) return {std::nullopt, failureOf(MasterOutcomeCode::NoFeasiblePlan, MasterReleaseStage::None, "no point near the top of the product can hold a final-cast inlet channel whose base lies wholly inside the product.")};
+    if (!inlet) return {std::nullopt, failureOf(MasterOutcomeCode::ConstructionFailure, MasterReleaseStage::None, "no point near the top of the product can hold a final-cast inlet channel whose base lies wholly inside the product.", {}, "no_inlet")};
     const double ax = inlet->x, ay = inlet->y, sprueRActual = inlet->radius;
     const SolidPtr sprue = engine.cylinder(sprueRActual, env.max.z - inlet->baseZ + 1.0, 32, {0, 0, 1}, {ax, ay, inlet->baseZ});
 
@@ -977,15 +978,15 @@ BuildResult buildCandidate(IMeshGeometryEngine& engine, const MasterSeedSnapshot
     wb = engine.subtract(wb, cyl(keyR + clr, keyZ[1].first - keyH - clr, keyZ[1].second + 0.1, keyXY[1]));
     wb = engine.unionOf({wb, cyl(keyR, keyZ[2].first - 0.5, keyZ[2].second + keyH, keyXY[2])});
     if (wa->isEmpty() || wb->isEmpty() || !wa->isValid() || !wb->isValid())
-      return {std::nullopt, failureOf(MasterOutcomeCode::InternalError, MasterReleaseStage::None, "the working-mold Boolean construction produced an empty or invalid half.")};
+      return {std::nullopt, failureOf(MasterOutcomeCode::ConstructionFailure, MasterReleaseStage::None, "the working-mold Boolean construction produced an empty or invalid half.", {}, "kernel")};
 
     Geometry A{"Working half A", wa, exportMesh(engine, wa, "Working half A"), {}}, B{"Working half B", wb, exportMesh(engine, wb, "Working half B"), {}};
     A.facts = analyzeSolidBody(A.mesh);
     B.facts = analyzeSolidBody(B.mesh);
     for (const Geometry* g : {&A, &B}) {
       if (g->facts.componentCount != 1 || !g->facts.watertight || !g->facts.manifold || !(g->facts.volumeMm3 > 0))
-        return {std::nullopt, failureOf(MasterOutcomeCode::NoFeasiblePlan, MasterReleaseStage::None,
-                                        g->label + " is not a single closed solid for this seam (" + factsText(g->mesh) + ").")};
+        return {std::nullopt, failureOf(MasterOutcomeCode::ConstructionFailure, MasterReleaseStage::None,
+                                        g->label + " is not a single closed solid for this seam (" + factsText(g->mesh) + ").", {}, "not_single_closed_solid")};
     }
 
     // ---- masters ----
@@ -1041,7 +1042,7 @@ BuildResult buildCandidate(IMeshGeometryEngine& engine, const MasterSeedSnapshot
       MasterBuild& m = *builds[i];
       const std::string tool = masterToolName(static_cast<MasterToolId>(i));
       if (m.facts.componentCount != 1 || !m.facts.watertight || !m.facts.manifold || !(m.facts.volumeMm3 > 0))
-        return {std::nullopt, failureOf(MasterOutcomeCode::NoFeasiblePlan, MasterReleaseStage::None, tool + " is not a single closed printable solid (" + factsText(m.mesh) + ").")};
+        return {std::nullopt, failureOf(MasterOutcomeCode::ConstructionFailure, MasterReleaseStage::None, tool + " is not a single closed printable solid (" + factsText(m.mesh) + ").", {}, "not_single_closed_solid")};
       const double expected = halves[i]->facts.volumeMm3;
       if (std::fabs(m.fillVolume - expected) > 1e-6 * expected + 1e-6)
         return {std::nullopt, failureOf(MasterOutcomeCode::InternalError, MasterReleaseStage::None,
@@ -1049,7 +1050,7 @@ BuildResult buildCandidate(IMeshGeometryEngine& engine, const MasterSeedSnapshot
       if (seed.printerBuildVolume) {
         const Point3& bv = *seed.printerBuildVolume;
         if (m.facts.bounds.max.x - m.facts.bounds.min.x > bv.x || m.facts.bounds.max.y - m.facts.bounds.min.y > bv.y || m.facts.bounds.max.z - m.facts.bounds.min.z > bv.z)
-          return {std::nullopt, failureOf(MasterOutcomeCode::NoFeasiblePlan, MasterReleaseStage::None, tool + " does not fit the printer build volume.")};
+          return {std::nullopt, failureOf(MasterOutcomeCode::ResourceLimit, MasterReleaseStage::None, tool + " does not fit the printer build volume.", {}, "printer_volume")};
       }
     }
 
@@ -1070,8 +1071,8 @@ BuildResult buildCandidate(IMeshGeometryEngine& engine, const MasterSeedSnapshot
                  (s.note.empty() ? "" : "; " + s.note);
       sliding += s.slidingAreaMm2;
       plan.releaseChecks.push_back(chk);
-      if (s.verification == MasterVerification::Blocked) return failureOf(MasterOutcomeCode::BlockedRelease, stage, what + " is blocked: " + s.note);
-      if (s.verification == MasterVerification::Unverified) return failureOf(MasterOutcomeCode::UnresolvedVerification, stage, what + " could not be certified: " + s.note);
+      if (s.verification == MasterVerification::Blocked) return failureOf(MasterOutcomeCode::BlockedRelease, stage, what + " is blocked: " + s.note, {}, "swept_overlap");
+      if (s.verification == MasterVerification::Unverified) return failureOf(MasterOutcomeCode::UnresolvedVerification, stage, what + " could not be certified: " + s.note, {}, "sweep_interval");
       return std::nullopt;
     };
     if (auto f = record(MasterReleaseStage::MasterToWorkingMold, MasterToolId::A, up, verifySweep(engine, mA.pourHalf, mA.pourHalfMesh, 1, {&mA.mesh}, profile, toleranceMm, reachMm), "working half A out of Master A")) return {std::nullopt, *f};
@@ -1085,7 +1086,7 @@ BuildResult buildCandidate(IMeshGeometryEngine& engine, const MasterSeedSnapshot
     };
     const double overlap = interference(engine.intersect(wa, wb)) + interference(engine.intersect(wa, part)) + interference(engine.intersect(wb, part));
     if (overlap > 0)
-      return {std::nullopt, failureOf(MasterOutcomeCode::BlockedRelease, MasterReleaseStage::WorkingMoldAssembly, "the assembled halves and the product overlap by " + fmt(overlap) + " mm^3.")};
+      return {std::nullopt, failureOf(MasterOutcomeCode::BlockedRelease, MasterReleaseStage::WorkingMoldAssembly, "the assembled halves and the product overlap by " + fmt(overlap) + " mm^3.", {}, "assembly_overlap")};
     if (auto f = record(MasterReleaseStage::WorkingMoldAssembly, MasterToolId::A, up, verifySweep(engine, wa, A.mesh, 1, {&B.mesh, &partMesh}, profile, toleranceMm, reachMm), "working half A off half B and the product")) return {std::nullopt, *f};
     if (auto f = record(MasterReleaseStage::WorkingMoldAssembly, MasterToolId::B, down, verifySweep(engine, wb, B.mesh, -1, {&A.mesh, &partMesh}, profile, toleranceMm, reachMm), "working half B off half A and the product")) return {std::nullopt, *f};
     if (auto f = record(MasterReleaseStage::ProductRelease, MasterToolId::A, up, verifySweep(engine, part, partMesh, 1, {&B.mesh}, profile, toleranceMm, reachMm), "product out of half B")) return {std::nullopt, *f};
@@ -1164,9 +1165,9 @@ BuildResult buildCandidate(IMeshGeometryEngine& engine, const MasterSeedSnapshot
     result.plan = std::move(plan);
   } catch (const CodedError& error) {
     if (error.code() == "cancelled") throw;
-    result.failure = failureOf(MasterOutcomeCode::InternalError, MasterReleaseStage::None, std::string("geometry kernel failure: ") + error.what());
+    result.failure = failureOf(MasterOutcomeCode::ConstructionFailure, MasterReleaseStage::None, std::string("geometry kernel failure: ") + error.what(), {}, "kernel");
   } catch (const std::exception& error) {
-    result.failure = failureOf(MasterOutcomeCode::InternalError, MasterReleaseStage::None, std::string("geometry kernel failure: ") + error.what());
+    result.failure = failureOf(MasterOutcomeCode::ConstructionFailure, MasterReleaseStage::None, std::string("geometry kernel failure: ") + error.what(), {}, "kernel");
   }
   return result;
 }
@@ -1476,7 +1477,20 @@ MasterMoldOutcome planTwoPartMasters(IMeshGeometryEngine& engine, const MasterSe
     std::string message;
     for (const auto& issue : preflight.issues) message += (message.empty() ? "" : " ") + issue.message;
     if (!repairRefusal.empty()) message += " (" + repairRefusal + ")";
-    return makeMasterFailure(failureOf(MasterOutcomeCode::InvalidInput, MasterReleaseStage::None, "the source mesh is not usable as a manufacturing solid: " + message), elapsed());
+    // Why it is not usable, in a fixed vocabulary: "unrepairable" (open boundary, flipped faces, non-manifold edges that are not crossings, no volume),
+    // "repair_refused" (the surface crosses itself and the rebuild was tried but deviates beyond the fidelity budget), "ambiguous" (the surface crosses itself and
+    // no rebuild could be made: which solid was meant is not clear), with the box around the crossing triangles.
+    bool onlyCrossing = true;
+    std::optional<Bounds3> region;
+    for (const MeshPreflightIssue& issue : preflight.issues) {
+      if (issue.severity != "error") continue;
+      if (issue.code == "self_intersection") region = issue.region;
+      else if (issue.code != "non_manifold_edge") onlyCrossing = false;
+    }
+    MasterFailure failure = failureOf(MasterOutcomeCode::InvalidInput, MasterReleaseStage::None, "the source mesh is not usable as a manufacturing solid: " + message, {},
+                                      !onlyCrossing ? "unrepairable" : !repairRefusal.empty() ? "repair_refused" : "ambiguous");
+    failure.region = region;
+    return makeMasterFailure(std::move(failure), elapsed());
   }
 
   const GeometryTolerancePolicy policy = buildGeometryTolerancePolicy(seed.sourceBounds, 0);
@@ -1643,11 +1657,18 @@ MasterMoldOutcome planTwoPartMasters(IMeshGeometryEngine& engine, const MasterSe
   if (!lastFailure) {  // nothing was ever constructed: no flat seam and no curved seam in the resolutions tried
     std::vector<std::string> diagnostics = curvedDiagnostics;
     diagnostics.insert(diagnostics.end(), flatDiagnostics.begin(), flatDiagnostics.end());
-    return makeMasterFailure(failureOf(MasterOutcomeCode::NoFeasiblePlan, MasterReleaseStage::None,
+    // The census decides what the failure means: mold trapped for every pair of directions sampled is a witnessed obstruction under translation release
+    // (evidence at the census resolution, which leans toward "free"); anything else is a search that ran out.
+    const bool witnessed = coverage.ran && coverage.best.trappedMm3 > 0.0001 * coverage.moldVolumeMm3;
+    MasterFailure none = failureOf(witnessed ? MasterOutcomeCode::WitnessedObstruction : MasterOutcomeCode::NoFeasiblePlan, MasterReleaseStage::None,
                                        "neither a flat parting plane along any of " + std::to_string(axesEvaluated) + " candidate release axes nor a curved parting surface along the " + std::to_string(curvedAxes) +
                                            " most promising lets both halves be pulled apart along one axis. This is a limit of the bounded search (opposing translation, a seam that is a height field), not proof that no rigid two-part solution exists.",
-                                       diagnostics),
-                             elapsed());
+                                       diagnostics, witnessed ? "census_trapped" : "search_exhausted");
+    if (witnessed) {
+      none.message = "mold is trapped for every pair of release directions sampled by the census: a witnessed obstruction under translation release (evidence at the census resolution, which leans toward 'free'; not a proof for every motion). " + none.message;
+      if (std::isfinite(coverage.trappedBounds.min.x)) none.region = coverage.trappedBounds;
+    }
+    return makeMasterFailure(std::move(none), elapsed());
   }
   MasterFailure f = *lastFailure;
   f.diagnostics.insert(f.diagnostics.end(), curvedDiagnostics.begin(), curvedDiagnostics.end());

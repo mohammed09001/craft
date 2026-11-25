@@ -206,3 +206,25 @@ Findings (measured):
 4. Not covered: a deliberately invalid control set (known crossing boxes, coplanar duplicates, scale variants) was not run through the oracle in this pass; only the models above were.
 
 Consequence for the repair: the boat's surface genuinely crosses itself at depths up to the 0.1 mm class, so the lattice rebuild's 1.70 mm deviation (budget 0.85 mm) is a refusal on evidence, not on a suspect number.
+
+### Structured outcome categories (V2 section 6), 2026-11-25
+
+`MasterFailure` now carries a fixed-vocabulary `subcode` and an optional `region` (box in the model frame) next to the code, message and diagnostics; both cross the worker wire. Two codes are new (`witnessed_obstruction`, `construction_failure`), and the panel banner and a `failureCategory` / `failureSubcode` / `failureRegion` entry of the panel model show the category.
+
+| V2 category | Code (label) | Subcodes | Raised when |
+|---|---|---|---|
+| Input defect | `invalid_input` ("Input defect") | `unrepairable` (open boundary, flipped faces, other non-manifold edges, no volume); `repair_refused` (the surface crosses itself, a rebuild was tried and deviates beyond the fidelity budget); `ambiguous` (the surface crosses itself and no rebuild could be made) | the preflight still fails after the repairs; `region` is the box around the crossing triangles |
+| Planning / search exhausted | `no_feasible_plan` ("Search exhausted") | `search_exhausted` | no flat or curved seam, and the census does NOT show mold trapped for every direction pair sampled |
+| Witnessed obstruction under the tested motion | `witnessed_obstruction` ("Witnessed obstruction") | `census_trapped` | no seam found and the census (102 directions) finds mold trapped for every pair of directions sampled (more than 0.01 % of the mold); `region` is the trapped mold; the message says it is evidence at census resolution, not a proof for every motion |
+| Witnessed block of a built candidate | `blocked_release` ("Release blocked") | `swept_overlap`, `assembly_overlap` | an exact swept-volume check on the final solids finds a collision, with its stage |
+| Verification failure | `unresolved_verification` ("Release not certified") | `sweep_interval` | a release check could not be certified (budget or interval left open); never a pass |
+| Construction failure | `construction_failure` ("Construction failure") | `not_single_closed_solid`, `no_inlet`, `registration_keys`, `seam_field`, `kernel` | the chosen candidate could not be built into valid halves or masters |
+| Resource limit | `resource_limit` ("Resource limit") | `printer_volume` | a master cannot fit the printer build volume (checked from the envelope before any Boolean); timeouts and memory refusals are raised by the application layer |
+| Cancelled | not an outcome | | cancellation throws `CodedError("cancelled")` and is reported by the job layer as cancelled, leaving no result |
+| Success | `success` | | exactly two verified masters |
+
+Changes of meaning against the previous behaviour: kernel failures, "not one closed solid", "no inlet" and "no room for keys" were `no_feasible_plan` or `internal_error` and are now `construction_failure`; a printer-volume failure was `no_feasible_plan` and is now `resource_limit`; the hollow sphere and the cube with three crossing holes were `no_feasible_plan` and are now `witnessed_obstruction` (the census finds their trapped mold), with the region of the trapped mold.
+
+Measured: the duck is `no_feasible_plan` / `search_exhausted` ("Search exhausted", census: nothing trapped for the best pair of two directions, so a split by translation probably exists but this planner does not build it); the boat is `invalid_input` / `repair_refused` or `ambiguous` ("Input defect", with the crossing region). Tests added or changed: hollow sphere and crossing-holed cube expect `witnessed_obstruction` (hollow sphere also checks the region), open mesh expects `unrepairable`, a 20 mm printer expects `resource_limit`/`printer_volume`, every code has a unique name and label and round-trips, subcode and region round-trip through the wire; 53 of 53 tests pass (app_smoke_focus failed once and passed on re-run: a UI smoke test, not related to this change).
+
+Not covered: `region` is filled only for input defects and witnessed obstructions (not for seam or construction failures); no outcome carries the explored candidates list; resource-limit outcomes for time and memory exist only at the application layer.

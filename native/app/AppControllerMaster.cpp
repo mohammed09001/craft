@@ -471,7 +471,7 @@ QVariantMap AppController::masterMold() const {
     hasError = true;
   } else if (ui.kind == "blocked" && store.failure()) {
     const MasterFailure& f = *store.failure();
-    banner = QString::fromStdString(f.message);
+    banner = QString::fromLatin1(masterOutcomeCategoryLabel(f.code)) + QStringLiteral(": ") + QString::fromStdString(f.message);
     if (f.stage != MasterReleaseStage::None) banner += QStringLiteral(" (stage: %1)").arg(QString::fromLatin1(masterReleaseStageName(f.stage)));
     if (!f.diagnostics.empty()) banner += QStringLiteral(" ") + QString::fromStdString(f.diagnostics.front());
     hasError = true;
@@ -481,6 +481,16 @@ QVariantMap AppController::masterMold() const {
   m.insert("banner", banner);
   m.insert("bannerIsError", hasError);
   m.insert("failureCode", store.failure() ? QString::fromLatin1(masterOutcomeCodeName(store.failure()->code)) : QString());
+  m.insert("failureCategory", store.failure() ? QString::fromLatin1(masterOutcomeCategoryLabel(store.failure()->code)) : QString());
+  m.insert("failureSubcode", store.failure() ? QString::fromStdString(store.failure()->subcode) : QString());
+  {  // where it is, when it has a place: "x 1.0..2.0, y ..., z ... mm"
+    QString where;
+    if (store.failure() && store.failure()->region) {
+      const Bounds3& b = *store.failure()->region;
+      where = QStringLiteral("x %1..%2, y %3..%4, z %5..%6 mm").arg(b.min.x, 0, 'f', 2).arg(b.max.x, 0, 'f', 2).arg(b.min.y, 0, 'f', 2).arg(b.max.y, 0, 'f', 2).arg(b.min.z, 0, 'f', 2).arg(b.max.z, 0, 'f', 2);
+    }
+    m.insert("failureRegion", where);
+  }
 
   QStringList summaryLines;
   const MasterMoldPlan* plan = store.plan().get();

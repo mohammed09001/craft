@@ -33,10 +33,14 @@ enum class MasterOutcomeCode {
   NoFeasiblePlan,          // the bounded search found no candidate; NOT proof that no rigid two-part solution exists
   BlockedRelease,          // a candidate was built and a witnessed collision blocks release at `failure.stage`
   UnresolvedVerification,  // a candidate was built but release could not be certified (interval left unverified)
-  ResourceLimit,           // timeout or memory limit
-  InternalError
+  ResourceLimit,           // a size, time or memory limit stops the plan (printer build volume, sweep work budget at the application level)
+  InternalError,           // an invariant of the planner itself was violated: a defect, not a property of the input
+  WitnessedObstruction,    // the census found mold trapped for EVERY pair of release directions sampled: a witnessed obstruction under translation release, evidence not proof
+  ConstructionFailure      // a candidate was chosen but the geometry kernel could not build valid halves or masters from it (not one closed solid, no room for keys or inlet)
 };
 const char* masterOutcomeCodeName(MasterOutcomeCode code);
+/// A short label for the panel: "Input defect", "Search exhausted", "Witnessed obstruction", "Release blocked", "Release not certified", "Construction failure", "Resource limit", "Internal error".
+const char* masterOutcomeCategoryLabel(MasterOutcomeCode code);
 MasterOutcomeCode masterOutcomeCodeFromName(const std::string& name);
 
 enum class MasterReleaseStage {
@@ -146,6 +150,10 @@ struct MasterFailure {
   MasterReleaseStage stage = MasterReleaseStage::None;  // meaningful for BlockedRelease / UnresolvedVerification
   std::string message;
   std::vector<std::string> diagnostics;
+  /// A fixed vocabulary refining the code, for tools and tests: invalid_input: unrepairable (open boundary, bad winding, non-manifold, no volume), ambiguous (the surface crosses itself and a rebuild would change the model), repair_refused; no_feasible_plan: search_exhausted; resource_limit: printer_volume; construction_failure: not_single_closed_solid, no_inlet, registration_keys, kernel; blocked_release: swept_overlap; unresolved_verification: sweep_interval.
+  std::string subcode;
+  /// Where it is, in the model frame, when the failure has a place: the crossing triangles of an input defect, the trapped mold of a witnessed obstruction.
+  std::optional<Bounds3> region;
 };
 
 /// Every invariant of a successful result; empty when the plan is a valid two-master success.

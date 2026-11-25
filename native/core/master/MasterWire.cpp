@@ -39,7 +39,7 @@ template <class A> void visit(A& a, MasterMoldPlan& v) {
   io(a, v.contractVersion); io(a, v.sourceGeometryVersion); io(a, v.masters); io(a, v.halves); io(a, v.seam); io(a, v.releaseChecks);
   io(a, v.materials); io(a, v.fidelity); io(a, v.warnings); io(a, v.residualUncertainty); io(a, v.fingerprint);
 }
-template <class A> void visit(A& a, MasterFailure& v) { io(a, v.code); io(a, v.stage); io(a, v.message); io(a, v.diagnostics); }
+template <class A> void visit(A& a, MasterFailure& v) { io(a, v.code); io(a, v.stage); io(a, v.message); io(a, v.diagnostics); io(a, v.subcode); io(a, v.region); }
 template <class A> void visit(A& a, MasterMoldOutcome& v) { io(a, v.code); io(a, v.plan); io(a, v.failure); io(a, v.elapsedMs); }
 
 // --- request and result ------------------------------------------------------------------------------------------------------------------

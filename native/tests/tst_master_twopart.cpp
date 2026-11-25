@@ -9,6 +9,7 @@
 
 #include <chrono>
 #include <cmath>
+#include <set>
 
 #include "ManifoldMeshEngine.h"
 #include "master/MasterContract.h"
@@ -362,16 +363,20 @@ class TstMasterTwoPart : public QObject {
     if (o.code == MasterOutcomeCode::NoFeasiblePlan) QVERIFY(o.failure->message.find("not proof") != std::string::npos);
   }
 
-  void hollowSphere_isReportedAsNoFeasiblePlan_notImpossible() {
-    // An enclosed internal cavity: mold material cast into it could never leave through rigid halves.
+  void hollowSphere_isReportedAsAWitnessedObstructionWithItsRegion() {
+    // An enclosed internal cavity: mold material cast into it could never leave through rigid halves. The census witnesses it, so it is not a plain search failure.
     MeshPayload outer = sphere(25, 24, 48), inner = sphere(10, 24, 48);
     const std::uint32_t base = static_cast<std::uint32_t>(outer.vertexCount());
     outer.positions.insert(outer.positions.end(), inner.positions.begin(), inner.positions.end());
     for (std::size_t i = 0; i < inner.indices.size(); i += 3) outer.indices.insert(outer.indices.end(), {inner.indices[i] + base, inner.indices[i + 2] + base, inner.indices[i + 1] + base});
     const MasterMoldOutcome o = planTwoPartMasters(*engine_, seedFor(outer, "hollow"));
     QVERIFY(!o.success());
-    QVERIFY2(o.code == MasterOutcomeCode::NoFeasiblePlan || o.code == MasterOutcomeCode::InvalidInput, describe(o).c_str());
+    QCOMPARE(o.code, MasterOutcomeCode::WitnessedObstruction);
+    QCOMPARE(o.failure->subcode, std::string("census_trapped"));
     QVERIFY(!o.plan.has_value());
+    // The region is the trapped mold: inside the outer sphere, around the cavity.
+    QVERIFY(o.failure->region.has_value());
+    QVERIFY(o.failure->region->min.x > -25 && o.failure->region->max.x < 25 && o.failure->region->max.x > 0);
   }
   void crossHoledCube_isRejectedByEveryAxis() {
     auto& e = *engine_;
@@ -382,7 +387,7 @@ class TstMasterTwoPart : public QObject {
     const MeshPayload m = e.meshFromSolid(cube, {}, "trap");
     const MasterMoldOutcome o = planTwoPartMasters(e, seedFor(m, "trap"));
     QVERIFY(!o.success());
-    QCOMPARE(o.code, MasterOutcomeCode::NoFeasiblePlan);
+    QCOMPARE(o.code, MasterOutcomeCode::WitnessedObstruction);  // the census finds the three holes trap mold for every pair of directions
     QVERIFY2(o.failure->message.find("not proof") != std::string::npos, "a bounded search must not claim impossibility");
     QVERIFY(!o.failure->diagnostics.empty());
   }
@@ -391,6 +396,25 @@ class TstMasterTwoPart : public QObject {
     m.indices.resize(m.indices.size() - 3);
     const MasterMoldOutcome o = planTwoPartMasters(*engine_, seedFor(m, "open"));
     QCOMPARE(o.code, MasterOutcomeCode::InvalidInput);
+    QCOMPARE(o.failure->subcode, std::string("unrepairable"));  // an open boundary is not something a repair could close without choosing a surface
+  }
+  void printerTooSmall_isAResourceLimitNotAPlanningFailure() {
+    MasterSeedSnapshot seed = seedFor(box(30, 20, 40), "small-printer");
+    seed.printerBuildVolume = Point3{20, 20, 20};  // no master of a 30 x 20 x 40 part fits it
+    const MasterMoldOutcome o = planTwoPartMasters(*engine_, seed);
+    QVERIFY(!o.success());
+    QCOMPARE(o.code, MasterOutcomeCode::ResourceLimit);
+    QCOMPARE(o.failure->subcode, std::string("printer_volume"));
+    QVERIFY(o.failure->message.find("printer build volume") != std::string::npos);
+  }
+  void everyOutcomeCodeHasAUniqueNameAndLabel() {
+    std::set<std::string> names, labels;
+    for (const MasterOutcomeCode c : {MasterOutcomeCode::Success, MasterOutcomeCode::InvalidInput, MasterOutcomeCode::NoFeasiblePlan, MasterOutcomeCode::BlockedRelease, MasterOutcomeCode::UnresolvedVerification,
+                                      MasterOutcomeCode::ResourceLimit, MasterOutcomeCode::InternalError, MasterOutcomeCode::WitnessedObstruction, MasterOutcomeCode::ConstructionFailure}) {
+      QVERIFY(names.insert(masterOutcomeCodeName(c)).second);
+      QVERIFY(labels.insert(masterOutcomeCategoryLabel(c)).second);
+      QCOMPARE(masterOutcomeCodeFromName(masterOutcomeCodeName(c)), c);
+    }
   }
 
   void result_isDeterministic() {

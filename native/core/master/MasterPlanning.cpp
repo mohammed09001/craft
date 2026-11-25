@@ -507,7 +507,7 @@ MeshPreflightResult runMeshPreflight(const std::vector<float>& positions, const 
       char box[160];
       std::snprintf(box, sizeof box, " They lie within x %.2f..%.2f, y %.2f..%.2f, z %.2f..%.2f mm; the first are near %s.", lo[0], hi[0], lo[1], hi[1], lo[2], hi[2], first.c_str());
       r.issues.push_back({"self_intersection", "error",
-                          std::to_string(count) + " triangle(s) intersect non-adjacent geometry elsewhere on the same surface (the model is probably several bodies overlapping, such as a part built from separate pieces)." + box, count});
+                          std::to_string(count) + " triangle(s) intersect non-adjacent geometry elsewhere on the same surface (the model is probably several bodies overlapping, such as a part built from separate pieces)." + box, count, Bounds3{{lo[0], lo[1], lo[2]}, {hi[0], hi[1], hi[2]}}});
     }
     {
       const int touches = static_cast<int>(std::count(touching.begin(), touching.end(), true));

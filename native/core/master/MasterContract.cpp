@@ -19,13 +19,30 @@ const char* masterOutcomeCodeName(MasterOutcomeCode code) {
     case MasterOutcomeCode::UnresolvedVerification: return "unresolved_verification";
     case MasterOutcomeCode::ResourceLimit: return "resource_limit";
     case MasterOutcomeCode::InternalError: return "internal_error";
+    case MasterOutcomeCode::WitnessedObstruction: return "witnessed_obstruction";
+    case MasterOutcomeCode::ConstructionFailure: return "construction_failure";
   }
   return "internal_error";
 }
 
+const char* masterOutcomeCategoryLabel(MasterOutcomeCode code) {
+  switch (code) {
+    case MasterOutcomeCode::Success: return "Success";
+    case MasterOutcomeCode::InvalidInput: return "Input defect";
+    case MasterOutcomeCode::NoFeasiblePlan: return "Search exhausted";
+    case MasterOutcomeCode::BlockedRelease: return "Release blocked";
+    case MasterOutcomeCode::UnresolvedVerification: return "Release not certified";
+    case MasterOutcomeCode::ResourceLimit: return "Resource limit";
+    case MasterOutcomeCode::InternalError: return "Internal error";
+    case MasterOutcomeCode::WitnessedObstruction: return "Witnessed obstruction";
+    case MasterOutcomeCode::ConstructionFailure: return "Construction failure";
+  }
+  return "Internal error";
+}
+
 MasterOutcomeCode masterOutcomeCodeFromName(const std::string& name) {
   for (const MasterOutcomeCode c : {MasterOutcomeCode::Success, MasterOutcomeCode::InvalidInput, MasterOutcomeCode::NoFeasiblePlan,
-                                    MasterOutcomeCode::BlockedRelease, MasterOutcomeCode::UnresolvedVerification, MasterOutcomeCode::ResourceLimit}) {
+                                    MasterOutcomeCode::BlockedRelease, MasterOutcomeCode::UnresolvedVerification, MasterOutcomeCode::ResourceLimit, MasterOutcomeCode::WitnessedObstruction, MasterOutcomeCode::ConstructionFailure}) {
     if (name == masterOutcomeCodeName(c)) return c;
   }
   return MasterOutcomeCode::InternalError;
