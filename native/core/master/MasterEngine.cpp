@@ -7,8 +7,8 @@
 namespace craft {
 
 namespace {
-// Cutting is a last resort and must leave the application's own time limit (180 s) for the pieces still being planned: no new piece is started after this.
-constexpr double kPieceBudgetMs = 100000;
+// Cutting is a last resort and must leave the application's own time limit (15 minutes) for the pieces still being planned: no new piece is started after this.
+constexpr double kPieceBudgetMs = 700000;
 constexpr int kMaxCutDepth = 3;  // at most eight pieces
 
 std::string pieceId(const std::string& id) { return id.rfind("whole.", 0) == 0 ? id.substr(6) : id; }

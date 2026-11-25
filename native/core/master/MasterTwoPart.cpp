@@ -922,6 +922,19 @@ BuildResult buildCandidate(IMeshGeometryEngine& engine, const MasterSeedSnapshot
     emit("building_working_halves", "building the two working-mold halves");
     const Bounds3 env = boundsFromCorners(pb.min.x - wall, pb.min.y - wall, pb.min.z - wall, pb.max.x + wall, pb.max.y + wall, pb.max.z + wall);
     const SolidPtr envBox = engine.box(env);
+    // Does the master fit the printer? Known from the envelope alone, long before the Booleans: each master is the envelope plus the master wall on every side,
+    // standing on its base, filled up to the far end of its half plus the freeboard. Refusing here lets a model whose masters are too big be cut into pieces
+    // that fit, instead of building two giant masters first.
+    if (seed.printerBuildVolume) {
+      const Point3& bv = *seed.printerBuildVolume;
+      const double mw = profile.masterWallMm, baseT = std::max(profile.masterBaseMm, keyH + clr + 3.0), free = profile.freeboardMm;
+      const double width = env.max.x - env.min.x + 2 * mw, depth = env.max.y - env.min.y + 2 * mw;
+      const double heightA = baseT + (env.max.z - hLo) + free, heightB = baseT + (hHi - env.min.z) + free;
+      for (const auto& [name, height] : {std::pair<const char*, double>{"Master A", heightA}, std::pair<const char*, double>{"Master B", heightB}})
+        if (width > bv.x || depth > bv.y || height > bv.z)
+          return {std::nullopt, failureOf(MasterOutcomeCode::NoFeasiblePlan, MasterReleaseStage::None, std::string(name) + " does not fit the printer build volume (" + fmt(width) + " x " + fmt(depth) + " x " + fmt(height) + " mm against " + fmt(bv.x) + " x " + fmt(bv.y) + " x " + fmt(bv.z) + " mm).")};
+    }
+
     SolidPtr wa, wb;
     if (!curved) {
       const SolidPtr halfBoxA = engine.box(boundsFromCorners(env.min.x, env.min.y, c, env.max.x, env.max.y, env.max.z));
@@ -1806,7 +1819,7 @@ std::optional<MasterSeedSnapshot> remeshSkin(IMeshGeometryEngine& engine, const 
     const double longest = std::max({b.max.x - b.min.x, b.max.y - b.min.y, b.max.z - b.min.z});
     if (!(longest > 0) || !std::isfinite(longest)) return std::nullopt;
     // Resolution follows the longest side, but a squat or cubic model would then need a lattice of tens of millions of samples: cap it near 1.5 million.
-    const double edge = std::max(longest / divisor, std::cbrt(std::max(1e-12, (b.max.x - b.min.x) * (b.max.y - b.min.y) * (b.max.z - b.min.z)) / 1.5e6));
+    const double edge = std::max({longest / divisor, std::cbrt(std::max(1e-12, (b.max.x - b.min.x) * (b.max.y - b.min.y) * (b.max.z - b.min.z)) / 1.5e6), 0.3});  // never finer than 0.3 mm: a small piece would otherwise get a mesh of hundreds of thousands of triangles
     const SignedDistanceField field(payload, 1e-7);
     const double band = 4 * edge, level = -0.6 * edge, margin = 0.08 * edge;
     Bounds3 grid = b;
@@ -1962,6 +1975,26 @@ MasterMoldOutcome planTwoPartMasters(IMeshGeometryEngine& engine, const MasterSe
       }
     }
   }
+  // A handful of triangles that cross other parts of the surface are not worth refusing the whole model for when a flexible mold is allowed: the kernel reads
+  // the mesh as a solid regardless, and the plan says so.
+  std::string sourceNote;
+  if (preflight.status == "invalid-for-master-mold" && profile.allowFlexibleMold) {
+    int crossing = 0;
+    bool onlyCrossing = true;
+    for (const MeshPreflightIssue& issue : preflight.issues) {
+      if (issue.severity != "error") continue;
+      if (issue.code == "self_intersection") crossing = issue.count;
+      else onlyCrossing = false;
+    }
+    if (onlyCrossing && crossing > 0 && crossing <= std::max(10, preflight.triangleCount / 2000)) {
+      sourceNote = std::to_string(crossing) + " triangle(s) of the source cross other parts of its own surface (too few to repair); the masters follow the geometry kernel's reading of the mesh there.";
+      preflight.status = "repairable-warning";
+    }
+  }
+  const auto noted = [&](MasterMoldOutcome o) {
+    if (!sourceNote.empty() && o.plan) o.plan->warnings.push_back(sourceNote);
+    return o;
+  };
   if (preflight.status == "invalid-for-master-mold") {
     std::string message;
     for (const auto& issue : preflight.issues) message += (message.empty() ? "" : " ") + issue.message;
@@ -2036,7 +2069,7 @@ MasterMoldOutcome planTwoPartMasters(IMeshGeometryEngine& engine, const MasterSe
     BuildResult built = buildCandidate(engine, seed, profile, {axis, seam, std::max(0.0, hi - lo)}, policy.booleanToleranceMm, planeTol, hooks, emit);
     if (built.plan) {
       emit("finalizing", "publishing both masters");
-      return makeMasterOutcome(std::move(*built.plan), elapsed());
+      return noted(makeMasterOutcome(std::move(*built.plan), elapsed()));
     }
     // A witnessed block is more informative than "no plan", an unverified interval more than a kernel error.
     const auto weight = [](const MasterFailure& f) {
@@ -2105,7 +2138,7 @@ MasterMoldOutcome planTwoPartMasters(IMeshGeometryEngine& engine, const MasterSe
     BuildResult built = buildCandidate(engine, seed, profile, {axis, 0, 0, attempt.field}, policy.booleanToleranceMm, planeTol, hooks, emit);
     if (built.plan) {
       emit("finalizing", "publishing both masters");
-      return makeMasterOutcome(std::move(*built.plan), elapsed());
+      return noted(makeMasterOutcome(std::move(*built.plan), elapsed()));
     }
     if (built.failure) {
       curvedDiagnostics.push_back("axis " + axisText(axis) + ": " + built.failure->message);
@@ -2140,7 +2173,7 @@ MasterMoldOutcome planTwoPartMasters(IMeshGeometryEngine& engine, const MasterSe
       BuildResult built = buildCandidate(engine, seed, profile, cand, policy.booleanToleranceMm, planeTol, hooks, emit);
       if (built.plan) {
         emit("finalizing", "publishing both masters");
-        return makeMasterOutcome(std::move(*built.plan), elapsed());
+        return noted(makeMasterOutcome(std::move(*built.plan), elapsed()));
       }
       if (built.failure) curvedDiagnostics.push_back("flexible mold along " + axisText(axis) + ": " + built.failure->message);
     }
@@ -2205,7 +2238,7 @@ MasterMoldOutcome planTwoPartMasters(IMeshGeometryEngine& engine, const MasterSe
   // Still nothing: halves that leave in two different directions, a first and then a second. The census named the pairs that leave nothing trapped.
   int pairsTried = 0;
   for (const PairChoice& choice : pairChoices) {
-    if (pairsTried >= profile.maxDirectionPairs) break;
+    if (pairsTried >= (profile.allowFlexibleMold ? 0 : profile.maxDirectionPairs)) break;  // the flexible mold replaces the two-direction route, which has never produced masters that release
     throwIfCancelled(hooks);
     V3 a = choice.a, b = choice.b;
     ++pairsTried;
@@ -2213,7 +2246,7 @@ MasterMoldOutcome planTwoPartMasters(IMeshGeometryEngine& engine, const MasterSe
     BuildResult built = buildPairCandidate(engine, seed, profile, {a, 0, 0, nullptr, b}, policy.booleanToleranceMm, planeTol, hooks, emit);
     if (built.plan) {
       emit("finalizing", "publishing both masters");
-      return makeMasterOutcome(std::move(*built.plan), elapsed());
+      return noted(makeMasterOutcome(std::move(*built.plan), elapsed()));
     }
     if (built.failure) {
       curvedDiagnostics.push_back("directions " + axisText(a) + " then " + axisText(b) + ": " + built.failure->message);

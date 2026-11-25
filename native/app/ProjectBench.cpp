@@ -98,7 +98,15 @@ struct ProjectBench::Impl {
     { const auto& b = app.model()->groundedBounds; result["sizeMm"] = QJsonArray{b.max.x - b.min.x, b.max.y - b.min.y, b.max.z - b.min.z}; }
     result["memoryAfterImport"] = processMemory();
     if (options.kind == QLatin1String("master")) {
-      // The application's limit is the reference's 180 s; a measurement can ask for longer to see how long a part really takes.
+      {  // the printer the application would have set (the Mold Generator's default is 220 x 220 x 250 mm): "x,y,z"
+        const QStringList volume = qEnvironmentVariable("CRAFT_BENCH_PRINTER").split(QLatin1Char(','));
+        bool okX = false, okY = false, okZ = false;
+        if (volume.size() == 3) {
+          const double x = volume[0].toDouble(&okX), y = volume[1].toDouble(&okY), z = volume[2].toDouble(&okZ);
+          if (okX && okY && okZ) app.setPrinterVolume(x, y, z);
+        }
+      }
+      // The application's limit is 15 minutes (a model cut into pieces plans each in turn); a measurement can ask for longer to see how long a part really takes.
       bool limitOk = false;
       const int limitMs = qEnvironmentVariable("CRAFT_BENCH_MASTER_TIMEOUT_MS").toInt(&limitOk);
       if (limitOk && limitMs > 0) app.setMasterMoldTimeoutMs(limitMs);

@@ -45,11 +45,17 @@ int main(int argc, char** argv) {
   g.localBounds = b;
   g.geometryVersion = "geom";
   input.projectRevision = "rev-1";
+  if (const char* printer = std::getenv("CRAFT_PRINTER")) {  // "x,y,z" build volume in mm, as the app's printer settings do
+    double x = 0, y = 0, z = 0;
+    if (std::sscanf(printer, "%lf,%lf,%lf", &x, &y, &z) == 3) input.printerBuildVolume = Point3{x, y, z};
+  }
   const MasterSeedSnapshot seed = worldMeshFromSnapshot(buildMasterMoldSeedSnapshot(input));
   const auto engine = createManifoldMeshEngine();
   std::filesystem::create_directories(argv[2]);
   const auto started = std::chrono::steady_clock::now();
-  const std::vector<MasterPiece> pieces = planMasterPieces(*engine, seed, MasterProcessProfile{}, {}, maxDepth);
+  MasterMoldEngineHooks hooks;
+  hooks.onStage = [&](const MasterMoldProgressStage& s) { std::fprintf(stderr, "[%7.1f s] %s: %s\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count(), s.stage.c_str(), s.detail.value_or("").c_str()); };
+  const std::vector<MasterPiece> pieces = planMasterPieces(*engine, seed, MasterProcessProfile{}, hooks, maxDepth);
   int ok = 0;
   for (const MasterPiece& piece : pieces) {
     if (piece.outcome.success()) {
