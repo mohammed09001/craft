@@ -65,6 +65,8 @@ target_compile_definitions(tst_cutplane_drag_equivalence PRIVATE
 craft_add_test(tst_master_store SOURCES tst_master_store.cpp LIBS craft_mold craft_mesh_manifold)
 craft_add_test(tst_master_contract SOURCES tst_master_contract.cpp LIBS craft_mold craft_mesh_manifold Qt6::Core)
 craft_add_test(tst_master_twopart SOURCES tst_master_twopart.cpp LIBS craft_mold craft_mesh_manifold Qt6::Core)
+# Heavy geometry (160k-triangle preflight etc.): ~7 min in Debug, well past the 300 s default.
+set_tests_properties(tst_master_twopart PROPERTIES TIMEOUT 900)
 craft_add_test(tst_master_export SOURCES tst_master_export.cpp LIBS craft_export Qt6::Core)
 craft_add_test(tst_long_paths SOURCES tst_long_paths.cpp LIBS craft_export craft_project Qt6::Core)
 craft_add_test(tst_variant_list_model SOURCES tst_variant_list_model.cpp LIBS craft_app_lib Qt6::Core)
@@ -334,3 +336,9 @@ add_executable(probe_selfx probe_selfx.cpp)
 target_link_libraries(probe_selfx PRIVATE craft_mold craft_core craft_io)
 target_include_directories(probe_selfx PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 craft_target_defaults(probe_selfx)
+
+# Development tool (not registered with CTest): plans masters for an STL, cutting it into pieces when one pair of masters cannot cast it.
+add_executable(master_pieces master_pieces.cpp)
+target_link_libraries(master_pieces PRIVATE craft_mold craft_mesh_manifold craft_core craft_io)
+target_include_directories(master_pieces PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+craft_target_defaults(master_pieces)

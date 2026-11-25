@@ -195,6 +195,34 @@ class TstMasterStore : public QObject {
     QVERIFY(!bodies[2].visible && !bodies[3].visible);
     QVERIFY(!bodies[2].inPrintFrame);
   }
+  void aModelCutIntoPieces_listsEveryPiecesBodiesUnderItsOwnKeys() {
+    MasterMoldStore store;
+    const auto start = store.beginGenerate(seedFor(), std::nullopt);
+    MasterMoldResult r = successResult(start.generationVersion, "fp-x0");
+    MasterPiecePlan first, second, failed;
+    first.id = "x0";
+    first.plan = validPlan("fp-x0");
+    second.id = "x1";
+    second.plan = validPlan("fp-x1");
+    failed.id = "x2";
+    failed.failureMessage = "no flat seam";
+    r.outcome.pieces = {first, second, failed};
+    QVERIFY(store.commitGeneration(start.generationVersion, std::move(r), std::nullopt));
+    QVERIFY(store.pieces() && store.pieces()->size() == 3);
+    QCOMPARE(store.summary()->masterCount, 4);  // two planned pieces, two masters each
+    const auto bodies = selectRenderableMasterPieceBodies(store.status(), *store.pieces(), store.visibility());
+    QCOMPARE(bodies.size(), std::size_t{8});   // the piece without masters has no bodies
+    QCOMPARE(bodies[0].id, std::string("p:x0:master-a"));
+    QCOMPARE(bodies[0].set, std::string("p:x0:masters"));
+    QCOMPARE(bodies[6].id, std::string("p:x1:half-a"));
+    QVERIFY(bodies[0].visible && !bodies[2].visible);  // masters shown, halves hidden by default
+    store.isolateSet(pieceSetId("x1", kMasterSetMasters));
+    QVERIFY(!store.visible("p:x0:master-a") && store.visible("p:x1:master-b") && !store.visible("p:x1:half-a"));
+    store.showAllPieces();
+    QVERIFY(store.visible("p:x0:half-b") && store.visible("p:x1:master-a"));
+    store.reset();
+    QVERIFY(!store.pieces());
+  }
   void visibility_toggleIsolateShowAll() {
     MasterMoldStore store;
     const auto start = store.beginGenerate(seedFor(), std::nullopt);

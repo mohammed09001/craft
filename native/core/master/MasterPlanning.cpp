@@ -65,7 +65,7 @@ std::string profileJson(const MasterProcessProfile& p) {
          ",\"keyClearanceMm\":" + num(p.keyClearanceMm) + ",\"slidingSine\":" + num(p.slidingSine) + ",\"blockedVolumeMm3\":" + num(p.blockedVolumeMm3) +
          ",\"clearVolumeMm3\":" + num(p.clearVolumeMm3) + ",\"wasteMargin\":" + num(p.wasteMargin) + ",\"density\":" + optNum(p.workingMoldDensityGPerCm3) +
          ",\"fidelityToleranceMm\":" + num(p.fidelityToleranceMm) + ",\"maxConstructedCandidates\":" + num(p.maxConstructedCandidates) +
-         ",\"maxSweepPrisms\":" + num(p.maxSweepPrisms) + ",\"maxCurvedAxes\":" + num(p.maxCurvedAxes) + ",\"curvedSeamResolutions\":" + curvedResolutionsJson(p) + ",\"coverageResolution\":" + num(p.coverageResolution) + ",\"coverageDirections\":" + num(p.coverageDirections) + "}";
+         ",\"maxSweepPrisms\":" + num(p.maxSweepPrisms) + ",\"maxDirectionPairs\":" + num(p.maxDirectionPairs) + ",\"maxCurvedAxes\":" + num(p.maxCurvedAxes) + ",\"curvedSeamResolutions\":" + curvedResolutionsJson(p) + ",\"coverageResolution\":" + num(p.coverageResolution) + ",\"coverageDirections\":" + num(p.coverageDirections) + "}";
 }
 
 bool transformIsIdentity(const std::array<double, 16>& t) {

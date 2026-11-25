@@ -9,6 +9,7 @@
 #include <cstring>
 
 #include "ManifoldMeshEngine.h"
+#include "MasterPlanFixtures.h"
 #include "master/MasterMoldStore.h"
 #include "master/MasterWire.h"
 
@@ -62,6 +63,31 @@ void compareMesh(const MeshPayload& a, const MeshPayload& b) {
 class TstMasterWire : public QObject {
   Q_OBJECT
  private slots:
+  void aSuccessWithPieces_roundTripsAndAFlawedPieceIsRefused() {
+    MasterMoldResult result;
+    result.operationId = "master-mold:9";
+    result.generationVersion = 9;
+    result.outcome = makeMasterOutcome(testing::validMasterPlan("fp-a"), 7);
+    MasterPiecePlan ok, bad;
+    ok.id = "x0";
+    ok.bounds = {{0, 0, 0}, {10, 10, 10}};
+    ok.plan = testing::validMasterPlan("fp-b");
+    bad.id = "x1";
+    bad.failureMessage = "no flat seam";
+    result.outcome.pieces = {ok, bad};
+    const auto bytes = encodeMasterMoldResult(result);
+    const MasterMoldResult back = decodeMasterMoldResult(span(bytes));
+    QCOMPARE(back.outcome.pieces.size(), std::size_t{2});
+    QCOMPARE(back.outcome.pieces[0].id, std::string("x0"));
+    QCOMPARE(back.outcome.pieces[0].plan->fingerprint, std::string("fp-b"));
+    QVERIFY(!back.outcome.pieces[1].plan.has_value());
+    QCOMPARE(back.outcome.pieces[1].failureMessage, std::string("no flat seam"));
+    // A piece that is neither a valid plan nor a failure is never promoted by the bytes.
+    result.outcome.pieces[1].failureMessage.clear();
+    bool refused = false;
+    try { decodeMasterMoldResult(span(encodeMasterMoldResult(result))); } catch (const WireError&) { refused = true; }
+    QVERIFY(refused);
+  }
   void aRealRequestAndResultRoundTripExactly() {
     const MasterMoldRequest request = requestFor(boxMesh(30, 20, 40), "box", Point3{220, 220, 250});
     const std::vector<std::uint8_t> requestBytes = encodeMasterMoldRequest(request);

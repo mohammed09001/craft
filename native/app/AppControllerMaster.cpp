@@ -44,7 +44,8 @@ QString plural(int n, const char* singular, const char* pluralForm) {
 
 /// Master A and Master B keep one colour each; their virtual working halves are drawn in the same colour as the master they are cast in.
 QColor bodyColour(const std::string& key) {
-  return key == "master-a" || key == "half-a" ? QColor("#4f8cc9") : QColor("#c98a4f");
+  const auto endsWith = [&](const char* suffix) { const std::string s = suffix; return key.size() >= s.size() && key.compare(key.size() - s.size(), s.size(), s) == 0; };
+  return endsWith("master-a") || endsWith("half-a") ? QColor("#4f8cc9") : QColor("#c98a4f");
 }
 
 /// Gap between bodies laid out side by side in the viewport.
@@ -158,7 +159,8 @@ void AppController::generateMasterMold() {
           if (!masterStore_.commitGeneration(generation, std::move(*outcome.result), masterLiveIdentity())) return;  // superseded or reset
           showMasterBodies();
           const auto ui = deriveMasterMoldUiState(masterStore_.status(), masterStore_.failure(), masterStore_.lastError());
-          setStatus(ui.kind == "success" ? QStringLiteral("Master A and Master B generated.")
+          setStatus(ui.kind == "success" && masterStore_.pieces() ? QStringLiteral("The model was cut into %1 pieces; masters were generated for %2 of them.").arg(masterStore_.pieces()->size()).arg(masterStore_.summary() ? masterStore_.summary()->masterCount / kMasterToolCount : 0)
+                    : ui.kind == "success" ? QStringLiteral("Master A and Master B generated.")
                     : ui.kind == "stale"  ? QStringLiteral("Master Mold finished, but the part or printer context changed meanwhile.")
                                           : QStringLiteral("No two-master plan was found: %1").arg(QString::fromStdString(ui.message.value_or(std::string()))));
           emit masterMoldChanged();
@@ -320,7 +322,8 @@ void AppController::showAllMasterPieces() {
 }
 
 void AppController::showMasterBodies() {
-  const auto renderable = selectRenderableMasterMoldBodies(masterStore_.status(), masterStore_.plan().get(), masterStore_.visibility());
+  const auto renderable = masterStore_.pieces() ? selectRenderableMasterPieceBodies(masterStore_.status(), *masterStore_.pieces(), masterStore_.visibility())
+                                                : selectRenderableMasterMoldBodies(masterStore_.status(), masterStore_.plan().get(), masterStore_.visibility());
   if (renderable.empty()) {
     if (masterShown_) {
       scene_.clearMoldBodies();
@@ -389,6 +392,7 @@ void AppController::exportMasterToolingTo(const QString& folderPath) {
   }
 
   // The job shares the result it was started with, so regenerating or resetting while it runs is safe.
+  const std::shared_ptr<const std::vector<MasterPiecePlan>> pieces = masterStore_.pieces();
   const auto source = std::make_shared<const toolingexport::MasterExportSource>(
       toolingexport::MasterExportSource{masterStore_.status(), masterStore_.plan(), masterStore_.failure() ? masterStore_.failure()->message : std::string()});
   toolingexport::MasterExportOptions options;
@@ -404,24 +408,43 @@ void AppController::exportMasterToolingTo(const QString& folderPath) {
     QStringList warnings;
     QStringList excluded;
     qulonglong bytes = 0;
+    int exports = 0;
   };
   masterExporting_ = true;
   emit masterMoldChanged();
   setStatus(QStringLiteral("Exporting Master tooling…"));
   runJob<Exported>(
       this, CancellationToken(),
-      [source, options, folderPath](const CancellationToken& cancel, const ProgressCallback&) {
-        const toolingexport::MasterExportPlan plan = toolingexport::planMasterToolingExport(*source, options.modelName);
-        const toolingexport::MasterExportResult written =
-            toolingexport::writeMasterToolingExport(plan, std::filesystem::path(folderPath.toStdWString()), options, cancel);
+      [source, pieces, options, folderPath](const CancellationToken& cancel, const ProgressCallback&) {
+        // One export per planned piece (each in its own "<model>_piece_<id>_master_tooling" folder), or the single export of a model cast with one pair.
+        struct Item { std::string name; toolingexport::MasterExportSource source; };
+        std::vector<Item> items;
+        const auto pieceName = [&](const std::string& id) {  // the model name without its extension, then the piece (the extension is added back so a stem is taken from it)
+          std::string base = options.modelName;
+          const std::size_t dot = base.find_last_of('.');
+          if (dot != std::string::npos && dot > 0) base.erase(dot);
+          return base + "_piece_" + id + ".stl";
+        };
+        if (pieces) {
+          for (const MasterPiecePlan& piece : *pieces)
+            if (piece.plan) items.push_back({pieceName(piece.id), toolingexport::MasterExportSource{source->status, std::shared_ptr<const MasterMoldPlan>(pieces, &*piece.plan), std::string()}});
+        } else {
+          items.push_back({options.modelName, *source});
+        }
         Exported out;
-        out.folder = QString::fromStdWString(written.folder.wstring());
-        for (const auto& file : written.files) out.files << QString::fromStdWString(file.wstring());
-        for (const std::string& warning : written.warnings) out.warnings << QString::fromStdString(warning);
-        for (const toolingexport::ExcludedItem& item : written.excluded)
-          out.excluded << QStringLiteral("%1: %2").arg(QString::fromStdString(item.name), QString::fromStdString(item.reason));
-        if (!written.threeMf.empty()) out.threeMf = QString::fromStdWString(written.threeMf.wstring());
-        out.bytes = written.totalBytes;
+        for (const Item& item : items) {
+          const toolingexport::MasterExportPlan plan = toolingexport::planMasterToolingExport(item.source, item.name);
+          const toolingexport::MasterExportResult written =
+              toolingexport::writeMasterToolingExport(plan, std::filesystem::path(folderPath.toStdWString()), options, cancel);
+          if (out.folder.isEmpty()) out.folder = QString::fromStdWString(written.folder.wstring());
+          for (const auto& file : written.files) out.files << QString::fromStdWString(file.wstring());
+          for (const std::string& warning : written.warnings) out.warnings << QString::fromStdString(warning);
+          for (const toolingexport::ExcludedItem& excluded : written.excluded)
+            out.excluded << QStringLiteral("%1: %2").arg(QString::fromStdString(excluded.name), QString::fromStdString(excluded.reason));
+          if (out.threeMf.isEmpty() && !written.threeMf.empty()) out.threeMf = QString::fromStdWString(written.threeMf.wstring());
+          out.bytes += written.totalBytes;
+          ++out.exports;
+        }
         return out;
       },
       [this](JobOutcome<Exported> outcome) {
@@ -435,7 +458,8 @@ void AppController::exportMasterToolingTo(const QString& folderPath) {
                                           {"warnings", r.warnings},
                                           {"excluded", r.excluded}};
           emit masterMoldChanged();
-          const QString message = r.threeMf.isEmpty() ? QStringLiteral("Exported Master A and Master B to %1").arg(r.folder)
+          const QString message = r.exports > 1 ? QStringLiteral("Exported the masters of %1 pieces (one folder each) to %2").arg(r.exports).arg(r.folder)
+                                : r.threeMf.isEmpty() ? QStringLiteral("Exported Master A and Master B to %1").arg(r.folder)
                                                       : QStringLiteral("Exported Master A and Master B as two STL files and one 3MF to %1").arg(r.folder);
           setStatus(message);
           emit exportFinished(true, message, r.files);
@@ -486,12 +510,28 @@ QVariantMap AppController::masterMold() const {
   const MasterMoldPlan* plan = store.plan().get();
   if (plan && ui.kind == "success" && store.summary()) {
     const MasterMoldSummary& s = *store.summary();
+    if (store.pieces()) {
+      // A model cut into pieces: one line per piece (its pair of masters, or why it has none), then the totals.
+      int planned = 0;
+      for (const MasterPiecePlan& piece : *store.pieces()) {
+        if (piece.plan) {
+          ++planned;
+          summaryLines << QStringLiteral("Piece %1: Master A and Master B, %2 and %3 cm³ of mold-making material")
+                              .arg(QString::fromStdString(piece.id), QString::number(piece.plan->masters[0].fillVolumeMm3 / 1000.0, 'f', 1), QString::number(piece.plan->masters[1].fillVolumeMm3 / 1000.0, 'f', 1));
+        } else {
+          summaryLines << QStringLiteral("Piece %1: no masters (%2)").arg(QString::fromStdString(piece.id), QString::fromStdString(piece.failureMessage).left(160));
+        }
+      }
+      summaryLines.prepend(QStringLiteral("Cut into %1 pieces; %2 have their own pair of printable masters").arg(store.pieces()->size()).arg(planned));
+      summaryLines << (s.allReleasesVerified ? QStringLiteral("All release checks verified (digital model only)") : QStringLiteral("Some release checks are not verified"));
+    } else
     summaryLines << QStringLiteral("Master A and Master B: two independent printable tools")
                  << QStringLiteral("Mold-making material to fill: %1 and %2 cm³ (+%3% waste)")
                         .arg(QString::number(plan->masters[0].fillVolumeMm3 / 1000.0, 'f', 1), QString::number(plan->masters[1].fillVolumeMm3 / 1000.0, 'f', 1),
                              QString::number(plan->materials[0].wasteMargin * 100.0, 'f', 0))
                  << (s.allReleasesVerified ? QStringLiteral("All release checks verified (digital model only)") : QStringLiteral("Some release checks are not verified"));
-    for (const MasterMaterialEstimate& e : plan->materials)
+    if (!store.pieces())
+     for (const MasterMaterialEstimate& e : plan->materials)
       if (e.massG) summaryLines << QStringLiteral("%1 working half: about %2 g of mold-making material").arg(QString::fromLatin1(masterToolName(e.id)), QString::number(*e.massG, 'f', 0));
     if (s.warningCount > 0) summaryLines << QStringLiteral("%1 recommendation(s)").arg(s.warningCount);
   }
@@ -508,7 +548,31 @@ QVariantMap AppController::masterMold() const {
   // Two groups the panel lists: the printable masters, and the virtual working halves (a preview, never exported).
   const bool inspectable = ui.kind == "success" || ui.kind == "stale";
   QVariantList sets;
-  if (plan && inspectable) {
+  if (plan && inspectable && store.pieces()) {
+    // A model cut into pieces: two groups per planned piece, named after the piece; a piece without masters is listed with the reason.
+    for (const MasterPiecePlan& piece : *store.pieces()) {
+      if (!piece.plan) {
+        sets << QVariantMap{{"id", QString::fromStdString(pieceSetId(piece.id, "none"))}, {"name", QStringLiteral("Piece %1 (no masters)").arg(QString::fromStdString(piece.id))},
+                            {"status", QStringLiteral("blocked")}, {"releaseMode", QStringLiteral("not planned")}, {"failureMessage", QString::fromStdString(piece.failureMessage)},
+                            {"pieces", QVariantList{}}, {"canIsolate", false}};
+        continue;
+      }
+      QVariantList masters, halves;
+      for (const MasterTool& t : piece.plan->masters) {
+        const std::string key = pieceBodyKey(piece.id, masterBodyKey(t.id));
+        masters << QVariantMap{{"key", QString::fromStdString(key)}, {"name", QString::fromStdString(t.name)}, {"visible", store.visible(key)}, {"volumeMm3", t.facts.volumeMm3}, {"triangleCount", t.facts.triangleCount}};
+      }
+      for (const VirtualWorkingHalf& h : piece.plan->halves) {
+        const std::string key = pieceBodyKey(piece.id, halfBodyKey(h.id));
+        halves << QVariantMap{{"key", QString::fromStdString(key)}, {"name", QString::fromStdString(h.name) + QStringLiteral(" (virtual)")}, {"visible", store.visible(key)},
+                              {"volumeMm3", h.facts.volumeMm3}, {"triangleCount", h.facts.triangleCount}};
+      }
+      sets << QVariantMap{{"id", QString::fromStdString(pieceSetId(piece.id, kMasterSetMasters))}, {"name", QStringLiteral("Piece %1: printable masters").arg(QString::fromStdString(piece.id))},
+                          {"status", QString::fromStdString(store.status())}, {"releaseMode", QStringLiteral("export")}, {"failureMessage", QString()}, {"pieces", masters}, {"canIsolate", true}};
+      sets << QVariantMap{{"id", QString::fromStdString(pieceSetId(piece.id, kMasterSetHalves))}, {"name", QStringLiteral("Piece %1: working-mold halves").arg(QString::fromStdString(piece.id))},
+                          {"status", QString::fromStdString(store.status())}, {"releaseMode", QStringLiteral("preview only")}, {"failureMessage", QString()}, {"pieces", halves}, {"canIsolate", true}};
+    }
+  } else if (plan && inspectable) {
     QVariantList masters, halves;
     for (const MasterTool& t : plan->masters) {
       const std::string key = masterBodyKey(t.id);
@@ -527,7 +591,8 @@ QVariantMap AppController::masterMold() const {
   }
   m.insert("sets", sets);
   m.insert("showPieces", plan != nullptr && inspectable);
-  m.insert("masterCount", plan ? kMasterToolCount : 0);
+  m.insert("masterCount", store.summary() && plan ? store.summary()->masterCount : 0);
+  m.insert("pieceCount", store.pieces() ? static_cast<int>(store.pieces()->size()) : 0);
   m.insert("generationVersion", store.generationVersion());
   m.insert("contractVersion", kMasterContractVersion);
 

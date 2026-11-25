@@ -2744,6 +2744,66 @@ class WorkflowTest : public QObject {
     QVERIFY(!app->scene()->data(app->scene()->index(0), SceneModel::SelectedRole).toBool());
   }
 
+  void aModelThatNeedsCuttingIsGeneratedListedAndExportedPiecePerPiece() {
+    // Three spools with axes along x, y and z joined by bars: no single pair of masters casts it, so the app cuts it into pieces.
+    auto app = makeApp();
+    app->importStlFile(QStringLiteral(CRAFT_REPO_ROOT "/native/tests/fixtures/models/three_spools.stl"));
+    QVERIFY(waitFor([&] { return app->modelPhase() == "ready"; }));
+    QTemporaryDir out;
+    QVERIFY(out.isValid());
+    QSignalSpy finished(app.get(), &AppController::exportFinished);
+
+    app->generateMasterMold();
+    QVERIFY(waitFor([&] { return app->masterMold().value("status").toString() != "generating" && !app->busy(); }, 180000));
+    QCOMPARE(app->masterMold().value("status").toString(), QStringLiteral("current"));
+
+    // The panel: a piece count, a line per piece, and two groups (masters, halves) for every planned piece.
+    const QVariantMap panel = app->masterMold().value("pieceCount").toInt() > 0 ? app->masterMold() : QVariantMap{};
+    const int pieceCount = panel.value("pieceCount").toInt();
+    QVERIFY2(pieceCount >= 2, "the model was not cut into pieces");
+    QCOMPARE(panel.value("masterCount").toInt(), 2 * pieceCount);
+    QVERIFY(panel.value("summaryLines").toStringList().first().contains("Cut into"));
+    QCOMPARE(panel.value("sets").toList().size(), 2 * pieceCount);
+    const QVariantMap firstGroup = panel.value("sets").toList().at(0).toMap();
+    QVERIFY(firstGroup.value("id").toString().startsWith("p:"));
+    QCOMPARE(firstGroup.value("pieces").toList().size(), 2);
+    QVERIFY(panel.value("warnings").toStringList().first().contains("cut into"));
+
+    // The viewport holds the masters of every piece (the halves are hidden until shown).
+    int moldBodies = 0, visibleBodies = 0;
+    for (int row = 0; row < app->scene()->rowCount(); ++row) {
+      const QModelIndex index = app->scene()->index(row);
+      if (app->scene()->data(index, SceneModel::KindRole).toString() != QLatin1String("mold-body")) continue;
+      ++moldBodies;
+      if (app->scene()->data(index, SceneModel::VisibleRole).toBool()) ++visibleBodies;
+    }
+    QCOMPARE(moldBodies, 4 * pieceCount);
+    QCOMPARE(visibleBodies, 2 * pieceCount);
+
+    // Isolating one piece's masters hides every other body.
+    app->isolateMasterSet(firstGroup.value("id").toString());
+    int shown = 0;
+    for (int row = 0; row < app->scene()->rowCount(); ++row) {
+      const QModelIndex index = app->scene()->index(row);
+      if (app->scene()->data(index, SceneModel::KindRole).toString() == QLatin1String("mold-body") && app->scene()->data(index, SceneModel::VisibleRole).toBool()) ++shown;
+    }
+    QCOMPARE(shown, 2);
+
+    // Export: one folder per planned piece, each with its two masters.
+    app->exportMasterToolingTo(out.filePath("export"));
+    QVERIFY(waitFor([&] { return finished.count() == 1; }, 120000));
+    QVERIFY2(finished.at(0).at(0).toBool(), qPrintable(finished.at(0).at(1).toString()));
+    const QDir root(out.filePath("export"));
+    const QStringList folders = root.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+    QCOMPARE(folders.size(), pieceCount);
+    for (const QString& name : folders) {
+      QVERIFY2(name.contains("_piece_"), qPrintable(name));
+      const QStringList stls = QDir(root.filePath(name)).entryList({"*.stl"});
+      QCOMPARE(stls.size(), 2);
+      QVERIFY(QFileInfo::exists(QDir(root.filePath(name)).filePath("manifest.json")));
+    }
+  }
+
   void masterToolingExportWritesEveryCurrentPieceAndRefusesStaleOnes() {
     auto app = makeApp();
     app->importStlFile(bracket());

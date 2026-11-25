@@ -362,6 +362,28 @@ class TstMasterTwoPart : public QObject {
     if (o.code == MasterOutcomeCode::NoFeasiblePlan) QVERIFY(o.failure->message.find("not proof") != std::string::npos);
   }
 
+  void pieces_aModelNeedingThreeReleaseAxesIsCutAndEveryPieceIsPlanned() {
+    // Three spools with their axes along x, y and z, joined by two bars: every release axis is blocked by one of them, so no single pair of masters casts the
+    // whole model, but each spool alone is free across its axis. Cut across its length it falls into pieces that are each planned.
+    const MeshPayload profile = lathe({{0, 0}, {10, 0}, {10, 3}, {4, 5}, {4, 10}, {10, 12}, {10, 15}, {0, 15}}, 48);
+    const auto spool = [&] { return engine_->solidFromMesh(profile, 1e-4, "spool"); };
+    const SolidPtr a = engine_->translate(spool(), 0, 0, -7.5);
+    const SolidPtr b = engine_->translate(engine_->rotate(spool(), 0, 90, 0), 37.5, 0, 0);
+    const SolidPtr c = engine_->translate(engine_->rotate(spool(), -90, 0, 0), 90, -7.5, 0);
+    const SolidPtr bar1 = engine_->cylinder(2.5, 45, 24, {1, 0, 0}, {0, 0, 0}), bar2 = engine_->cylinder(2.5, 45, 24, {1, 0, 0}, {45, 0, 0});
+    const MeshPayload all = engine_->meshFromSolid(engine_->unionOf({a, b, c, bar1, bar2}), {}, "three spools");
+    const MasterSeedSnapshot seed = seedFor(all, "three-spools");
+    QVERIFY(!planTwoPartMasters(*engine_, seed).success());
+    const std::vector<MasterPiece> pieces = planMasterPieces(*engine_, seed, MasterProcessProfile{}, {}, 3);
+    QVERIFY2(pieces.size() >= 2, "the model was not cut");
+    for (const MasterPiece& piece : pieces) QVERIFY2(piece.outcome.success(), (piece.id + ": " + describe(piece.outcome)).c_str());
+    // Through the engine entry the app uses: a success whose first plan is the first piece, with every piece listed.
+    const MasterMoldOutcome o = runMasterMoldEngine(*engine_, seed);
+    QVERIFY2(o.success(), describe(o).c_str());
+    QCOMPARE(o.pieces.size(), pieces.size());
+    QVERIFY(o.pieces.front().plan.has_value());
+    QVERIFY(!o.plan->warnings.empty() && o.plan->warnings.front().find("cut into") != std::string::npos);
+  }
   void hollowSphere_isReportedAsNoFeasiblePlan_notImpossible() {
     // An enclosed internal cavity: mold material cast into it could never leave through rigid halves.
     MeshPayload outer = sphere(25, 24, 48), inner = sphere(10, 24, 48);
@@ -504,7 +526,8 @@ class TstMasterTwoPart : public QObject {
     const MeshPreflightResult r = runMeshPreflight(pos, a.indices);
     QVERIFY(std::any_of(r.issues.begin(), r.issues.end(), [](const auto& i) { return i.code == "self_intersection"; }));
     QCOMPARE(r.status, std::string("invalid-for-master-mold"));
-    QCOMPARE(planTwoPartMasters(*engine_, seedFor(a, "crossing-boxes")).code, MasterOutcomeCode::InvalidInput);
+    // The preflight still names the defect, but planning no longer stops there: two separate closed boxes are merged into one solid first.
+    QVERIFY(planTwoPartMasters(*engine_, seedFor(a, "crossing-boxes")).code != MasterOutcomeCode::InvalidInput);
   }
   void preflight_aBoxPokingThroughAWallAtAShallowAngleIsStillRefused() {
     // A thin plate tilted 3 degrees through a box wall: shallow, but far above the float32 resolution, so it must not be taken for coplanar.
@@ -515,7 +538,8 @@ class TstMasterTwoPart : public QObject {
     a.positions.insert(a.positions.end(), b.positions.begin(), b.positions.end());
     for (const std::uint32_t i : b.indices) a.indices.push_back(i + base);
     const std::vector<float> pos(a.positions.begin(), a.positions.end());
-    QVERIFY(std::any_of(runMeshPreflight(pos, a.indices).issues.begin(), runMeshPreflight(pos, a.indices).issues.end(), [](const auto& i) { return i.code == "self_intersection"; }));
+    const MeshPreflightResult r = runMeshPreflight(pos, a.indices);
+    QVERIFY(std::any_of(r.issues.begin(), r.issues.end(), [](const auto& i) { return i.code == "self_intersection"; }));
   }
   void preflight_aDenseMeshIsCheckedInBoundedTime() {
     const MeshPayload m = sphere(30, 200, 400);  // ~160k triangles

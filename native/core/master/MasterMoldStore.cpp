@@ -11,7 +11,17 @@ namespace craft {
 std::string masterBodyKey(MasterToolId id) { return id == MasterToolId::A ? "master-a" : "master-b"; }
 std::string halfBodyKey(MasterToolId id) { return id == MasterToolId::A ? "half-a" : "half-b"; }
 
-bool masterBodyDefaultVisible(const std::string& key) { return key.rfind("half-", 0) != 0; }
+namespace {
+std::string baseKey(const std::string& key) {  // "p:x0:half-a" -> "half-a"
+  if (key.rfind("p:", 0) != 0) return key;
+  const std::size_t colon = key.rfind(':');
+  return colon == std::string::npos ? key : key.substr(colon + 1);
+}
+}  // namespace
+
+bool masterBodyDefaultVisible(const std::string& key) { return baseKey(key).rfind("half-", 0) != 0; }
+std::string pieceBodyKey(const std::string& pieceId, const std::string& key) { return "p:" + pieceId + ":" + key; }
+std::string pieceSetId(const std::string& pieceId, const std::string& set) { return "p:" + pieceId + ":" + set; }
 
 MasterMoldUiState deriveMasterMoldUiState(const std::string& status, const std::optional<MasterFailure>& failure, const std::optional<std::string>& lastError) {
   MasterMoldUiState state;
@@ -68,6 +78,24 @@ std::vector<MasterMoldRenderableBody> selectRenderableMasterMoldBodies(const std
   return bodies;
 }
 
+std::vector<MasterMoldRenderableBody> selectRenderableMasterPieceBodies(const std::string& status, const std::vector<MasterPiecePlan>& pieces, const std::map<std::string, bool>& visibility) {
+  std::vector<MasterMoldRenderableBody> all;
+  for (const MasterPiecePlan& piece : pieces) {
+    if (!piece.plan) continue;
+    for (MasterMoldRenderableBody body : selectRenderableMasterMoldBodies(status, &*piece.plan, {})) {
+      const std::string key = pieceBodyKey(piece.id, body.id);
+      const auto it = visibility.find(key);
+      body.visible = it == visibility.end() ? masterBodyDefaultVisible(body.id) : it->second;
+      body.id = key;
+      body.set = pieceSetId(piece.id, body.set);
+      body.name = "Piece " + piece.id + ": " + body.name;
+      body.geometryIdentity = piece.id + ":" + body.geometryIdentity;
+      all.push_back(std::move(body));
+    }
+  }
+  return all;
+}
+
 // --- worker-side evaluation ---------------------------------------------------------------------------------------------------
 
 MasterMoldResult evaluateMasterMoldGeneration(IMeshGeometryEngine& engine, const MasterMoldRequest& request, const MasterMoldEngineHooks& hooks) {
@@ -89,6 +117,7 @@ void MasterMoldStore::reset() {
   // A new version even though no new generation starts: an in-flight run holds the prior version and trusts its result only while the version still matches.
   generationVersion_ += 1;
   plan_.reset();
+  pieces_.reset();
   failure_.reset();
   progressStage_.reset();
   summary_.reset();
@@ -111,6 +140,7 @@ void MasterMoldStore::reportGenerationFailure(const std::string& message) {
   status_ = "error";
   lastError_ = message;
   plan_.reset();
+  pieces_.reset();
   failure_.reset();
   summary_.reset();
   progressStage_.reset();
@@ -120,12 +150,31 @@ void MasterMoldStore::togglePieceVisibility(const std::string& key) { visibility
 
 void MasterMoldStore::isolateSet(const std::string& setId) {
   visibility_.clear();
+  if (pieces_) {
+    for (const MasterPiecePlan& piece : *pieces_) {
+      if (!piece.plan) continue;
+      for (const MasterToolId id : {MasterToolId::A, MasterToolId::B}) {
+        visibility_[pieceBodyKey(piece.id, masterBodyKey(id))] = setId == pieceSetId(piece.id, kMasterSetMasters);
+        visibility_[pieceBodyKey(piece.id, halfBodyKey(id))] = setId == pieceSetId(piece.id, kMasterSetHalves);
+      }
+    }
+    return;
+  }
   for (const std::string& key : {masterBodyKey(MasterToolId::A), masterBodyKey(MasterToolId::B)}) visibility_[key] = setId == kMasterSetMasters;
   for (const std::string& key : {halfBodyKey(MasterToolId::A), halfBodyKey(MasterToolId::B)}) visibility_[key] = setId == kMasterSetHalves;
 }
 
 void MasterMoldStore::showAllPieces() {
   visibility_.clear();
+  if (pieces_) {
+    for (const MasterPiecePlan& piece : *pieces_)
+      if (piece.plan)
+        for (const MasterToolId id : {MasterToolId::A, MasterToolId::B}) {
+          visibility_[pieceBodyKey(piece.id, masterBodyKey(id))] = true;
+          visibility_[pieceBodyKey(piece.id, halfBodyKey(id))] = true;
+        }
+    return;
+  }
   for (const std::string& key : {masterBodyKey(MasterToolId::A), masterBodyKey(MasterToolId::B), halfBodyKey(MasterToolId::A), halfBodyKey(MasterToolId::B)}) visibility_[key] = true;
 }
 
@@ -179,12 +228,22 @@ bool MasterMoldStore::commitGeneration(int generationVersion, MasterMoldResult r
 
   if (result.outcome.success() && result.outcome.plan) {
     plan_ = std::make_shared<const MasterMoldPlan>(std::move(*result.outcome.plan));
+    pieces_ = result.outcome.pieces.empty() ? nullptr : std::make_shared<const std::vector<MasterPiecePlan>>(std::move(result.outcome.pieces));
     failure_.reset();
     MasterMoldSummary s;
-    s.masterCount = kMasterToolCount;
+    std::vector<const MasterMoldPlan*> plans;
+    if (pieces_) {
+      for (const MasterPiecePlan& piece : *pieces_)
+        if (piece.plan) plans.push_back(&*piece.plan);
+    }
+    if (plans.empty()) plans.push_back(plan_.get());
+    s.masterCount = kMasterToolCount * static_cast<int>(plans.size());
     s.warningCount = static_cast<int>(plan_->warnings.size());
-    s.allReleasesVerified = std::all_of(plan_->releaseChecks.begin(), plan_->releaseChecks.end(), [](const MasterReleaseCheck& c) { return c.verification == MasterVerification::Verified; });
-    for (const MasterTool& t : plan_->masters) s.totalFillVolumeMm3 += t.fillVolumeMm3;
+    s.allReleasesVerified = true;
+    for (const MasterMoldPlan* p : plans) {
+      if (!std::all_of(p->releaseChecks.begin(), p->releaseChecks.end(), [](const MasterReleaseCheck& c) { return c.verification == MasterVerification::Verified; })) s.allReleasesVerified = false;
+      for (const MasterTool& t : p->masters) s.totalFillVolumeMm3 += t.fillVolumeMm3;
+    }
     s.elapsedMs = result.outcome.elapsedMs;
     summary_ = s;
     status_ = superseded ? "stale" : "current";
@@ -192,6 +251,7 @@ bool MasterMoldStore::commitGeneration(int generationVersion, MasterMoldResult r
   }
   // A failure never leaves an earlier result behind.
   plan_.reset();
+  pieces_.reset();
   summary_.reset();
   failure_ = result.outcome.failure.value_or(MasterFailure{MasterOutcomeCode::InternalError, MasterReleaseStage::None, "the Master Mold run returned neither a plan nor a failure.", {}});
   status_ = superseded ? "stale" : "blocked";
@@ -204,6 +264,7 @@ bool MasterMoldStore::failGeneration(int generationVersion, const std::string& m
   status_ = "error";
   lastError_ = message;
   plan_.reset();
+  pieces_.reset();
   failure_.reset();
   summary_.reset();
   progressStage_.reset();
