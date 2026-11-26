@@ -45,8 +45,10 @@ inline std::string independentCheck(IMeshGeometryEngine& e, const MeshPayload& o
   const Point3 ax = plan.seam.pullAxis;
   const SolidPtr restA = e.unionOf({wb, part}), restB = e.unionOf({wa, part});
   for (const double t : {0.05, 0.4, 1.0, 3.0, 10.0, 40.0}) {
-    if (volumeOf(e, e.intersect(e.translate(wa, ax.x * t, ax.y * t, ax.z * t), restA)) >= 1e-2) return "half A touches the rest while sliding up";
-    if (volumeOf(e, e.intersect(e.translate(wb, -ax.x * t, -ax.y * t, -ax.z * t), restB)) >= 1e-2) return "half B touches the rest while sliding down";
+    const double overlapUp = volumeOf(e, e.intersect(e.translate(wa, ax.x * t, ax.y * t, ax.z * t), restA));
+    if (overlapUp >= 1e-2) return "half A touches the rest while sliding up (" + std::to_string(overlapUp) + " mm^3 after " + std::to_string(t) + " mm)";
+    const double overlapDown = volumeOf(e, e.intersect(e.translate(wb, -ax.x * t, -ax.y * t, -ax.z * t), restB));
+    if (overlapDown >= 1e-2) return "half B touches the rest while sliding down (" + std::to_string(overlapDown) + " mm^3 after " + std::to_string(t) + " mm)";
     if (volumeOf(e, e.intersect(e.translate(part, ax.x * t, ax.y * t, ax.z * t), wb)) >= 1e-2) return "the product touches half B while lifting out";
   }
 

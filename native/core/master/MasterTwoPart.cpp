@@ -280,6 +280,10 @@ struct SweepOutcome {
   int opposingFaces = 0;
   double slidingAreaMm2 = 0;
   double overlapMm3 = 0;
+  int stripFaces = 0;             // opposing faces too thin for the kernel, swept as a minimum-width strip along their longest edge
+  int skippedFaces = 0;           // opposing faces too small for the kernel to hold (longest edge within twice the tolerance), left out of the sweep
+  double skippedBoundMm3 = 0;     // the most swept volume those faces can hide: sum of area x prism length
+  double skippedAreaMm2 = 0;      // their total area: a hidden obstruction needs a footprint
   double filmContactMm3 = 0;  // overlap that is only a film no thicker than the kernel resolution: contact, reported but not counted
   std::string note;
 };
@@ -299,13 +303,13 @@ MeshPayload prismMesh(const V3& a, const V3& b, const V3& c, const V3& shift) {
 /// meshes. A body S sliding by d can only run into an obstacle through an obstacle face whose outward normal opposes d: the point of S that meets
 /// it travels along d through the open side of that face. So the swept volume reaching that face is S intersected with the face extruded back
 /// along -d. Faces that do not oppose the motion cannot be run into, and faces parallel to it only slide (zero-draft contact, reported).
-SweepOutcome verifySweep(IMeshGeometryEngine& engine, const SolidPtr& moving, const MeshPayload& movingMesh, double dz, const std::vector<const MeshPayload*>& obstacles,
+SweepOutcome verifySweepCore(IMeshGeometryEngine& engine, const SolidPtr& moving, const MeshPayload& movingMesh, double dz, const std::vector<const MeshPayload*>& obstacles,
                          const MasterProcessProfile& profile, double toleranceMm, double reachMm, double thinFilmMm = 0) {
   SweepOutcome out;
   const Bounds3 mb = moving->bounds();
   const double sMin = dz > 0 ? mb.min.z : -mb.max.z;
   const double sMax = dz > 0 ? mb.max.z : -mb.min.z;
-  struct Face { V3 a, b, c; double tMax; double nd; };
+  struct Face { V3 a, b, c; double tMax; double nd; bool thin = false; };
   std::vector<Face> faces;
 
   // Column map of the moving body: for each footprint cell, the lowest (trailing) point of its material along the motion. An obstacle face can only be
@@ -370,6 +374,33 @@ SweepOutcome verifySweep(IMeshGeometryEngine& engine, const SolidPtr& moving, co
       }
     }
   }
+  // Faces the kernel cannot hold as a prism. It reads float32 coordinates and merges vertices closer than the tolerance, so a face whose longest edge is within
+  // twice the tolerance collapses to a point and a long sliver (width, twice the area over the longest edge, below what float32 tells apart at its position, or
+  // below twice the tolerance) collapses to a line; a boolean on such a degenerate prism crashed the process (an access violation) on a seam whose smallest
+  // triangles were 1e-9 mm^2. A sliver is swept as a strip of the minimum width along its longest edge instead (it covers the triangle, so the swept volume
+  // can only grow; the surplus is a film at most that wide, which the contact rule treats as contact). A face that is a point is left out, and the most swept
+  // volume that can hide (area x prism length) is kept on the outcome; a sweep that leaves out more than the clear volume is not certified.
+  {
+    const double minEdge = 2 * toleranceMm;
+    std::vector<Face> kept;
+    kept.reserve(faces.size());
+    for (Face f : faces) {
+      const double longest = std::max({norm(sub(f.b, f.a)), norm(sub(f.c, f.b)), norm(sub(f.a, f.c))});
+      if (longest <= minEdge) {
+        ++out.skippedFaces;
+        out.skippedAreaMm2 += 0.5 * norm(cross(sub(f.b, f.a), sub(f.c, f.a)));
+        out.skippedBoundMm3 += 0.5 * norm(cross(sub(f.b, f.a), sub(f.c, f.a))) * ((f.tMax - sMin) + 1.0);
+        continue;
+      }
+      double reach = 0;
+      for (const V3* v : {&f.a, &f.b, &f.c})
+        for (int k = 0; k < 3; ++k) reach = std::max(reach, std::fabs((*v)[static_cast<std::size_t>(k)]));
+      f.thin = norm(cross(sub(f.b, f.a), sub(f.c, f.a))) / longest <= std::max(2 * toleranceMm, 8 * 1.2e-7 * reach);
+      if (f.thin) ++out.stripFaces;
+      kept.push_back(f);
+    }
+    faces = std::move(kept);
+  }
   out.opposingFaces = static_cast<int>(faces.size());
   if (faces.empty()) return out;
   if (static_cast<int>(faces.size()) > profile.maxSweepPrisms) {
@@ -394,6 +425,7 @@ SweepOutcome verifySweep(IMeshGeometryEngine& engine, const SolidPtr& moving, co
     std::vector<std::exception_ptr> errors(chunkCount);
     std::atomic<std::size_t> nextChunk{0};
     const auto worker = [&] {
+      SolidPtr ownMoving;
       for (;;) {
         const std::size_t c = nextChunk.fetch_add(1);
         if (c >= chunkCount) return;
@@ -403,17 +435,40 @@ SweepOutcome verifySweep(IMeshGeometryEngine& engine, const SolidPtr& moving, co
           for (std::size_t i = c * kChunk; i < end; ++i) {
             const Face& f = faces[i];
             const double length = (f.tMax - sMin) + 1.0;
-            prisms.push_back(engine.solidFromMesh(prismMesh(f.a, f.b, f.c, {0, 0, -dz * length}), toleranceMm, "Sweep prism"));
+            const V3 shift{0, 0, -dz * length};
+            if (!f.thin) {
+              prisms.push_back(engine.solidFromMesh(prismMesh(f.a, f.b, f.c, shift), toleranceMm, "Sweep prism"));
+              continue;
+            }
+            // The strip: the rectangle along the longest edge, as wide as the face plus a margin on each side, with the width never below four times the larger of
+            // twice the tolerance and float32 spacing at the face (so that it survives the kernel's merge and quantisation).
+            V3 p = f.a, q = f.b, r = f.c;
+            if (norm(sub(f.c, f.b)) > norm(sub(q, p))) { p = f.b; q = f.c; r = f.a; }
+            if (norm(sub(f.a, f.c)) > norm(sub(q, p))) { p = f.c; q = f.a; r = f.b; }
+            double reach = 0;
+            for (const V3* v : {&f.a, &f.b, &f.c})
+              for (int k = 0; k < 3; ++k) reach = std::max(reach, std::fabs((*v)[static_cast<std::size_t>(k)]));
+            const double minWidth = 4 * std::max(2 * toleranceMm, 8 * 1.2e-7 * reach);
+            const V3 e = unit(sub(q, p)), nrm = unit(cross(sub(f.b, f.a), sub(f.c, f.a))), w = unit(cross(nrm, e));
+            const double h = dot(sub(r, p), w), lo = std::min(0.0, h) - 0.5 * minWidth, hi = std::max(0.0, h) + 0.5 * minWidth;
+            const auto at = [&](const V3& base, double t) { return V3{base[0] + w[0] * t, base[1] + w[1] * t, base[2] + w[2] * t}; };
+            prisms.push_back(engine.solidFromMesh(prismMesh(at(p, lo), at(q, lo), at(q, hi), shift), toleranceMm, "Sweep strip"));
+            prisms.push_back(engine.solidFromMesh(prismMesh(at(p, lo), at(q, hi), at(p, hi), shift), toleranceMm, "Sweep strip"));
           }
           const SolidPtr swept = prisms.size() == 1 ? prisms[0] : engine.unionOf(prisms);
-          pieces[c] = engine.intersect(moving, swept);
+          if (!ownMoving) {  // one private copy of the moving body per worker, so no two threads evaluate against the same solid
+            ownMoving = engine.solidFromMesh(movingMesh, toleranceMm, "Sweep moving copy");
+            (void)ownMoving->volume();
+          }
+          pieces[c] = engine.intersect(ownMoving, swept);
           (void)pieces[c]->volume();  // the kernel evaluates lazily: force the work here, on this thread, not later on the caller's
         } catch (...) {
           errors[c] = std::current_exception();
         }
       }
     };
-    const std::size_t workers = std::min<std::size_t>(chunkCount, std::clamp<std::size_t>(std::thread::hardware_concurrency(), 1, 8));
+    const bool serialSweeps = std::getenv("CRAFT_SWEEP_SERIAL") != nullptr;  // a switch for finding a crash: no worker threads
+    const std::size_t workers = serialSweeps ? 1 : std::min<std::size_t>(chunkCount, std::clamp<std::size_t>(std::thread::hardware_concurrency(), 1, 8));
     {
       std::vector<std::thread> threads;
       for (std::size_t w = 1; w < workers; ++w) threads.emplace_back(worker);
@@ -458,6 +513,23 @@ SweepOutcome verifySweep(IMeshGeometryEngine& engine, const SolidPtr& moving, co
     out.verification = MasterVerification::Unverified;
     out.note = std::string("the sweep could not be evaluated by the kernel: ") + error.what();
   }
+  return out;
+}
+
+/// verifySweepCore plus the account of what it left out: faces below the kernel's resolution cannot be swept, so a sweep that left out more than the clear volume
+/// cannot be certified, whatever it measured on the rest. (An exemption for skipped faces that cover less than one printing-resolution cell in all was tried
+/// and dropped: the one case it was written for covered twice that, and a threshold fitted to it would have been tuned to the test.)
+SweepOutcome verifySweep(IMeshGeometryEngine& engine, const SolidPtr& moving, const MeshPayload& movingMesh, double dz, const std::vector<const MeshPayload*>& obstacles,
+                         const MasterProcessProfile& profile, double toleranceMm, double reachMm, double thinFilmMm = 0) {
+  SweepOutcome out = verifySweepCore(engine, moving, movingMesh, dz, obstacles, profile, toleranceMm, reachMm, thinFilmMm);
+  if (out.stripFaces > 0) {
+    const std::string strips = std::to_string(out.stripFaces) + " sliver face(s) narrower than the kernel resolves swept as minimum-width strips (the swept volume can only grow)";
+    out.note = out.note.empty() ? strips : out.note + "; " + strips;
+  }
+  if (out.skippedFaces == 0) return out;
+  const std::string left = std::to_string(out.skippedFaces) + " opposing face(s) below the kernel's resolution left out (" + fmt(out.skippedAreaMm2) + " mm^2 in all; at most " + fmt(out.skippedBoundMm3) + " mm^3 of swept volume if every prism were filled)";
+  out.note = out.note.empty() ? left : out.note + "; " + left;
+  if (out.verification == MasterVerification::Verified && out.skippedBoundMm3 > profile.clearVolumeMm3) out.verification = MasterVerification::Unverified;
   return out;
 }
 
@@ -1460,11 +1532,12 @@ BuildResult buildCandidate(IMeshGeometryEngine& engine, const MasterSeedSnapshot
       return std::nullopt;
     };
     const double thinFilm = (curved && cand.field->adaptive) ? 2 * profile.thinColumnToleranceMm : 0.0;  // an adaptive seam's declared residual counts as contact, not as interference
-    // The six release checks do not depend on each other, so they run at the same time (each also spreads its own chunks over worker threads): the kernel is
-    // single-threaded, and this is where most of a plan's time goes. The solids that move are evaluated first so that the threads only read them. A check that
-    // fails ends the plan as before; the others finish first (a std::future waits for its task) and their results are dropped.
-    for (const SolidPtr& moving : {mA.pourHalf, mB.pourHalf, wa, wb, part}) (void)moving->volume();
-    const auto launchSweep = [&](auto&& body) { return std::async(std::launch::async, std::forward<decltype(body)>(body)); };
+    // The six release checks are independent but run one after another, each on its own worker threads (see verifySweep). Running the six at the same time was
+    // tried and removed: on a thin-column holdout fixture (a knife-edge lens, seed b64283d5...) it crashed the process with an access violation in the kernel on
+    // every run (3 of 3 and 1 more with chunk threads off), while the same fixture ran cleanly with the sweeps in sequence (chunk threads on, 1 run; all threads off, 2 runs), even with each worker holding a private
+    // copy of the moving solid. The kernel is evidently not safe for that much concurrency on solids shared between the sweeps (the product moves in two of them).
+    // A check that fails ends the plan at its own record() call, so the later ones are not run (deferred futures are evaluated only when asked for).
+    const auto launchSweep = [&](auto&& body) { return std::async(std::launch::deferred, std::forward<decltype(body)>(body)); };
     auto sweepAOutOfMasterA = launchSweep([&] { return verifySweep(engine, mA.pourHalf, mA.pourHalfMesh, 1, {&mA.mesh}, profile, toleranceMm, reachMm, thinFilm); });
     auto sweepBOutOfMasterB = launchSweep([&] { return verifySweep(engine, mB.pourHalf, mB.pourHalfMesh, 1, {&mB.mesh}, profile, toleranceMm, reachMm, thinFilm); });
     auto sweepHalfA = launchSweep([&] { return verifySweep(engine, wa, A.mesh, 1, {&B.mesh, &partMesh}, profile, toleranceMm, reachMm, thinFilm); });

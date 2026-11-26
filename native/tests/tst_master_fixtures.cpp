@@ -543,6 +543,40 @@ class TstMasterFixtures : public QObject {
     buildCurvedTangent(f, limit);
     runAll(limit);
   }
+  // A holdout for the thin-column work: the same three families as the development fixtures but with every dimension drawn from wider ranges, 6 of each. The seed
+  // is the first 16 hex digits of the hash of the commit it was written on top of (b64283d536263113), so it was not chosen. Run once, no planner change afterwards,
+  // not gating: a failure is reported, not tuned away.
+  void curved_holdoutThinColumns() {
+    Prng prng(0xb64283d536263113ull);
+    std::vector<Fixture> f;
+    const auto place = [&](MeshPayload& m) {
+      rotate(m, prng.between(-1, 1), prng.between(-1, 1), prng.between(0.2, 1), prng.between(10, 170));
+      translate(m, prng.between(-100, 100), prng.between(-100, 100), prng.between(-100, 100));
+    };
+    for (int i = 0; i < 6; ++i) {
+      MeshPayload m = knifeEdgeLens(prng.between(15, 30), 12, 48, prng.between(2.5, 5), prng.between(4, 9), prng.between(2.5, 5));
+      place(m);
+      f.push_back(plan("curved-holdout-thin", "knife-edge lens, wavy underside #" + std::to_string(i + 1), m, Fixture::Expect::TwoMasters, true));
+    }
+    for (int i = 0; i < 6; ++i) {
+      MeshPayload m = knifeEdgeLens(prng.between(15, 30), 12, 48, prng.between(2.5, 5), prng.between(4, 9), prng.between(3, 5), prng.between(0.5, 1.5));
+      place(m);
+      f.push_back(plan("curved-holdout-thin", "thin-rim lens, wavy underside #" + std::to_string(i + 1), m, Fixture::Expect::TwoMasters, true));
+    }
+    {
+      auto engine = createManifoldMeshEngine();
+      for (int i = 0; i < 6; ++i) {
+        const double amp = prng.between(3, 5), period = prng.between(5, 8), thick = amp * prng.between(0.7, 1.0);
+        const double cap = amp * prng.between(1.1, 1.4), floor = -amp * prng.between(0.4, 0.65);
+        const SolidPtr wavy = engine->solidFromMesh(wavyPlate(20, 24, amp, period, thick), 1e-4, "wavy plate");
+        const SolidPtr clipped = engine->intersect(wavy, engine->box({{-30, -30, floor}, {30, 30, cap}}));
+        MeshPayload m = engine->meshFromSolid(clipped, {}, "clipped wavy plate");
+        place(m);
+        f.push_back(plan("curved-holdout-thin", "wavy plate clipped flat top and bottom #" + std::to_string(i + 1), m, Fixture::Expect::TwoMasters, true));
+      }
+    }
+    runAll(f, false);
+  }
 
   void cleanupTestCase() {
     // Rates by input class, median and p95 latency, and the process peak working set; written as JSON and summarised on the log.
