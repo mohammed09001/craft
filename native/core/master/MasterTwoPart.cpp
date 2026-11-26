@@ -7,13 +7,16 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <exception>
 #include <functional>
+#include <future>
 #include <limits>
 #include <map>
 #include <memory>
 #include <numeric>
 #include <unordered_map>
 #include <optional>
+#include <thread>
 #include <tuple>
 
 #include "geometry/GeometryTolerance.h"
@@ -381,21 +384,49 @@ SweepOutcome verifySweep(IMeshGeometryEngine& engine, const SolidPtr& moving, co
     return out;
   }
   try {
-    std::vector<SolidPtr> chunkUnions;
-    std::vector<SolidPtr> chunk;
-    const auto flush = [&] {
-      if (chunk.empty()) return;
-      chunkUnions.push_back(chunk.size() == 1 ? chunk[0] : engine.unionOf(chunk));
-      chunk.clear();
+    // The faces go in chunks of 256 prisms; each chunk is unioned and cut against the moving body on its own (moving ∩ (∪ chunks) = ∪ (moving ∩ chunk)), so the
+    // chunks are independent and run on worker threads: the kernel is single-threaded and this is where nearly all of a release check's time goes. The moving body
+    // is evaluated once first, so the workers only read it.
+    constexpr std::size_t kChunk = 256;
+    const std::size_t chunkCount = (faces.size() + kChunk - 1) / kChunk;
+    (void)moving->volume();
+    std::vector<SolidPtr> pieces(chunkCount);
+    std::vector<std::exception_ptr> errors(chunkCount);
+    std::atomic<std::size_t> nextChunk{0};
+    const auto worker = [&] {
+      for (;;) {
+        const std::size_t c = nextChunk.fetch_add(1);
+        if (c >= chunkCount) return;
+        try {
+          std::vector<SolidPtr> prisms;
+          const std::size_t end = std::min(faces.size(), (c + 1) * kChunk);
+          for (std::size_t i = c * kChunk; i < end; ++i) {
+            const Face& f = faces[i];
+            const double length = (f.tMax - sMin) + 1.0;
+            prisms.push_back(engine.solidFromMesh(prismMesh(f.a, f.b, f.c, {0, 0, -dz * length}), toleranceMm, "Sweep prism"));
+          }
+          const SolidPtr swept = prisms.size() == 1 ? prisms[0] : engine.unionOf(prisms);
+          pieces[c] = engine.intersect(moving, swept);
+          (void)pieces[c]->volume();  // the kernel evaluates lazily: force the work here, on this thread, not later on the caller's
+        } catch (...) {
+          errors[c] = std::current_exception();
+        }
+      }
     };
-    for (const Face& f : faces) {
-      const double length = (f.tMax - sMin) + 1.0;
-      chunk.push_back(engine.solidFromMesh(prismMesh(f.a, f.b, f.c, {0, 0, -dz * length}), toleranceMm, "Sweep prism"));
-      if (chunk.size() >= 256) flush();
+    const std::size_t workers = std::min<std::size_t>(chunkCount, std::clamp<std::size_t>(std::thread::hardware_concurrency(), 1, 8));
+    {
+      std::vector<std::thread> threads;
+      for (std::size_t w = 1; w < workers; ++w) threads.emplace_back(worker);
+      worker();
+      for (std::thread& t : threads) t.join();
     }
-    flush();
-    const SolidPtr swept = chunkUnions.size() == 1 ? chunkUnions[0] : engine.unionOf(chunkUnions);
-    const SolidPtr overlap = engine.intersect(moving, swept);
+    for (const std::exception_ptr& e : errors)
+      if (e) std::rethrow_exception(e);
+    std::vector<SolidPtr> nonEmpty;
+    for (const SolidPtr& piece : pieces)
+      if (piece && !piece->isEmpty()) nonEmpty.push_back(piece);
+    if (nonEmpty.empty()) return out;
+    const SolidPtr overlap = nonEmpty.size() == 1 ? nonEmpty[0] : engine.unionOf(nonEmpty);
     out.overlapMm3 = overlap->isEmpty() ? 0.0 : overlap->volume();
     if (out.overlapMm3 <= profile.clearVolumeMm3) return out;
     // An overlap that is only a film no thicker than the kernel's own resolution laid over a face (a peg standing in a pit of the same radius, a wall sliding
@@ -1429,8 +1460,19 @@ BuildResult buildCandidate(IMeshGeometryEngine& engine, const MasterSeedSnapshot
       return std::nullopt;
     };
     const double thinFilm = (curved && cand.field->adaptive) ? 2 * profile.thinColumnToleranceMm : 0.0;  // an adaptive seam's declared residual counts as contact, not as interference
-    if (auto f = record(MasterReleaseStage::MasterToWorkingMold, MasterToolId::A, up, verifySweep(engine, mA.pourHalf, mA.pourHalfMesh, 1, {&mA.mesh}, profile, toleranceMm, reachMm, thinFilm), "working half A out of Master A")) return {std::nullopt, *f};
-    if (auto f = record(MasterReleaseStage::MasterToWorkingMold, MasterToolId::B, down, verifySweep(engine, mB.pourHalf, mB.pourHalfMesh, 1, {&mB.mesh}, profile, toleranceMm, reachMm, thinFilm), "working half B out of Master B")) return {std::nullopt, *f};
+    // The six release checks do not depend on each other, so they run at the same time (each also spreads its own chunks over worker threads): the kernel is
+    // single-threaded, and this is where most of a plan's time goes. The solids that move are evaluated first so that the threads only read them. A check that
+    // fails ends the plan as before; the others finish first (a std::future waits for its task) and their results are dropped.
+    for (const SolidPtr& moving : {mA.pourHalf, mB.pourHalf, wa, wb, part}) (void)moving->volume();
+    const auto launchSweep = [&](auto&& body) { return std::async(std::launch::async, std::forward<decltype(body)>(body)); };
+    auto sweepAOutOfMasterA = launchSweep([&] { return verifySweep(engine, mA.pourHalf, mA.pourHalfMesh, 1, {&mA.mesh}, profile, toleranceMm, reachMm, thinFilm); });
+    auto sweepBOutOfMasterB = launchSweep([&] { return verifySweep(engine, mB.pourHalf, mB.pourHalfMesh, 1, {&mB.mesh}, profile, toleranceMm, reachMm, thinFilm); });
+    auto sweepHalfA = launchSweep([&] { return verifySweep(engine, wa, A.mesh, 1, {&B.mesh, &partMesh}, profile, toleranceMm, reachMm, thinFilm); });
+    auto sweepHalfB = launchSweep([&] { return verifySweep(engine, wb, B.mesh, -1, {&A.mesh, &partMesh}, profile, toleranceMm, reachMm, thinFilm); });
+    auto sweepProductUp = launchSweep([&] { return verifySweep(engine, part, partMesh, 1, {&B.mesh}, profile, toleranceMm, reachMm, thinFilm); });
+    auto sweepProductDown = launchSweep([&] { return verifySweep(engine, part, partMesh, -1, {&A.mesh}, profile, toleranceMm, reachMm, thinFilm); });
+    if (auto f = record(MasterReleaseStage::MasterToWorkingMold, MasterToolId::A, up, sweepAOutOfMasterA.get(), "working half A out of Master A")) return {std::nullopt, *f};
+    if (auto f = record(MasterReleaseStage::MasterToWorkingMold, MasterToolId::B, down, sweepBOutOfMasterB.get(), "working half B out of Master B")) return {std::nullopt, *f};
     // Mating halves must not overlap each other or the product, and the assembled halves must come apart. An overlap that is a film no thicker than the
     // kernel's resolution laid over a face is contact (the halves and the product share faces by construction), not interference.
     const auto interference = [&](const SolidPtr& s) {
@@ -1441,10 +1483,10 @@ BuildResult buildCandidate(IMeshGeometryEngine& engine, const MasterSeedSnapshot
     const double overlap = interference(engine.intersect(wa, wb)) + interference(engine.intersect(wa, part)) + interference(engine.intersect(wb, part));
     if (overlap > 0)
       return {std::nullopt, failureOf(MasterOutcomeCode::BlockedRelease, MasterReleaseStage::WorkingMoldAssembly, "the assembled halves and the product overlap by " + fmt(overlap) + " mm^3.", {}, "assembly_overlap")};
-    if (auto f = record(MasterReleaseStage::WorkingMoldAssembly, MasterToolId::A, up, verifySweep(engine, wa, A.mesh, 1, {&B.mesh, &partMesh}, profile, toleranceMm, reachMm, thinFilm), "working half A off half B and the product")) return {std::nullopt, *f};
-    if (auto f = record(MasterReleaseStage::WorkingMoldAssembly, MasterToolId::B, down, verifySweep(engine, wb, B.mesh, -1, {&A.mesh, &partMesh}, profile, toleranceMm, reachMm, thinFilm), "working half B off half A and the product")) return {std::nullopt, *f};
-    if (auto f = record(MasterReleaseStage::ProductRelease, MasterToolId::A, up, verifySweep(engine, part, partMesh, 1, {&B.mesh}, profile, toleranceMm, reachMm, thinFilm), "product out of half B")) return {std::nullopt, *f};
-    if (auto f = record(MasterReleaseStage::ProductRelease, MasterToolId::B, down, verifySweep(engine, part, partMesh, -1, {&A.mesh}, profile, toleranceMm, reachMm, thinFilm), "product out of half A")) return {std::nullopt, *f};
+    if (auto f = record(MasterReleaseStage::WorkingMoldAssembly, MasterToolId::A, up, sweepHalfA.get(), "working half A off half B and the product")) return {std::nullopt, *f};
+    if (auto f = record(MasterReleaseStage::WorkingMoldAssembly, MasterToolId::B, down, sweepHalfB.get(), "working half B off half A and the product")) return {std::nullopt, *f};
+    if (auto f = record(MasterReleaseStage::ProductRelease, MasterToolId::A, up, sweepProductUp.get(), "product out of half B")) return {std::nullopt, *f};
+    if (auto f = record(MasterReleaseStage::ProductRelease, MasterToolId::B, down, sweepProductDown.get(), "product out of half A")) return {std::nullopt, *f};
 
     // ---- reproduction fidelity: the assembled halves must leave exactly the product plus the inlet ----
     throwIfCancelled(hooks);

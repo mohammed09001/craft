@@ -358,3 +358,18 @@ CTest: all tests pass (see run). Sample parts unchanged (planner paths for flat 
 - One earlier run of this group stalled for about ten hours at its ninth fixture (no output after 22:41); two reruns, one with stage tracing, finished normally in 7 to 15 minutes. The cause is not known (a crash dialog on a headless run is a guess).
 - The 12 fixtures are the same families that were used to design the fix, so they are a development set, not a holdout; the three holdout draws contain no curved seam of this kind.
 - Axis refinement considers only the four axes with the smallest gap; a body whose true axis is far from every census axis is still reported as `no_feasible_plan`.
+
+### Release-check speed on thin-column cases (V2 section 8), 2026-11-26
+
+**A correction to the previous section.** The latencies given there (median 67 s, maximum 131 s) were measured by the fixture test around the planner *and* the test's independent re-verification, which is not part of the application's 180 s limit. The fixture report now records planner-only time (`planMs`) separately and the class summary and the dense-mesh 180 s check use it. Planner-only, before this change, the slowest thin-column fixture took about 50 s when run alone (stage trace: 6.9 s building halves and masters, 40 s in the six release sweeps, 3 s measuring fidelity).
+
+**Where the time went.** About 80 % in the six release sweeps (2,200 to 5,400 opposing faces each, about 1.8 ms per face), because the kernel is built single-threaded (`MANIFOLD_PAR OFF`) on an 8-core machine and the sweep unioned its prisms one chunk after another.
+
+**What changed** (`verifySweep`, `buildCandidate`).
+1. A sweep's prisms go in chunks of 256; each chunk is unioned and cut against the moving body on its own (moving ∩ (∪ chunks) = ∪ (moving ∩ chunk)) on a worker thread (up to 8). The kernel evaluates lazily, so a first version that left the evaluation to the caller gained nothing (CPU time equal to wall time); the work is now forced inside the worker.
+2. The six release checks run at the same time. The solids that move are evaluated first so that threads only read them. A failing check ends the plan as before; the others finish first and are discarded.
+3. Chunk size was measured, not assumed: 64 prisms 62 s, 256 prisms 26 s, 512 prisms 32 s of sweep time on the same fixture; 256 kept.
+
+**Measured** (planner only, Release, final full CTest run, two test processes in parallel): the 12 thin-column fixtures median **20 s**, p95 **36 s**, maximum **38 s**, leaving about 142 s of the 180 s; the slowest fixture alone went 50 s to 32 s. The results are identical (12 of 12 pass the independent check); the whole suite passes (54 of 54); sample parts gear_s 2.9 s, cup_s 8.5 s, gear_m 52 s, cup_m 28 s (the same outcomes; gear_m was 41 to 50 s in earlier runs, so no gain or loss can be claimed there); Tubby Duck still `blocked` in 104 s, MBK-161 still refused in 97 s.
+
+**Not shown.** The gain depends on core count; on a machine with 2 cores the sweeps would be about 2 times slower than here, not 8 times. Peak memory rose with the concurrent checks (the fixture process peaked at about 600 MiB; no limit on the application's worker memory was tested). The parallel kernel use relies on Manifold solids being read-only once evaluated; no data race was observed in about 50 plans, but no race detector was run.

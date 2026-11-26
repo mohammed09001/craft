@@ -148,7 +148,7 @@ struct Record {
   bool holdout = false;
   std::string expected, actual, detail;
   bool pass = false;
-  double ms = 0, peakMiB = 0;
+  double ms = 0, planMs = 0, peakMiB = 0;  // ms: planning plus the test's independent check; planMs: planning alone, the figure the application's 180 s limit applies to
   int triangles = 0;
 };
 
@@ -202,6 +202,7 @@ class TstMasterFixtures : public QObject {
       if (std::getenv("CRAFT_FIXTURE_TRACE"))  // stage by stage, to find where a fixture stalls
         hooks.onStage = [](const MasterMoldProgressStage& st) { std::fprintf(stderr, "[%8.0f ms] %s %s\n", st.elapsedMs, st.stage.c_str(), st.detail ? st.detail->c_str() : ""); std::fflush(stderr); };
       const MasterMoldOutcome o = planTwoPartMasters(*engine_, seedFor(f.mesh, f.name), MasterProcessProfile{}, hooks);
+      r.planMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
       r.actual = o.success() ? "success" : std::string(masterOutcomeCodeName(o.code)) + (o.failure && !o.failure->subcode.empty() ? "/" + o.failure->subcode : "");
       std::string why;
       if (o.success() && f.independentCheck) why = independentCheck(*engine_, f.mesh, o);
@@ -457,7 +458,7 @@ class TstMasterFixtures : public QObject {
     f.push_back(plan("dense", "sphere ~60k triangles", sphere(25, 170, 180), Fixture::Expect::TwoMasters, false, false));
     runAll(f);
     for (const Record& r : records_)
-      if (r.family == "dense") QVERIFY2(r.ms < 180000, (r.name + " exceeded the application's 180 s limit").c_str());
+      if (r.family == "dense") QVERIFY2(r.planMs < 180000, (r.name + " exceeded the application's 180 s limit").c_str());
   }
 
   // --- 5. holdout: parameterised and arbitrarily rotated instances nobody tuned against ----------------------------------------------------------------
@@ -553,7 +554,7 @@ class TstMasterFixtures : public QObject {
     for (const auto& [family, list] : byClass) {
       int pass = 0;
       std::vector<double> ms;
-      for (const Record* r : list) { pass += r->pass ? 1 : 0; ms.push_back(r->ms); }
+      for (const Record* r : list) { pass += r->pass ? 1 : 0; ms.push_back(r->planMs > 0 ? r->planMs : r->ms); }
       qInfo("CLASS %-18s %2d of %2d as expected   latency median %7.0f ms, p95 %7.0f ms", family.c_str(), pass, static_cast<int>(list.size()), percentile(ms, 0.5), percentile(ms, 0.95));
       json << (firstClass ? "" : ",\n") << "    {\"class\": \"" << family << "\", \"total\": " << list.size() << ", \"asExpected\": " << pass << ", \"medianMs\": " << percentile(ms, 0.5) << ", \"p95Ms\": " << percentile(ms, 0.95) << "}";
       firstClass = false;
@@ -564,7 +565,7 @@ class TstMasterFixtures : public QObject {
       std::string detail = r.detail;
       for (char& c : detail) if (c == '"' || c == '\\' || c == '\n') c = ' ';
       json << (first ? "" : ",\n") << "    {\"class\": \"" << r.family << "\", \"name\": \"" << r.name << "\", \"holdout\": " << (r.holdout ? "true" : "false") << ", \"triangles\": " << r.triangles << ", \"expected\": \"" << r.expected
-           << "\", \"actual\": \"" << r.actual << "\", \"pass\": " << (r.pass ? "true" : "false") << ", \"ms\": " << r.ms << ", \"peakMiBAfter\": " << r.peakMiB << ", \"detail\": \"" << detail << "\"}";
+           << "\", \"actual\": \"" << r.actual << "\", \"pass\": " << (r.pass ? "true" : "false") << ", \"ms\": " << r.ms << ", \"planMs\": " << r.planMs << ", \"peakMiBAfter\": " << r.peakMiB << ", \"detail\": \"" << detail << "\"}";
       first = false;
     }
     json << "\n  ]\n}\n";
