@@ -12,6 +12,7 @@
 #include <map>
 #include <memory>
 #include <numeric>
+#include <unordered_map>
 #include <optional>
 #include <tuple>
 
@@ -35,6 +36,7 @@ double meshArea(const MeshPayload& m);
 MeshPayload exportMesh(IMeshGeometryEngine& engine, const SolidPtr& solid, const char* operation);
 std::string bodyVolumes(const MeshPayload& m);  // defined below: the bodies of a mesh with their volumes, largest first
 std::string pinchEdges(const MeshPayload& m);   // defined below: edges shared by more than two triangles, with where they are
+MeshPayload withoutSlivers(const MeshPayload& m, double minVolumeMm3, int& dropped, double& droppedVolumeMm3);  // defined below: drops edge-connected bodies smaller than the volume
 
 V3 sub(const V3& a, const V3& b) { return {a[0] - b[0], a[1] - b[1], a[2] - b[2]}; }
 V3 cross(const V3& a, const V3& b) { return {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]}; }
@@ -295,7 +297,7 @@ MeshPayload prismMesh(const V3& a, const V3& b, const V3& c, const V3& shift) {
 /// it travels along d through the open side of that face. So the swept volume reaching that face is S intersected with the face extruded back
 /// along -d. Faces that do not oppose the motion cannot be run into, and faces parallel to it only slide (zero-draft contact, reported).
 SweepOutcome verifySweep(IMeshGeometryEngine& engine, const SolidPtr& moving, const MeshPayload& movingMesh, double dz, const std::vector<const MeshPayload*>& obstacles,
-                         const MasterProcessProfile& profile, double toleranceMm, double reachMm) {
+                         const MasterProcessProfile& profile, double toleranceMm, double reachMm, double thinFilmMm = 0) {
   SweepOutcome out;
   const Bounds3 mb = moving->bounds();
   const double sMin = dz > 0 ? mb.min.z : -mb.max.z;
@@ -402,7 +404,7 @@ SweepOutcome verifySweep(IMeshGeometryEngine& engine, const SolidPtr& moving, co
     {
       const double area = meshArea(exportMesh(engine, overlap, "Sweep overlap"));
       const double thickness = area > 0 ? 2 * out.overlapMm3 / area : 0.0;
-      if (thickness <= 2 * toleranceMm) {
+      if (thickness <= std::max(2 * toleranceMm, thinFilmMm)) {  // thinFilmMm: the declared thin-column tolerance of an adaptive seam
         out.filmContactMm3 = out.overlapMm3;
         out.overlapMm3 = 0;
         return out;
@@ -494,6 +496,14 @@ struct HeightField {
   double hMin = 0, hMax = 0, hMean = 0;
   double minClearanceMm = kInf;  // smallest distance, over the grid vertices, from the seam to a face that bounds its column (down-facing below it, up-facing above it)
   int touchingVertices = 0;      // grid vertices whose seam lies within 1e-6 mm of such a face (a seam tangent to a face of the product)
+  // Adaptive field (a balanced quadtree, each leaf a fan from its centre): the vertices and triangles are kept explicitly; nx, ny, dx, dy, x0, y0 describe the base grid (the domain).
+  bool adaptive = false;
+  std::vector<double> vx, vy, vh;
+  std::vector<std::uint32_t> tri, ring;  // triangles counter-clockwise from above; the domain boundary, counter-clockwise, hanging nodes included
+  int leafCount = 0;
+  double finestCellMm = 0;       // edge of the smallest leaf (the larger of its two sides)
+  double residualGapMm = 0;      // worst column left unsatisfied (<= the thin-column tolerance): the seam cuts through the product's surface by up to half of it there
+  int residualVertices = 0;      // vertices with a positive residual gap
   double at(int i, int j) const { return h[static_cast<std::size_t>(j) * static_cast<std::size_t>(nx + 1) + static_cast<std::size_t>(i)]; }
   double xAt(int i) const { return x0 + dx * i; }
   double yAt(int j) const { return y0 + dy * j; }
@@ -682,9 +692,290 @@ HeightFieldAttempt solveHeightField(const PullTriangles& tris, const Bounds3& do
   return result;
 }
 
+/// The same seam problem on a balanced quadtree. A leaf is a square of the base grid halved `level` times; its triangles are a fan from its centre over its corners and
+/// the midpoints of those edges that a finer neighbour subdivides, so the surface is conforming with no constraint on the hanging nodes. A vertex is bounded by the faces
+/// within the largest leaf it belongs to (the argument of the uniform solver: every point of a triangle is within that box of every one of its vertices, so a convex
+/// combination of vertex values that clear their bounds clears the faces). Leaves around vertices whose column is unsatisfiable by more than `thinTolMm` are split
+/// until the gap falls under it. A gap that does not shrink by a quarter per level is a real undercut, not a thin column, and the search stops there.
+HeightFieldAttempt solveAdaptiveHeightField(const PullTriangles& tris, const Bounds3& domain, int baseCells, int maxLevel, double sine, double thinTolMm, const MasterMoldEngineHooks& hooks) {
+  HeightFieldAttempt result;
+  auto f = std::make_shared<HeightField>();
+  const double w = domain.max.x - domain.min.x, d = domain.max.y - domain.min.y;
+  const double cell = std::max(w, d) / baseCells;
+  f->nx = std::max(1, static_cast<int>(std::ceil(w / cell)));
+  f->ny = std::max(1, static_cast<int>(std::ceil(d / cell)));
+  f->dx = w / f->nx;
+  f->dy = d / f->ny;
+  f->x0 = domain.min.x;
+  f->y0 = domain.min.y;
+  f->adaptive = true;
+  using I64 = std::int64_t;
+  const I64 fin = I64{1} << maxLevel;
+  const double ux = f->dx / (2.0 * static_cast<double>(fin)), uy = f->dy / (2.0 * static_cast<double>(fin));  // one coordinate unit: half a finest cell
+  const I64 maxX = 2 * fin * f->nx, maxY = 2 * fin * f->ny;
+  const auto key = [](I64 x, I64 y) { return (static_cast<std::uint64_t>(x) << 32) | static_cast<std::uint64_t>(y); };
+  const auto sizeOf = [&](int level) { return I64{2} << (maxLevel - level); };
+
+  std::unordered_map<std::uint64_t, int> leaf;  // lower-left corner -> level
+  for (int j = 0; j < f->ny; ++j)
+    for (int i = 0; i < f->nx; ++i) leaf[key(2 * fin * i, 2 * fin * j)] = 0;
+  const auto leafAt = [&](I64 px, I64 py) -> std::pair<std::uint64_t, int> {  // the leaf holding a point of the domain
+    for (int l = 0; l <= maxLevel; ++l) {
+      const I64 s = sizeOf(l);
+      const std::uint64_t k = key(px / s * s, py / s * s);
+      const auto it = leaf.find(k);
+      if (it != leaf.end() && it->second == l) return {k, l};
+    }
+    return {0, -1};
+  };
+
+  std::vector<std::vector<std::uint32_t>> bucket(static_cast<std::size_t>(f->nx) * static_cast<std::size_t>(f->ny));
+  for (std::size_t t = 0; t < tris.count(); ++t) {
+    if (std::fabs(tris.n[3 * t + 2]) <= sine) continue;
+    const double* p = &tris.v[t * 9];
+    const int i0 = std::clamp(static_cast<int>(std::floor((std::min({p[0], p[3], p[6]}) - f->x0) / f->dx)), 0, f->nx - 1), i1 = std::clamp(static_cast<int>(std::floor((std::max({p[0], p[3], p[6]}) - f->x0) / f->dx)), 0, f->nx - 1);
+    const int j0 = std::clamp(static_cast<int>(std::floor((std::min({p[1], p[4], p[7]}) - f->y0) / f->dy)), 0, f->ny - 1), j1 = std::clamp(static_cast<int>(std::floor((std::max({p[1], p[4], p[7]}) - f->y0) / f->dy)), 0, f->ny - 1);
+    for (int j = j0; j <= j1; ++j)
+      for (int i = i0; i <= i1; ++i) bucket[static_cast<std::size_t>(j) * static_cast<std::size_t>(f->nx) + static_cast<std::size_t>(i)].push_back(static_cast<std::uint32_t>(t));
+  }
+
+  std::vector<I64> VX, VY, vS;
+  std::vector<std::uint32_t> triIdx;
+  std::vector<double> lower, upper;
+  std::unordered_map<std::uint64_t, std::uint32_t> vid;
+  std::vector<std::uint32_t> seen(tris.count(), 0);
+  std::vector<P2> poly;
+  double prevWorst = kInf;
+  constexpr std::size_t kMaxLeaves = 150000;
+
+  for (int iter = 0;; ++iter) {
+    throwIfCancelled(hooks);
+    // vertices and triangles
+    std::vector<std::pair<std::uint64_t, int>> leaves(leaf.begin(), leaf.end());
+    std::sort(leaves.begin(), leaves.end());
+    vid.clear(); VX.clear(); VY.clear(); vS.clear(); triIdx.clear();
+    const auto vertexOf = [&](I64 x, I64 y) {
+      const auto [it, inserted] = vid.emplace(key(x, y), static_cast<std::uint32_t>(VX.size()));
+      if (inserted) { VX.push_back(x); VY.push_back(y); vS.push_back(0); }
+      return it->second;
+    };
+    for (const auto& [k, lv] : leaves) {
+      const I64 x = static_cast<I64>(k >> 32), y = static_cast<I64>(k & 0xFFFFFFFFu), s = sizeOf(lv);
+      vertexOf(x, y); vertexOf(x + s, y); vertexOf(x + s, y + s); vertexOf(x, y + s);
+    }
+    for (const auto& [k, lv] : leaves) {
+      const I64 x = static_cast<I64>(k >> 32), y = static_cast<I64>(k & 0xFFFFFFFFu), s = sizeOf(lv);
+      const I64 cx[4] = {x, x + s, x + s, x}, cy[4] = {y, y, y + s, y + s};
+      std::vector<std::uint32_t> ringV;
+      for (int e = 0; e < 4; ++e) {
+        ringV.push_back(vid.at(key(cx[e], cy[e])));
+        const int n = (e + 1) % 4;
+        const auto mid = vid.find(key((cx[e] + cx[n]) / 2, (cy[e] + cy[n]) / 2));  // present when a finer neighbour subdivides this edge
+        if (mid != vid.end()) ringV.push_back(mid->second);
+      }
+      const std::uint32_t centre = vertexOf(x + s / 2, y + s / 2);
+      for (const std::uint32_t v : ringV) vS[v] = std::max(vS[v], s);
+      vS[centre] = std::max(vS[centre], s);
+      for (std::size_t a = 0; a < ringV.size(); ++a) triIdx.insert(triIdx.end(), {centre, ringV[a], ringV[(a + 1) % ringV.size()]});
+    }
+
+    // bounds of every column
+    const std::size_t nv = VX.size();
+    lower.assign(nv, -kInf);
+    upper.assign(nv, kInf);
+    for (std::size_t v = 0; v < nv; ++v) {
+      if ((v & 0x3FF) == 0) throwIfCancelled(hooks);
+      const double px = f->x0 + static_cast<double>(VX[v]) * ux, py = f->y0 + static_cast<double>(VY[v]) * uy, hx = static_cast<double>(vS[v]) * ux, hy = static_cast<double>(vS[v]) * uy;
+      const int i0 = std::clamp(static_cast<int>(std::floor((px - hx - f->x0) / f->dx)), 0, f->nx - 1), i1 = std::clamp(static_cast<int>(std::floor((px + hx - f->x0) / f->dx)), 0, f->nx - 1);
+      const int j0 = std::clamp(static_cast<int>(std::floor((py - hy - f->y0) / f->dy)), 0, f->ny - 1), j1 = std::clamp(static_cast<int>(std::floor((py + hy - f->y0) / f->dy)), 0, f->ny - 1);
+      const std::uint32_t stamp = static_cast<std::uint32_t>(v) + 1;
+      for (int j = j0; j <= j1; ++j)
+        for (int i = i0; i <= i1; ++i)
+          for (const std::uint32_t t : bucket[static_cast<std::size_t>(j) * static_cast<std::size_t>(f->nx) + static_cast<std::size_t>(i)]) {
+            if (seen[t] == stamp) continue;
+            seen[t] = stamp;
+            const double* p = &tris.v[static_cast<std::size_t>(t) * 9];
+            if (std::max({p[0], p[3], p[6]}) < px - hx || std::min({p[0], p[3], p[6]}) > px + hx || std::max({p[1], p[4], p[7]}) < py - hy || std::min({p[1], p[4], p[7]}) > py + hy) continue;
+            poly = {{p[0], p[1]}, {p[3], p[4]}, {p[6], p[7]}};
+            clipEdge(poly, 0, px - hx, true);
+            clipEdge(poly, 0, px + hx, false);
+            if (poly.size() < 3) continue;
+            clipEdge(poly, 1, py - hy, true);
+            clipEdge(poly, 1, py + hy, false);
+            if (poly.size() < 3 || polygonArea(poly) < 1e-9 * hx * hy) continue;
+            const double nx = tris.n[3 * t], ny = tris.n[3 * t + 1], nz = tris.n[3 * t + 2];
+            const bool bottom = nz < 0;
+            double zExtreme = bottom ? -kInf : kInf;
+            for (const P2& q : poly) {
+              const double z = p[2] - (nx * (q[0] - p[0]) + ny * (q[1] - p[1])) / nz;
+              zExtreme = bottom ? std::max(zExtreme, z) : std::min(zExtreme, z);
+            }
+            if (bottom) lower[v] = std::max(lower[v], zExtreme);
+            else upper[v] = std::min(upper[v], zExtreme);
+          }
+    }
+    double worst = 0;
+    int bad = 0;
+    std::vector<std::uint32_t> badList;
+    for (std::size_t v = 0; v < nv; ++v) {
+      const double gap = lower[v] - upper[v];
+      if (gap > thinTolMm) {
+        ++bad;
+        badList.push_back(static_cast<std::uint32_t>(v));
+        if (gap > worst) worst = gap;
+      }
+    }
+    result.badVertices = bad;
+    result.worstGapMm = worst;
+    if (bad == 0) break;
+    const auto fail = [&](const std::string& reason) {
+      result.why = std::to_string(bad) + " of " + std::to_string(nv) + " seam vertices stay unsatisfiable by up to " + fmt(worst) + " mm after refining the seam grid " + std::to_string(iter) +
+                   " time(s) (" + reason + "): a column holds mold that can leave neither way.";
+      return result;
+    };
+    if (iter > 0 && worst > 2 * thinTolMm && worst > 0.75 * prevWorst) return fail("the gap does not shrink with the cell size, so it is an undercut, not a thin column");
+    prevWorst = worst;
+    if (iter >= maxLevel) {  // the finest cell is as close as the grid gets: a residual up to twice the target is accepted (and reported), anything more is not
+      if (worst <= 2 * thinTolMm) break;
+      return fail("the finest level is reached");
+    }
+    // split the leaves around the unsatisfiable vertices
+    std::vector<std::uint64_t> split;
+    for (const std::uint32_t v : badList)
+      for (int dxu = -1; dxu <= 1; dxu += 2)
+        for (int dyu = -1; dyu <= 1; dyu += 2) {
+          const I64 qx = VX[v] + dxu, qy = VY[v] + dyu;
+          if (qx < 0 || qy < 0 || qx >= maxX || qy >= maxY) continue;
+          const auto [k, lv] = leafAt(qx, qy);
+          if (lv >= 0 && lv < maxLevel) split.push_back(k);
+        }
+    std::sort(split.begin(), split.end());
+    split.erase(std::unique(split.begin(), split.end()), split.end());
+    if (split.empty()) return fail("no leaf left to split");
+    const auto splitLeaf = [&](std::uint64_t k) {
+      const auto it = leaf.find(k);
+      if (it == leaf.end() || it->second >= maxLevel) return false;
+      const int lv = it->second;
+      const I64 x = static_cast<I64>(k >> 32), y = static_cast<I64>(k & 0xFFFFFFFFu), h = sizeOf(lv) / 2;
+      leaf.erase(it);
+      for (int a = 0; a < 2; ++a)
+        for (int b = 0; b < 2; ++b) leaf[key(x + a * h, y + b * h)] = lv + 1;
+      return true;
+    };
+    for (const std::uint64_t k : split) splitLeaf(k);
+    for (bool changed = true; changed;) {  // 2:1 balance: no leaf has a neighbour more than one level coarser
+      changed = false;
+      std::vector<std::pair<std::uint64_t, int>> now(leaf.begin(), leaf.end());
+      for (const auto& [k, lv] : now) {
+        if (leaf.find(k) == leaf.end() || leaf.at(k) != lv) continue;  // split meanwhile
+        const I64 x = static_cast<I64>(k >> 32), y = static_cast<I64>(k & 0xFFFFFFFFu), s = sizeOf(lv);
+        const I64 probes[4][2] = {{x - 1, y + s / 2}, {x + s, y + s / 2}, {x + s / 2, y - 1}, {x + s / 2, y + s}};
+        for (const auto& pr : probes) {
+          if (pr[0] < 0 || pr[1] < 0 || pr[0] >= maxX || pr[1] >= maxY) continue;
+          const auto [nk, nl] = leafAt(pr[0], pr[1]);
+          if (nl >= 0 && nl < lv - 1 && splitLeaf(nk)) changed = true;
+        }
+      }
+    }
+    if (leaf.size() > kMaxLeaves) return fail("the leaf budget is spent");
+  }
+
+  // The seam: as flat as the bounds allow, relaxed toward the neighbours' mean over the triangulation and clamped.
+  const std::size_t nv = VX.size();
+  const double kMargin = 0.2;
+  std::vector<double> lo(nv), hi(nv), h(nv);
+  double sum = 0;
+  int finite = 0;
+  for (std::size_t v = 0; v < nv; ++v) {
+    const double L = lower[v], U = upper[v];
+    const double m = std::isfinite(L) && std::isfinite(U) ? std::min(kMargin, 0.1 * std::max(0.0, U - L)) : kMargin;
+    lo[v] = std::isfinite(L) ? L + m : -kInf;
+    hi[v] = std::isfinite(U) ? U - m : kInf;
+    if (lo[v] > hi[v]) lo[v] = hi[v] = 0.5 * (L + U);
+    if (std::isfinite(lo[v]) && std::isfinite(hi[v])) { sum += 0.5 * (lo[v] + hi[v]); ++finite; }
+    else if (std::isfinite(lo[v])) { sum += lo[v]; ++finite; }
+    else if (std::isfinite(hi[v])) { sum += hi[v]; ++finite; }
+  }
+  const double seedValue = finite > 0 ? sum / finite : 0.5 * (tris.bounds.min.z + tris.bounds.max.z);
+  for (std::size_t v = 0; v < nv; ++v) h[v] = std::clamp(seedValue, lo[v], hi[v]);
+  std::vector<std::vector<std::uint32_t>> adj(nv);
+  for (std::size_t t = 0; t + 2 < triIdx.size(); t += 3)
+    for (int e = 0; e < 3; ++e) {
+      const std::uint32_t a = triIdx[t + static_cast<std::size_t>(e)], b = triIdx[t + static_cast<std::size_t>((e + 1) % 3)];
+      adj[a].push_back(b);
+      adj[b].push_back(a);
+    }
+  for (auto& a : adj) { std::sort(a.begin(), a.end()); a.erase(std::unique(a.begin(), a.end()), a.end()); }
+  for (int sweep = 0; sweep < 400; ++sweep) {
+    if ((sweep & 15) == 0) throwIfCancelled(hooks);
+    double change = 0;
+    for (std::size_t v = 0; v < nv; ++v) {
+      double s = 0;
+      for (const std::uint32_t u : adj[v]) s += h[u];
+      const double next = std::clamp(s / static_cast<double>(adj[v].size()), lo[v], hi[v]);
+      change = std::max(change, std::fabs(next - h[v]));
+      h[v] = next;
+    }
+    if (change < 1e-7) break;
+  }
+
+  f->vx.resize(nv);
+  f->vy.resize(nv);
+  for (std::size_t v = 0; v < nv; ++v) {
+    f->vx[v] = f->x0 + static_cast<double>(VX[v]) * ux;
+    f->vy[v] = f->y0 + static_cast<double>(VY[v]) * uy;
+  }
+  f->tri = triIdx;
+  std::vector<std::uint32_t> bottomE, rightE, topE, leftE;  // the domain boundary, counter-clockwise from the lower-left corner
+  for (std::size_t v = 0; v < nv; ++v) {
+    const std::uint32_t id = static_cast<std::uint32_t>(v);
+    if (VY[v] == 0 && VX[v] < maxX) bottomE.push_back(id);
+    else if (VX[v] == maxX && VY[v] < maxY) rightE.push_back(id);
+    else if (VY[v] == maxY && VX[v] > 0) topE.push_back(id);
+    else if (VX[v] == 0 && VY[v] > 0 && VY[v] <= maxY) leftE.push_back(id);
+  }
+  std::sort(bottomE.begin(), bottomE.end(), [&](std::uint32_t a, std::uint32_t b) { return VX[a] < VX[b]; });
+  std::sort(rightE.begin(), rightE.end(), [&](std::uint32_t a, std::uint32_t b) { return VY[a] < VY[b]; });
+  std::sort(topE.begin(), topE.end(), [&](std::uint32_t a, std::uint32_t b) { return VX[a] > VX[b]; });
+  std::sort(leftE.begin(), leftE.end(), [&](std::uint32_t a, std::uint32_t b) { return VY[a] > VY[b]; });
+  for (const auto* e : {&bottomE, &rightE, &topE, &leftE}) f->ring.insert(f->ring.end(), e->begin(), e->end());
+  double residual = 0;
+  I64 smallest = sizeOf(0);
+  for (const auto& [k, lv] : leaf) smallest = std::min(smallest, sizeOf(lv));
+  for (std::size_t v = 0; v < nv; ++v) {
+    double clearance = kInf;
+    if (std::isfinite(lower[v])) clearance = std::min(clearance, h[v] - lower[v]);
+    if (std::isfinite(upper[v])) clearance = std::min(clearance, upper[v] - h[v]);
+    f->minClearanceMm = std::min(f->minClearanceMm, clearance);
+    if (clearance < 1e-6) ++f->touchingVertices;
+    if (std::isfinite(lower[v]) && std::isfinite(upper[v]) && lower[v] > upper[v]) {
+      residual = std::max(residual, lower[v] - upper[v]);
+      ++f->residualVertices;
+    }
+  }
+  f->residualGapMm = residual;
+  f->leafCount = static_cast<int>(leaf.size());
+  f->finestCellMm = std::max(static_cast<double>(smallest) * ux, static_cast<double>(smallest) * uy);
+  f->vh = h;
+  f->hMin = *std::min_element(h.begin(), h.end());
+  f->hMax = *std::max_element(h.begin(), h.end());
+  f->hMean = std::accumulate(h.begin(), h.end(), 0.0) / static_cast<double>(nv);
+  result.field = std::move(f);
+  return result;
+}
+
 /// The range of h under a disc (for the registration keys, which stand vertically across the seam).
 std::pair<double, double> heightRange(const HeightField& f, double x, double y, double radius) {
   double lo = kInf, hi = -kInf;
+  if (f.adaptive) {  // every vertex whose own box could touch the disc; the leaf size bounds how far a triangle reaches, so widen by the base cell
+    const double reach = radius + std::max(f.dx, f.dy);
+    for (std::size_t v = 0; v < f.vh.size(); ++v)
+      if (std::fabs(f.vx[v] - x) <= reach && std::fabs(f.vy[v] - y) <= reach) {
+        lo = std::min(lo, f.vh[v]);
+        hi = std::max(hi, f.vh[v]);
+      }
+    return {lo, hi};
+  }
   const int i0 = std::clamp(static_cast<int>(std::floor((x - radius - f.x0) / f.dx)), 0, f.nx), i1 = std::clamp(static_cast<int>(std::ceil((x + radius - f.x0) / f.dx)), 0, f.nx);
   const int j0 = std::clamp(static_cast<int>(std::floor((y - radius - f.y0) / f.dy)), 0, f.ny), j1 = std::clamp(static_cast<int>(std::ceil((y + radius - f.y0) / f.dy)), 0, f.ny);
   for (int j = j0; j <= j1; ++j)
@@ -699,19 +990,25 @@ std::pair<double, double> heightRange(const HeightField& f, double x, double y, 
 MeshPayload heightFieldBody(const HeightField& f, double zBottom) {
   MeshPayload m;
   const int W = f.nx + 1;
-  for (int j = 0; j <= f.ny; ++j)
-    for (int i = 0; i <= f.nx; ++i) m.positions.insert(m.positions.end(), {f.xAt(i), f.yAt(j), f.at(i, j)});
-  const auto top = [&](int i, int j) { return static_cast<std::uint32_t>(j * W + i); };
-  for (int j = 0; j < f.ny; ++j)
-    for (int i = 0; i < f.nx; ++i) {
-      m.indices.insert(m.indices.end(), {top(i, j), top(i + 1, j), top(i + 1, j + 1)});
-      m.indices.insert(m.indices.end(), {top(i, j), top(i + 1, j + 1), top(i, j + 1)});
-    }
   std::vector<std::uint32_t> ring;  // counter-clockwise seen from above
-  for (int i = 0; i < f.nx; ++i) ring.push_back(top(i, 0));
-  for (int j = 0; j < f.ny; ++j) ring.push_back(top(f.nx, j));
-  for (int i = f.nx; i > 0; --i) ring.push_back(top(i, f.ny));
-  for (int j = f.ny; j > 0; --j) ring.push_back(top(0, j));
+  if (f.adaptive) {
+    for (std::size_t v = 0; v < f.vh.size(); ++v) m.positions.insert(m.positions.end(), {f.vx[v], f.vy[v], f.vh[v]});
+    m.indices = f.tri;
+    ring = f.ring;
+  } else {
+    for (int j = 0; j <= f.ny; ++j)
+      for (int i = 0; i <= f.nx; ++i) m.positions.insert(m.positions.end(), {f.xAt(i), f.yAt(j), f.at(i, j)});
+    const auto top = [&](int i, int j) { return static_cast<std::uint32_t>(j * W + i); };
+    for (int j = 0; j < f.ny; ++j)
+      for (int i = 0; i < f.nx; ++i) {
+        m.indices.insert(m.indices.end(), {top(i, j), top(i + 1, j), top(i + 1, j + 1)});
+        m.indices.insert(m.indices.end(), {top(i, j), top(i + 1, j + 1), top(i, j + 1)});
+      }
+    for (int i = 0; i < f.nx; ++i) ring.push_back(top(i, 0));
+    for (int j = 0; j < f.ny; ++j) ring.push_back(top(f.nx, j));
+    for (int i = f.nx; i > 0; --i) ring.push_back(top(i, f.ny));
+    for (int j = f.ny; j > 0; --j) ring.push_back(top(0, j));
+  }
   const std::uint32_t firstBottom = static_cast<std::uint32_t>(m.vertexCount());
   for (const std::uint32_t t : ring) m.positions.insert(m.positions.end(), {m.positions[3 * t], m.positions[3 * t + 1], zBottom});
   const std::uint32_t centre = static_cast<std::uint32_t>(m.vertexCount());
@@ -1015,6 +1312,22 @@ BuildResult buildCandidate(IMeshGeometryEngine& engine, const MasterSeedSnapshot
     if (wa->isEmpty() || wb->isEmpty() || !wa->isValid() || !wb->isValid())
       return {std::nullopt, failureOf(MasterOutcomeCode::ConstructionFailure, MasterReleaseStage::None, "the working-mold Boolean construction produced an empty or invalid half.", {}, "kernel")};
 
+    int slivers = 0;
+    double sliverVolume = 0;
+    if (curved && cand.field->adaptive) {
+      // Where the seam passes within the thin-column tolerance of a knife edge the Boolean leaves disconnected specks (down to 1e-9 mm^3) of mold on the wrong side
+      // of it. They are not mold anyone could fill, so they are dropped, counted and reported; anything that is not a speck still fails the single-solid check.
+      for (SolidPtr* half : {&wa, &wb}) {
+        const MeshPayload before = exportMesh(engine, *half, "Working half");
+        int dropped = 0;
+        double droppedVolume = 0;
+        const MeshPayload cleaned = withoutSlivers(before, 1e-3, dropped, droppedVolume);
+        if (dropped == 0) continue;
+        slivers += dropped;
+        sliverVolume += droppedVolume;
+        *half = engine.solidFromMesh(cleaned, toleranceMm, "Working half without specks");
+      }
+    }
     Geometry A{"Working half A", wa, exportMesh(engine, wa, "Working half A"), {}}, B{"Working half B", wb, exportMesh(engine, wb, "Working half B"), {}};
     A.facts = analyzeSolidBody(A.mesh);
     B.facts = analyzeSolidBody(B.mesh);
@@ -1115,22 +1428,23 @@ BuildResult buildCandidate(IMeshGeometryEngine& engine, const MasterSeedSnapshot
       if (s.verification == MasterVerification::Unverified) return failureOf(MasterOutcomeCode::UnresolvedVerification, stage, what + " could not be certified: " + s.note, {}, "sweep_interval");
       return std::nullopt;
     };
-    if (auto f = record(MasterReleaseStage::MasterToWorkingMold, MasterToolId::A, up, verifySweep(engine, mA.pourHalf, mA.pourHalfMesh, 1, {&mA.mesh}, profile, toleranceMm, reachMm), "working half A out of Master A")) return {std::nullopt, *f};
-    if (auto f = record(MasterReleaseStage::MasterToWorkingMold, MasterToolId::B, down, verifySweep(engine, mB.pourHalf, mB.pourHalfMesh, 1, {&mB.mesh}, profile, toleranceMm, reachMm), "working half B out of Master B")) return {std::nullopt, *f};
+    const double thinFilm = (curved && cand.field->adaptive) ? 2 * profile.thinColumnToleranceMm : 0.0;  // an adaptive seam's declared residual counts as contact, not as interference
+    if (auto f = record(MasterReleaseStage::MasterToWorkingMold, MasterToolId::A, up, verifySweep(engine, mA.pourHalf, mA.pourHalfMesh, 1, {&mA.mesh}, profile, toleranceMm, reachMm, thinFilm), "working half A out of Master A")) return {std::nullopt, *f};
+    if (auto f = record(MasterReleaseStage::MasterToWorkingMold, MasterToolId::B, down, verifySweep(engine, mB.pourHalf, mB.pourHalfMesh, 1, {&mB.mesh}, profile, toleranceMm, reachMm, thinFilm), "working half B out of Master B")) return {std::nullopt, *f};
     // Mating halves must not overlap each other or the product, and the assembled halves must come apart. An overlap that is a film no thicker than the
     // kernel's resolution laid over a face is contact (the halves and the product share faces by construction), not interference.
     const auto interference = [&](const SolidPtr& s) {
       if (s->isEmpty() || s->volume() <= profile.clearVolumeMm3) return 0.0;
       const double area = meshArea(exportMesh(engine, s, "Mating overlap"));
-      return area > 0 && 2 * s->volume() / area <= 2 * toleranceMm ? 0.0 : s->volume();
+      return area > 0 && 2 * s->volume() / area <= std::max(2 * toleranceMm, thinFilm) ? 0.0 : s->volume();
     };
     const double overlap = interference(engine.intersect(wa, wb)) + interference(engine.intersect(wa, part)) + interference(engine.intersect(wb, part));
     if (overlap > 0)
       return {std::nullopt, failureOf(MasterOutcomeCode::BlockedRelease, MasterReleaseStage::WorkingMoldAssembly, "the assembled halves and the product overlap by " + fmt(overlap) + " mm^3.", {}, "assembly_overlap")};
-    if (auto f = record(MasterReleaseStage::WorkingMoldAssembly, MasterToolId::A, up, verifySweep(engine, wa, A.mesh, 1, {&B.mesh, &partMesh}, profile, toleranceMm, reachMm), "working half A off half B and the product")) return {std::nullopt, *f};
-    if (auto f = record(MasterReleaseStage::WorkingMoldAssembly, MasterToolId::B, down, verifySweep(engine, wb, B.mesh, -1, {&A.mesh, &partMesh}, profile, toleranceMm, reachMm), "working half B off half A and the product")) return {std::nullopt, *f};
-    if (auto f = record(MasterReleaseStage::ProductRelease, MasterToolId::A, up, verifySweep(engine, part, partMesh, 1, {&B.mesh}, profile, toleranceMm, reachMm), "product out of half B")) return {std::nullopt, *f};
-    if (auto f = record(MasterReleaseStage::ProductRelease, MasterToolId::B, down, verifySweep(engine, part, partMesh, -1, {&A.mesh}, profile, toleranceMm, reachMm), "product out of half A")) return {std::nullopt, *f};
+    if (auto f = record(MasterReleaseStage::WorkingMoldAssembly, MasterToolId::A, up, verifySweep(engine, wa, A.mesh, 1, {&B.mesh, &partMesh}, profile, toleranceMm, reachMm, thinFilm), "working half A off half B and the product")) return {std::nullopt, *f};
+    if (auto f = record(MasterReleaseStage::WorkingMoldAssembly, MasterToolId::B, down, verifySweep(engine, wb, B.mesh, -1, {&A.mesh, &partMesh}, profile, toleranceMm, reachMm, thinFilm), "working half B off half A and the product")) return {std::nullopt, *f};
+    if (auto f = record(MasterReleaseStage::ProductRelease, MasterToolId::A, up, verifySweep(engine, part, partMesh, 1, {&B.mesh}, profile, toleranceMm, reachMm, thinFilm), "product out of half B")) return {std::nullopt, *f};
+    if (auto f = record(MasterReleaseStage::ProductRelease, MasterToolId::B, down, verifySweep(engine, part, partMesh, -1, {&A.mesh}, profile, toleranceMm, reachMm, thinFilm), "product out of half A")) return {std::nullopt, *f};
 
     // ---- reproduction fidelity: the assembled halves must leave exactly the product plus the inlet ----
     throwIfCancelled(hooks);
@@ -1201,6 +1515,11 @@ BuildResult buildCandidate(IMeshGeometryEngine& engine, const MasterSeedSnapshot
         "Air entrapment is assessed geometrically (no fluid simulation); working-mold vents beyond the inlet are not generated.",
         "The working-mold material, the master print material and the final cast material are three separate roles; none is assumed flexible."};
     if (curved) plan.residualUncertainty.push_back("The parting surface is a piecewise-linear height field on a " + std::to_string(cand.field->nx) + " x " + std::to_string(cand.field->ny) + " grid; its release was verified on the built solids, but the seam leaves a faceted line on the cast product.");
+    if (curved && cand.field->adaptive)
+      plan.residualUncertainty.push_back("The seam grid is refined (" + std::to_string(cand.field->leafCount) + " cells, the smallest " + fmt(cand.field->finestCellMm) + " mm) where the product's columns are thinner than the base grid resolves. In " +
+                                         std::to_string(cand.field->residualVertices) + " grid vertices the seam cannot clear the product's surface on both sides, by up to " + fmt(cand.field->residualGapMm) + " mm (target " +
+                                         fmt(profile.thinColumnToleranceMm) + " mm, accepted up to " + fmt(2 * profile.thinColumnToleranceMm) + " mm at the finest cell): there it cuts through the surface by up to half of that. " + std::to_string(slivers) + " disconnected speck(s) of mold, " + fmt(sliverVolume) +
+                                         " mm^3 in all, were removed from the working halves.");
     plan.fingerprint = "master-plan:" + finishHash(hashText(seed.seedId + "|" + seed.sourceGeometryVersion + "|" + axisText(cand.axis) + "|" + fmt(c) + "|" + fmt(mA.fillVolume) + "|" + fmt(mB.fillVolume)));
     result.plan = std::move(plan);
   } catch (const CodedError& error) {
@@ -1292,6 +1611,30 @@ std::string pinchEdges(const MeshPayload& m) {
 }
 
 /// Diagnostic: the bodies of a mesh with their volumes, largest first.
+MeshPayload withoutSlivers(const MeshPayload& m, double minVolumeMm3, int& dropped, double& droppedVolumeMm3) {
+  const BodySplit s = splitBodies(m);
+  MeshPayload out;
+  out.positions = m.positions;
+  std::vector<bool> keep(s.volume.size());
+  for (std::size_t b = 0; b < s.volume.size(); ++b) {
+    keep[b] = std::fabs(s.volume[b]) >= minVolumeMm3;
+    if (!keep[b]) { ++dropped; droppedVolumeMm3 += std::fabs(s.volume[b]); }
+  }
+  for (std::size_t t = 0; t < m.triangleCount(); ++t)
+    if (keep[s.bodyOfTriangle[t]]) out.indices.insert(out.indices.end(), {m.indices[3 * t], m.indices[3 * t + 1], m.indices[3 * t + 2]});
+  std::vector<std::uint32_t> remap(m.vertexCount(), 0xFFFFFFFFu);  // only the vertices that are still used
+  MeshPayload packed;
+  for (std::uint32_t& i : out.indices) {
+    if (remap[i] == 0xFFFFFFFFu) {
+      remap[i] = static_cast<std::uint32_t>(packed.vertexCount());
+      packed.positions.insert(packed.positions.end(), {m.positions[3 * i], m.positions[3 * i + 1], m.positions[3 * i + 2]});
+    }
+    i = remap[i];
+  }
+  packed.indices = std::move(out.indices);
+  return packed;
+}
+
 std::string bodyVolumes(const MeshPayload& m) {
   const BodySplit s = splitBodies(m);
   std::vector<std::size_t> order(s.volume.size());
@@ -1746,6 +2089,8 @@ MasterMoldOutcome planTwoPartMasters(IMeshGeometryEngine& engine, const MasterSe
   std::vector<std::string> curvedDiagnostics;
   int curvedConstructed = 0;
   int curvedAxes = 0;
+  int curvedRefinements = 0;
+  constexpr int kMaxCurvedRefinements = 4, kCurvedRefineEvaluations = 80;
   // The axes to try: first those where a coarse voxel census says the least mold is trapped between the product and itself (best evidence a seam exists),
   // then the ones whose flat seam came closest.
   CoverageAnalysis coverage;
@@ -1768,16 +2113,30 @@ MasterMoldOutcome planTwoPartMasters(IMeshGeometryEngine& engine, const MasterSe
     }
     for (std::size_t i = 0; i < candidates.size() && static_cast<int>(axesToTry.size()) < profile.maxCurvedAxes + 2; ++i) add(candidates[i].u);
   }
-  for (std::size_t ci = 0; ci < axesToTry.size(); ++ci) {
+  // Pass 0 tries each census axis with the uniform seam grid. Only if none of them yields a plan does pass 1 return to the axes whose column gaps came closest,
+  // refine the axis and, where columns are thinner than the grid resolves, the grid itself: that work is costly and changes nothing for a body pass 0 solves.
+  std::vector<std::pair<double, V3>> deferred;
+  for (int pass = 0; pass < 2; ++pass) {
+  std::vector<V3> passAxes = axesToTry;
+  if (pass == 1) {
+    std::stable_sort(deferred.begin(), deferred.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    passAxes.clear();
+    for (const auto& d : deferred) if (static_cast<int>(passAxes.size()) < kMaxCurvedRefinements) passAxes.push_back(d.second);
+  }
+  for (std::size_t ci = 0; ci < passAxes.size(); ++ci) {
     throwIfCancelled(hooks);
-    V3 axis = axesToTry[ci];
+    if (pass == 1 && elapsed() > profile.refinementStartLimitMs) {  // refining an axis and building on it can take over a minute: do not start one that would run past the limit
+      searchLog.push_back("curved seam, axis refinement stopped before " + axisText(passAxes[ci]) + ": " + fmt(elapsed() / 1000) + " s spent, no new refinement starts after " + fmt(profile.refinementStartLimitMs / 1000) + " s");
+      break;
+    }
+    V3 axis = passAxes[ci];
     {
       const AxisScan scan = scanAxis(tris, axis, profile.slidingSine);
       const double c = dot(centroid, axis);
       if (c - scan.minProj < scan.maxProj - c) axis = scaled(axis, -1);  // the taller half on the inlet side
     }
-    emit("choosing_seam", "searching a curved seam along " + axisText(axis));
-    ++curvedAxes;
+    emit("choosing_seam", (pass == 0 ? "searching a curved seam along " : "refining the curved seam search along ") + axisText(axis));
+    if (pass == 0) ++curvedAxes;
     const PullTriangles tris = pullTriangles(seed.sourceMesh.positions, seed.sourceMesh.indices, frameForAxis(axis));
     const double wall = workingWallFor(profile, tris.bounds);
     const double margin = wall + 2.0;  // the field covers the working-mold envelope with a millimetre to spare
@@ -1786,6 +2145,61 @@ MasterMoldOutcome planTwoPartMasters(IMeshGeometryEngine& engine, const MasterSe
     for (const int cells : profile.curvedSeamResolutions) {
       attempt = solveHeightField(tris, domain, cells, profile.slidingSine, planeTol, hooks);
       if (attempt.field) break;
+    }
+    if (pass == 0 && !attempt.field && attempt.worstGapMm > 0 && profile.curvedSeamRefinementLevels > 0) {
+      deferred.emplace_back(attempt.worstGapMm, axis);
+      curvedDiagnostics.push_back("axis " + axisText(axis) + ": " + attempt.why);
+      continue;
+    }
+    if (pass == 1 && !attempt.field && attempt.worstGapMm > 0 && curvedRefinements < kMaxCurvedRefinements) {
+      // The axes come from a coarse census, so the true release axis of a body whose seam must stay inside thin columns can lie a few degrees from them.
+      // Pattern search around the axis for one where the worst unsatisfiable column gap shrinks (evaluated at the coarsest resolution; cheap), then give the
+      // best axis the full resolution ladder. Bounded per axis and per plan.
+      ++curvedRefinements;
+      const auto fieldAt = [&](const V3& u, int cells) {
+        const PullTriangles pt = pullTriangles(seed.sourceMesh.positions, seed.sourceMesh.indices, frameForAxis(u));
+        const double m2 = workingWallFor(profile, pt.bounds) + 2.0;
+        const Bounds3 dom = boundsFromCorners(pt.bounds.min.x - m2, pt.bounds.min.y - m2, 0, pt.bounds.max.x + m2, pt.bounds.max.y + m2, 0);
+        return solveHeightField(pt, dom, cells, profile.slidingSine, planeTol, hooks);
+      };
+      V3 best = axis;
+      double bestGap = attempt.worstGapMm;
+      double step = 4.0 * kPi / 180.0;
+      int evals = 0;
+      while (step > 0.2 * kPi / 180.0 && evals < kCurvedRefineEvaluations && bestGap > 0) {
+        throwIfCancelled(hooks);
+        const Frame f = frameForAxis(best);
+        bool improved = false;
+        for (int k = 0; k < 4 && evals < kCurvedRefineEvaluations; ++k) {
+          const double dx = (k == 0 ? step : k == 1 ? -step : 0), dy = (k == 2 ? step : k == 3 ? -step : 0);
+          const V3 cand = unit({best[0] + f.row[0][0] * std::tan(dx) + f.row[1][0] * std::tan(dy), best[1] + f.row[0][1] * std::tan(dx) + f.row[1][1] * std::tan(dy),
+                                best[2] + f.row[0][2] * std::tan(dx) + f.row[1][2] * std::tan(dy)});
+          ++evals;
+          const HeightFieldAttempt trial = fieldAt(cand, profile.curvedSeamResolutions.front());
+          const double gap = trial.field ? 0.0 : trial.worstGapMm;
+          if (gap < bestGap - 1e-9) { best = cand; bestGap = gap; improved = true; break; }
+        }
+        if (!improved) step *= 0.5;
+      }
+      std::string ladder;
+      HeightFieldAttempt refined;
+      for (const int cells : profile.curvedSeamResolutions) {
+        refined = fieldAt(best, cells);
+        ladder += " " + std::to_string(cells) + ":" + (refined.field ? std::string("ok") : fmt(refined.worstGapMm));
+        if (refined.field) break;
+      }
+      if (!refined.field && refined.worstGapMm > 0 && profile.curvedSeamRefinementLevels > 0) {  // columns thinner than the uniform grid resolves: refine only where they are
+        const PullTriangles pt = pullTriangles(seed.sourceMesh.positions, seed.sourceMesh.indices, frameForAxis(best));
+        const double m2 = workingWallFor(profile, pt.bounds) + 2.0;
+        const Bounds3 dom = boundsFromCorners(pt.bounds.min.x - m2, pt.bounds.min.y - m2, 0, pt.bounds.max.x + m2, pt.bounds.max.y + m2, 0);
+        const HeightFieldAttempt adaptiveTry = solveAdaptiveHeightField(pt, dom, profile.curvedSeamResolutions.front(), profile.curvedSeamRefinementLevels, profile.slidingSine, profile.thinColumnToleranceMm, hooks);
+        ladder += adaptiveTry.field ? " adaptive:ok (" + std::to_string(adaptiveTry.field->leafCount) + " leaves, finest cell " + fmt(adaptiveTry.field->finestCellMm) + " mm, residual gap " + fmt(adaptiveTry.field->residualGapMm) + " mm)"
+                                    : " adaptive:" + adaptiveTry.why;
+        if (adaptiveTry.field) refined = adaptiveTry;
+      }
+      searchLog.push_back("curved seam, axis refinement from " + axisText(axis) + ": " + std::to_string(evals) + " trial axes, worst unsatisfiable column gap " + fmt(attempt.worstGapMm) +
+                          " -> " + fmt(bestGap) + " mm at the coarse grid; along " + axisText(best) + " per grid (cells:gap mm)" + ladder);
+      if (refined.field) { axis = best; attempt = std::move(refined); }
     }
     if (!attempt.field) {
       curvedDiagnostics.push_back("axis " + axisText(axis) + ": " + attempt.why);
@@ -1802,6 +2216,7 @@ MasterMoldOutcome planTwoPartMasters(IMeshGeometryEngine& engine, const MasterSe
       curvedDiagnostics.push_back("axis " + axisText(axis) + ": " + built.failure->message);
       if (!lastFailure || (built.failure->code == MasterOutcomeCode::BlockedRelease) || (built.failure->code == MasterOutcomeCode::UnresolvedVerification && lastFailure->code != MasterOutcomeCode::BlockedRelease)) lastFailure = built.failure;
     }
+  }
   }
 
   // What the census says about the part as a whole, whatever the seam search found: it separates a witnessed obstruction from a search that was too narrow.

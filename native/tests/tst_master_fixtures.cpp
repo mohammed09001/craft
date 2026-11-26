@@ -198,7 +198,10 @@ class TstMasterFixtures : public QObject {
         if (issue.severity == "error") r.detail += issue.code + " ";
       r.pass = f.expect == Fixture::Expect::PrepInvalid ? refused : !refused;
     } else {
-      const MasterMoldOutcome o = planTwoPartMasters(*engine_, seedFor(f.mesh, f.name));
+      MasterMoldEngineHooks hooks;
+      if (std::getenv("CRAFT_FIXTURE_TRACE"))  // stage by stage, to find where a fixture stalls
+        hooks.onStage = [](const MasterMoldProgressStage& st) { std::fprintf(stderr, "[%8.0f ms] %s %s\n", st.elapsedMs, st.stage.c_str(), st.detail ? st.detail->c_str() : ""); std::fflush(stderr); };
+      const MasterMoldOutcome o = planTwoPartMasters(*engine_, seedFor(f.mesh, f.name), MasterProcessProfile{}, hooks);
       r.actual = o.success() ? "success" : std::string(masterOutcomeCodeName(o.code)) + (o.failure && !o.failure->subcode.empty() ? "/" + o.failure->subcode : "");
       std::string why;
       if (o.success() && f.independentCheck) why = independentCheck(*engine_, f.mesh, o);
@@ -226,6 +229,43 @@ class TstMasterFixtures : public QObject {
   }
 
   /// `gating` false (the holdout set): failures are printed and recorded, never asserted.
+  void buildCurvedTangent(std::vector<Fixture>& f, std::vector<Fixture>& limit) {
+    Prng prng(0x7A96E0F5EAB11E00ull);
+    const auto place = [&](MeshPayload& m) {
+      rotate(m, prng.between(-1, 1), prng.between(-1, 1), prng.between(0.2, 1), prng.between(10, 170));
+      translate(m, prng.between(-100, 100), prng.between(-100, 100), prng.between(-100, 100));
+    };
+    for (int i = 0; i < 6; ++i) {
+      MeshPayload m = knifeEdgeLens(20 * prng.between(0.9, 1.4), 12, 48, 4 * prng.between(0.8, 1.2), 6, 3 * prng.between(1.0, 1.5));
+      place(m);
+      limit.push_back(plan("curved-thin", "knife-edge lens, wavy underside #" + std::to_string(i + 1), m, Fixture::Expect::TwoMasters));
+    }
+    for (int i = 0; i < 3; ++i) {  // control: the same wavy lens with a 1 mm rim instead of a knife edge (no zero-width column)
+      MeshPayload m = knifeEdgeLens(20 * prng.between(0.9, 1.4), 12, 48, 4 * prng.between(0.8, 1.2), 6, 4 * prng.between(1.0, 1.3), 1.0);
+      place(m);
+      limit.push_back(plan("curved-thin", "thin-rim lens (1 mm rim), wavy underside #" + std::to_string(i + 1), m, Fixture::Expect::TwoMasters));
+    }
+    for (int i = 0; i < 4; ++i) {
+      MeshPayload m = knifeEdgeLens(20 * prng.between(0.9, 1.4), 12, 48, 0, 6, 4 * prng.between(1.0, 1.5));
+      place(m);
+      f.push_back(plan("curved-tangent", "knife-edge lens, flat underside #" + std::to_string(i + 1), m, Fixture::Expect::TwoMasters));
+    }
+    {
+      auto engine = createManifoldMeshEngine();
+      for (int i = 0; i < 9; ++i) {
+        const int mode = i % 3;  // 0 flat top, 1 flat bottom, 2 both
+        const SolidPtr wavy = engine->solidFromMesh(wavyPlate(20, 24, 4, 6, 3), 1e-4, "wavy plate");
+        const double cap = prng.between(4.5, 5.5), floor = prng.between(-2.5, -1.5);
+        const SolidPtr slab = engine->box({{-30, -30, mode == 1 ? floor : -20}, {30, 30, mode == 0 ? cap : (mode == 2 ? cap : 20)}});
+        const SolidPtr clipped = engine->intersect(wavy, mode == 1 ? engine->box({{-30, -30, floor}, {30, 30, 20}}) : mode == 0 ? engine->box({{-30, -30, -20}, {30, 30, cap}}) : engine->box({{-30, -30, floor}, {30, 30, cap}}));
+        (void)slab;
+        MeshPayload m = engine->meshFromSolid(clipped, {}, "clipped wavy plate");
+        place(m);
+        (mode == 2 ? limit : f).push_back(plan(mode == 2 ? "curved-thin" : "curved-tangent", std::string("wavy plate clipped flat ") + (mode == 0 ? "on top" : mode == 1 ? "underneath" : "top and bottom") + " #" + std::to_string(i / 3 + 1), m, Fixture::Expect::TwoMasters));
+      }
+    }
+  }
+
   void runAll(const std::vector<Fixture>& fixtures, bool gating = true) {
     std::vector<std::string> failures;
     const char* only = std::getenv("CRAFT_FIXTURE_ONLY");  // run just the fixtures whose name contains this text, and print the whole outcome of a failure
@@ -491,43 +531,16 @@ class TstMasterFixtures : public QObject {
   // collapses every column to zero width), the same lens on a FLAT underside (a flat bottom face with the dome meeting it along the rim; a flat seam on the
   // face plane), and wavy plates clipped flat on top and/or bottom (flat faces over areas where a seam must pass close by), each arbitrarily rotated and moved.
   void curved_seamsTangentToFacesAreBuiltOrReported() {
-    Prng prng(0x7A96E0F5EAB11E00ull);
-    std::vector<Fixture> f, limit;  // limit: columns thinner than the seam grid resolves (reported, not gating)
-    const auto place = [&](MeshPayload& m) {
-      rotate(m, prng.between(-1, 1), prng.between(-1, 1), prng.between(0.2, 1), prng.between(10, 170));
-      translate(m, prng.between(-100, 100), prng.between(-100, 100), prng.between(-100, 100));
-    };
-    for (int i = 0; i < 6; ++i) {
-      MeshPayload m = knifeEdgeLens(20 * prng.between(0.9, 1.4), 12, 48, 4 * prng.between(0.8, 1.2), 6, 3 * prng.between(1.0, 1.5));
-      place(m);
-      limit.push_back(plan("curved-thin-limit", "knife-edge lens, wavy underside #" + std::to_string(i + 1), m, Fixture::Expect::TwoMasters));
-    }
-    for (int i = 0; i < 3; ++i) {  // control: the same wavy lens with a 1 mm rim instead of a knife edge (no zero-width column)
-      MeshPayload m = knifeEdgeLens(20 * prng.between(0.9, 1.4), 12, 48, 4 * prng.between(0.8, 1.2), 6, 4 * prng.between(1.0, 1.3), 1.0);
-      place(m);
-      limit.push_back(plan("curved-thin-limit", "thin-rim lens (1 mm rim), wavy underside #" + std::to_string(i + 1), m, Fixture::Expect::TwoMasters));
-    }
-    for (int i = 0; i < 4; ++i) {
-      MeshPayload m = knifeEdgeLens(20 * prng.between(0.9, 1.4), 12, 48, 0, 6, 4 * prng.between(1.0, 1.5));
-      place(m);
-      f.push_back(plan("curved-tangent", "knife-edge lens, flat underside #" + std::to_string(i + 1), m, Fixture::Expect::TwoMasters));
-    }
-    {
-      auto engine = createManifoldMeshEngine();
-      for (int i = 0; i < 9; ++i) {
-        const int mode = i % 3;  // 0 flat top, 1 flat bottom, 2 both
-        const SolidPtr wavy = engine->solidFromMesh(wavyPlate(20, 24, 4, 6, 3), 1e-4, "wavy plate");
-        const double cap = prng.between(4.5, 5.5), floor = prng.between(-2.5, -1.5);
-        const SolidPtr slab = engine->box({{-30, -30, mode == 1 ? floor : -20}, {30, 30, mode == 0 ? cap : (mode == 2 ? cap : 20)}});
-        const SolidPtr clipped = engine->intersect(wavy, mode == 1 ? engine->box({{-30, -30, floor}, {30, 30, 20}}) : mode == 0 ? engine->box({{-30, -30, -20}, {30, 30, cap}}) : engine->box({{-30, -30, floor}, {30, 30, cap}}));
-        (void)slab;
-        MeshPayload m = engine->meshFromSolid(clipped, {}, "clipped wavy plate");
-        place(m);
-        (mode == 2 ? limit : f).push_back(plan(mode == 2 ? "curved-thin-limit" : "curved-tangent", std::string("wavy plate clipped flat ") + (mode == 0 ? "on top" : mode == 1 ? "underneath" : "top and bottom") + " #" + std::to_string(i / 3 + 1), m, Fixture::Expect::TwoMasters));
-      }
-    }
+    std::vector<Fixture> f, limit;
+    buildCurvedTangent(f, limit);
     runAll(f);
-    runAll(limit, false);
+  }
+  // Columns thinner than the base seam grid resolves (a knife edge, a rim of 1 mm, a plate clipped on both sides over a wave). These need the refined seam grid and
+  // take one to two minutes each, so this is the slowest gating test; the latency recorded for each is the margin against the 180 s limit.
+  void curved_thinColumnsAreRefinedWhereTheyAreThin() {
+    std::vector<Fixture> f, limit;
+    buildCurvedTangent(f, limit);
+    runAll(limit);
   }
 
   void cleanupTestCase() {

@@ -28,9 +28,12 @@ struct MasterProcessProfile {
   std::optional<double> workingMoldDensityGPerCm3;  // mass is reported only when this is known
   double fidelityToleranceMm = 1e-3;
   int maxConstructedCandidates = 6;
-  int maxSweepPrisms = 4000;                // beyond this the sweep is reported unverified instead of being cut short
+  int maxSweepPrisms = 12000;               // beyond this the sweep is reported unverified instead of being cut short
   int maxCurvedAxes = 4;                    // release axes tried for a curved seam when no flat seam works
   std::vector<int> curvedSeamResolutions{64, 160};
+  double thinColumnToleranceMm = 0.1;       // a curved seam may leave a column unsatisfied by up to this much (it cannot follow a knife edge exactly); reported on the plan
+  double refinementStartLimitMs = 70000;    // no curved-seam refinement starts after this many ms (it can take a minute or more; the application limit is 180 s)
+  int curvedSeamRefinementLevels = 6;       // quadtree levels below the base grid where columns are thinner than the grid resolves
   int coverageResolution = 128;             // voxels along the longest side for the trapped-mold census that ranks release axes
   int coverageDirections = 96;
 };
