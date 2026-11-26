@@ -1952,7 +1952,22 @@ std::vector<SeamAxis> rankFlatSeams(const TriSet& tris, const std::vector<AxisCa
 MasterMoldOutcome planTwoPartMasters(IMeshGeometryEngine& engine, const MasterSeedSnapshot& inputSeed, const MasterProcessProfile& profile, const MasterMoldEngineHooks& hooks) {
   const auto started = std::chrono::steady_clock::now();
   const auto elapsed = [&] { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count(); };
+  // CRAFT_MASTER_TRACE: stage by stage with the elapsed time, to see where a plan spends its time. "1" writes to stderr, anything else is a file to append to
+  // (the application plans in a worker process whose stderr is not the caller's).
+  const char* traceEnv = std::getenv("CRAFT_MASTER_TRACE");
+  FILE* traceOut = !traceEnv ? nullptr : std::string(traceEnv) == "1" ? stderr : std::fopen(traceEnv, "a");
+  const bool traceStages = traceOut != nullptr;
+  struct TraceClose {
+    FILE* f;
+    ~TraceClose() {
+      if (f && f != stderr) std::fclose(f);
+    }
+  } traceClose{traceOut};
   const auto emit = [&](const char* stage, const std::string& detail) {
+    if (traceStages) {
+      std::fprintf(traceOut, "[%8.0f ms] %s %s\n", elapsed(), stage, detail.c_str());
+      std::fflush(traceOut);
+    }
     if (!hooks.onStage) return;
     int index = 0;
     for (std::size_t i = 0; i < kMasterProgressStages.size(); ++i)
@@ -1964,6 +1979,15 @@ MasterMoldOutcome planTwoPartMasters(IMeshGeometryEngine& engine, const MasterSe
   emit("analyzing_geometry", "checking the source mesh");
   std::string repairNote, repairRefusal;  // what was repaired (carried into the plan as a warning) and why a repair was refused
   std::vector<std::string> searchLog;  // what the search explored, kept on the plan or on the failure
+  struct LogDump {  // with CRAFT_MASTER_TRACE the whole search log is written to the trace however the plan ends
+    const std::vector<std::string>& lines;
+    FILE* out;
+    ~LogDump() {
+      if (!out) return;
+      for (const std::string& l : lines) std::fprintf(out, "  log: %s\n", l.c_str());
+      std::fflush(out);
+    }
+  } logDump{searchLog, traceOut};
   const auto noted = [&](MasterMoldOutcome o) {
     if (o.plan) o.plan->searchLog = searchLog;
     if (!repairNote.empty() && o.plan) o.plan->warnings.insert(o.plan->warnings.begin(), repairNote);
@@ -2204,10 +2228,14 @@ MasterMoldOutcome planTwoPartMasters(IMeshGeometryEngine& engine, const MasterSe
         const Bounds3 dom = boundsFromCorners(pt.bounds.min.x - m2, pt.bounds.min.y - m2, 0, pt.bounds.max.x + m2, pt.bounds.max.y + m2, 0);
         return solveHeightField(pt, dom, cells, profile.slidingSine, planeTol, hooks);
       };
+      const double coarseCell = std::max(domain.max.x - domain.min.x, domain.max.y - domain.min.y) / profile.curvedSeamResolutions.front();  // the thin-column gap scales with this
       V3 best = axis;
       double bestGap = attempt.worstGapMm;
       double step = 4.0 * kPi / 180.0;
       int evals = 0;
+      std::string trajectory = fmt(bestGap);  // the best gap after every 8 evaluations, for the log
+      std::vector<double> checkpoints{bestGap};
+      bool abandoned = false;
       while (step > 0.2 * kPi / 180.0 && evals < kCurvedRefineEvaluations && bestGap > 0) {
         throwIfCancelled(hooks);
         const Frame f = frameForAxis(best);
@@ -2219,18 +2247,35 @@ MasterMoldOutcome planTwoPartMasters(IMeshGeometryEngine& engine, const MasterSe
           ++evals;
           const HeightFieldAttempt trial = fieldAt(cand, profile.curvedSeamResolutions.front());
           const double gap = trial.field ? 0.0 : trial.worstGapMm;
-          if (gap < bestGap - 1e-9) { best = cand; bestGap = gap; improved = true; break; }
+          if (gap < bestGap - 1e-9) { best = cand; bestGap = gap; improved = true; }
+          if (evals % 8 == 0) {
+            trajectory += " " + fmt(bestGap);
+            checkpoints.push_back(bestGap);
+            // Hopeless: still more than `thinColumnMaxGapCells` cells from satisfiable (a thin column leaves at most about three) and no longer closing in: under 2 %
+            // over the last 8 trials and under 25 % over all of them. Such a gap is an undercut; the rest of the search would only confirm it.
+            if (evals >= 16 && bestGap > profile.thinColumnMaxGapCells * coarseCell && bestGap > 0.98 * checkpoints[checkpoints.size() - 2] && bestGap > 0.75 * checkpoints.front()) abandoned = true;
+            // Far beyond the limit (twice it) the first 8 trials are enough: under 10 % closed.
+            if (evals == 8 && bestGap > 2 * profile.thinColumnMaxGapCells * coarseCell && bestGap > 0.9 * checkpoints.front()) abandoned = true;
+          }
+          if (improved || abandoned) break;
         }
+        if (abandoned) break;
         if (!improved) step *= 0.5;
       }
+      const bool farFromThin = bestGap > profile.thinColumnMaxGapCells * coarseCell;
       std::string ladder;
       HeightFieldAttempt refined;
-      for (const int cells : profile.curvedSeamResolutions) {
-        refined = fieldAt(best, cells);
-        ladder += " " + std::to_string(cells) + ":" + (refined.field ? std::string("ok") : fmt(refined.worstGapMm));
-        if (refined.field) break;
+      if (farFromThin) {  // no finer grid and no adaptive refinement
+        ladder = std::string(" skipped, ") + fmt(bestGap / coarseCell) + " cells from satisfiable (more than " + fmt(profile.thinColumnMaxGapCells) + ")" + (abandoned ? ", search abandoned: no longer closing in" : "");
+        refined.worstGapMm = bestGap;
+      } else {
+        for (const int cells : profile.curvedSeamResolutions) {
+          refined = fieldAt(best, cells);
+          ladder += " " + std::to_string(cells) + ":" + (refined.field ? std::string("ok") : fmt(refined.worstGapMm));
+          if (refined.field) break;
+        }
       }
-      if (!refined.field && refined.worstGapMm > 0 && profile.curvedSeamRefinementLevels > 0) {  // columns thinner than the uniform grid resolves: refine only where they are
+      if (!farFromThin && !refined.field && refined.worstGapMm > 0 && profile.curvedSeamRefinementLevels > 0) {  // columns thinner than the uniform grid resolves: refine only where they are
         const PullTriangles pt = pullTriangles(seed.sourceMesh.positions, seed.sourceMesh.indices, frameForAxis(best));
         const double m2 = workingWallFor(profile, pt.bounds) + 2.0;
         const Bounds3 dom = boundsFromCorners(pt.bounds.min.x - m2, pt.bounds.min.y - m2, 0, pt.bounds.max.x + m2, pt.bounds.max.y + m2, 0);
@@ -2240,7 +2285,7 @@ MasterMoldOutcome planTwoPartMasters(IMeshGeometryEngine& engine, const MasterSe
         if (adaptiveTry.field) refined = adaptiveTry;
       }
       searchLog.push_back("curved seam, axis refinement from " + axisText(axis) + ": " + std::to_string(evals) + " trial axes, worst unsatisfiable column gap " + fmt(attempt.worstGapMm) +
-                          " -> " + fmt(bestGap) + " mm at the coarse grid; along " + axisText(best) + " per grid (cells:gap mm)" + ladder);
+                          " -> " + fmt(bestGap) + " mm at the coarse grid, cell " + fmt(coarseCell) + " mm (best gap every 8 trials: " + trajectory + "); along " + axisText(best) + " per grid (cells:gap mm)" + ladder);
       if (refined.field) { axis = best; attempt = std::move(refined); }
     }
     if (!attempt.field) {
