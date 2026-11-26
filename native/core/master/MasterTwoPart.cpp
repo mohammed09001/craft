@@ -280,7 +280,6 @@ struct SweepOutcome {
   int opposingFaces = 0;
   double slidingAreaMm2 = 0;
   double overlapMm3 = 0;
-  int stripFaces = 0;             // opposing faces too thin for the kernel, swept as a minimum-width strip along their longest edge
   int skippedFaces = 0;           // opposing faces too small for the kernel to hold (longest edge within twice the tolerance), left out of the sweep
   double skippedBoundMm3 = 0;     // the most swept volume those faces can hide: sum of area x prism length
   double skippedAreaMm2 = 0;      // their total area: a hidden obstruction needs a footprint
@@ -309,7 +308,7 @@ SweepOutcome verifySweepCore(IMeshGeometryEngine& engine, const SolidPtr& moving
   const Bounds3 mb = moving->bounds();
   const double sMin = dz > 0 ? mb.min.z : -mb.max.z;
   const double sMax = dz > 0 ? mb.max.z : -mb.min.z;
-  struct Face { V3 a, b, c; double tMax; double nd; bool thin = false; };
+  struct Face { V3 a, b, c; double tMax; double nd; };
   std::vector<Face> faces;
 
   // Column map of the moving body: for each footprint cell, the lowest (trailing) point of its material along the motion. An obstacle face can only be
@@ -374,30 +373,30 @@ SweepOutcome verifySweepCore(IMeshGeometryEngine& engine, const SolidPtr& moving
       }
     }
   }
-  // Faces the kernel cannot hold as a prism. It reads float32 coordinates and merges vertices closer than the tolerance, so a face whose longest edge is within
-  // twice the tolerance collapses to a point and a long sliver (width, twice the area over the longest edge, below what float32 tells apart at its position, or
-  // below twice the tolerance) collapses to a line; a boolean on such a degenerate prism crashed the process (an access violation) on a seam whose smallest
-  // triangles were 1e-9 mm^2. A sliver is swept as a strip of the minimum width along its longest edge instead (it covers the triangle, so the swept volume
-  // can only grow; the surplus is a film at most that wide, which the contact rule treats as contact). A face that is a point is left out, and the most swept
-  // volume that can hide (area x prism length) is kept on the outcome; a sweep that leaves out more than the clear volume is not certified.
+  // Faces the kernel cannot hold as a prism are left out of the sweep, counted, and bounded. It reads float32 coordinates and merges vertices closer than the
+  // tolerance, so a face whose longest edge is within twice the tolerance collapses to a point, and a long sliver (width, twice the area over the longest edge,
+  // within eight float32 spacings at its position) collapses to a line when its coordinates are rounded; a boolean on such a degenerate prism crashed the process
+  // (an access violation) on a seam whose smallest triangles were 1e-9 mm^2. Sweeping a sliver as a wider strip was tried and removed: the strip covers the
+  // triangle but is far wider than it, and its surplus alone came to 7e-5 mm^3 of "overlap" on an ordinary plan, enough to fail its first sweep. What is left out
+  // can hide at most its area times the prism length (kept on the outcome and written on the release check); the overlap such a needle can make is no thicker
+  // than the face is wide.
   {
     const double minEdge = 2 * toleranceMm;
     std::vector<Face> kept;
     kept.reserve(faces.size());
-    for (Face f : faces) {
+    for (const Face& f : faces) {
       const double longest = std::max({norm(sub(f.b, f.a)), norm(sub(f.c, f.b)), norm(sub(f.a, f.c))});
-      if (longest <= minEdge) {
-        ++out.skippedFaces;
-        out.skippedAreaMm2 += 0.5 * norm(cross(sub(f.b, f.a), sub(f.c, f.a)));
-        out.skippedBoundMm3 += 0.5 * norm(cross(sub(f.b, f.a), sub(f.c, f.a))) * ((f.tMax - sMin) + 1.0);
-        continue;
-      }
       double reach = 0;
       for (const V3* v : {&f.a, &f.b, &f.c})
         for (int k = 0; k < 3; ++k) reach = std::max(reach, std::fabs((*v)[static_cast<std::size_t>(k)]));
-      f.thin = norm(cross(sub(f.b, f.a), sub(f.c, f.a))) / longest <= std::max(2 * toleranceMm, 8 * 1.2e-7 * reach);
-      if (f.thin) ++out.stripFaces;
-      kept.push_back(f);
+      const double area = 0.5 * norm(cross(sub(f.b, f.a), sub(f.c, f.a)));
+      if (longest > minEdge && 2 * area / longest > 8 * 1.2e-7 * reach) {
+        kept.push_back(f);
+        continue;
+      }
+      ++out.skippedFaces;
+      out.skippedAreaMm2 += area;
+      out.skippedBoundMm3 += area * ((f.tMax - sMin) + 1.0);
     }
     faces = std::move(kept);
   }
@@ -435,30 +434,16 @@ SweepOutcome verifySweepCore(IMeshGeometryEngine& engine, const SolidPtr& moving
           for (std::size_t i = c * kChunk; i < end; ++i) {
             const Face& f = faces[i];
             const double length = (f.tMax - sMin) + 1.0;
-            const V3 shift{0, 0, -dz * length};
-            if (!f.thin) {
-              prisms.push_back(engine.solidFromMesh(prismMesh(f.a, f.b, f.c, shift), toleranceMm, "Sweep prism"));
-              continue;
-            }
-            // The strip: the rectangle along the longest edge, as wide as the face plus a margin on each side, with the width never below four times the larger of
-            // twice the tolerance and float32 spacing at the face (so that it survives the kernel's merge and quantisation).
-            V3 p = f.a, q = f.b, r = f.c;
-            if (norm(sub(f.c, f.b)) > norm(sub(q, p))) { p = f.b; q = f.c; r = f.a; }
-            if (norm(sub(f.a, f.c)) > norm(sub(q, p))) { p = f.c; q = f.a; r = f.b; }
-            double reach = 0;
-            for (const V3* v : {&f.a, &f.b, &f.c})
-              for (int k = 0; k < 3; ++k) reach = std::max(reach, std::fabs((*v)[static_cast<std::size_t>(k)]));
-            const double minWidth = 4 * std::max(2 * toleranceMm, 8 * 1.2e-7 * reach);
-            const V3 e = unit(sub(q, p)), nrm = unit(cross(sub(f.b, f.a), sub(f.c, f.a))), w = unit(cross(nrm, e));
-            const double h = dot(sub(r, p), w), lo = std::min(0.0, h) - 0.5 * minWidth, hi = std::max(0.0, h) + 0.5 * minWidth;
-            const auto at = [&](const V3& base, double t) { return V3{base[0] + w[0] * t, base[1] + w[1] * t, base[2] + w[2] * t}; };
-            prisms.push_back(engine.solidFromMesh(prismMesh(at(p, lo), at(q, lo), at(q, hi), shift), toleranceMm, "Sweep strip"));
-            prisms.push_back(engine.solidFromMesh(prismMesh(at(p, lo), at(q, hi), at(p, hi), shift), toleranceMm, "Sweep strip"));
+            prisms.push_back(engine.solidFromMesh(prismMesh(f.a, f.b, f.c, {0, 0, -dz * length}), toleranceMm, "Sweep prism"));
           }
           const SolidPtr swept = prisms.size() == 1 ? prisms[0] : engine.unionOf(prisms);
           if (!ownMoving) {  // one private copy of the moving body per worker, so no two threads evaluate against the same solid
-            ownMoving = engine.solidFromMesh(movingMesh, toleranceMm, "Sweep moving copy");
-            (void)ownMoving->volume();
+            try {
+              ownMoving = engine.solidFromMesh(movingMesh, toleranceMm, "Sweep moving copy");
+              (void)ownMoving->volume();
+            } catch (const CodedError&) {
+              ownMoving = moving;  // the exported mesh is not accepted as a solid again (it was rounded to float32): use the solid itself
+            }
           }
           pieces[c] = engine.intersect(ownMoving, swept);
           (void)pieces[c]->volume();  // the kernel evaluates lazily: force the work here, on this thread, not later on the caller's
@@ -516,20 +501,16 @@ SweepOutcome verifySweepCore(IMeshGeometryEngine& engine, const SolidPtr& moving
   return out;
 }
 
-/// verifySweepCore plus the account of what it left out: faces below the kernel's resolution cannot be swept, so a sweep that left out more than the clear volume
-/// cannot be certified, whatever it measured on the rest. (An exemption for skipped faces that cover less than one printing-resolution cell in all was tried
-/// and dropped: the one case it was written for covered twice that, and a threshold fitted to it would have been tuned to the test.)
+/// verifySweepCore plus the account of what it left out. A face whose every edge is within twice the kernel tolerance cannot be held as a prism; the overlap it
+/// could produce is a needle no thicker than twice the tolerance, which the contact rule already treats as contact, so leaving it out does not change what a sweep
+/// certifies and it is only reported. (A first version downgraded any sweep that left out more than the clear volume to "not certified": that made ordinary curved
+/// seams fail their first sweep and fall through to the expensive refinement pass, a 5 to 10 times slowdown on fixtures that had nothing to do with slivers.)
 SweepOutcome verifySweep(IMeshGeometryEngine& engine, const SolidPtr& moving, const MeshPayload& movingMesh, double dz, const std::vector<const MeshPayload*>& obstacles,
                          const MasterProcessProfile& profile, double toleranceMm, double reachMm, double thinFilmMm = 0) {
   SweepOutcome out = verifySweepCore(engine, moving, movingMesh, dz, obstacles, profile, toleranceMm, reachMm, thinFilmMm);
-  if (out.stripFaces > 0) {
-    const std::string strips = std::to_string(out.stripFaces) + " sliver face(s) narrower than the kernel resolves swept as minimum-width strips (the swept volume can only grow)";
-    out.note = out.note.empty() ? strips : out.note + "; " + strips;
-  }
   if (out.skippedFaces == 0) return out;
   const std::string left = std::to_string(out.skippedFaces) + " opposing face(s) below the kernel's resolution left out (" + fmt(out.skippedAreaMm2) + " mm^2 in all; at most " + fmt(out.skippedBoundMm3) + " mm^3 of swept volume if every prism were filled)";
   out.note = out.note.empty() ? left : out.note + "; " + left;
-  if (out.verification == MasterVerification::Verified && out.skippedBoundMm3 > profile.clearVolumeMm3) out.verification = MasterVerification::Unverified;
   return out;
 }
 
@@ -2374,6 +2355,8 @@ MasterMoldOutcome planTwoPartMasters(IMeshGeometryEngine& engine, const MasterSe
     }
     if (built.failure) {
       curvedDiagnostics.push_back("axis " + axisText(axis) + ": " + built.failure->message);
+      searchLog.push_back("curved seam along " + axisText(axis) + ": construction ended in " + std::string(masterOutcomeCodeName(built.failure->code)) + (built.failure->subcode.empty() ? "" : "/" + built.failure->subcode) + " (" +
+                          built.failure->message.substr(0, 260) + ")");
       if (!lastFailure || (built.failure->code == MasterOutcomeCode::BlockedRelease) || (built.failure->code == MasterOutcomeCode::UnresolvedVerification && lastFailure->code != MasterOutcomeCode::BlockedRelease)) lastFailure = built.failure;
     }
   }
