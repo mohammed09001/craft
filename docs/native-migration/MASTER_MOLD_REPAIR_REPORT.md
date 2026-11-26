@@ -417,3 +417,15 @@ The abandoned axis is logged with the reason.
 **The "hang" of a full CTest run was not a hang.** `tst_master_fixtures` had grown past its 3,600 s CTest timeout (the 18-fixture holdout and the 12 thin-column fixtures run in it, together with the slowdown above) and was timing out on one core, as it should. Its timeout is now 7,200 s. The earlier ten-hour stall of one thin-column run (no output after the eighth fixture) is **not** explained by this and remains unexplained.
 
 **Clean full run** (one test at a time, final code): 54 of 54 tests pass; `tst_master_fixtures` takes 36 minutes. Fixture classes: every class as expected except the thin-column holdout, 17 of 18 (the same miss as before, `thin-rim lens #5`, 0.0132 mm^3 against the checker's 0.01 mm^3). Planner time on the thin-column fixtures and the holdout: median 20 to 22 s, p95 43 to 52 s, maximum 85 s. Sample parts gear_s, flower_s, cup_s, gear_m, cup_m all succeed (4.4 s, 2.2 s, 10 s, 49 s, 33 s; the machine was 15 to 50 % slower than earlier the same day). Tubby Duck: `blocked / search_exhausted` in 89 s. MBK-161: refused as invalid input, in 120 to 157 s over three runs (82 to 97 s earlier the same day); that path does no sweeps or seam search, so the variation is machine load, not this change, but 157 s leaves only 23 s under the application's limit and is an open margin.
+
+### Ending a repair that cannot reach its budget (V2 section 8), 2026-11-26
+
+**What was slow.** MBK-161 is refused as `invalid_input / repair_refused` (its surface crosses itself and a rebuilt surface deviates from it by more than the fidelity budget). The refusal took 82 to 157 s (the application's limit is 180 s) because the repair tried three lattices one after another, 25 to 45 s each.
+
+**Evidence** (the search log now records each rebuild): lattices of 320, 240 and 420 cells along the longest side deviated **1.83, 2.08 and 1.70 mm** against a budget of 0.85 mm. The deviation barely moves with the pitch, so reaching the budget would need a lattice many times finer, at many times the cost of an attempt.
+
+**Rule.** A rebuilt surface that is valid but deviates by **more than twice the budget** ends the repair at once (the refusal says "no other lattice was tried"); between one and two budgets the other lattices are still tried.
+
+**Measured.** MBK-161: 82 to 157 s -> **25 s** (two runs), same outcome and subcode, plus the added sentence. The preparation, infeasible and dense fixture classes, `tst_master_twopart`, `tst_master_contract`, `tst_master_wire` and the master smoke tests pass.
+
+**Not shown.** The rule rests on one body. A model whose rebuild deviates by more than twice the budget at one lattice but within it at another would now be refused; none is known, and none of the 20 preparation fixtures is such a case. MBK-161 is not made usable by this: its self-intersection is real (the exact oracle confirmed 3,033 crossing triangles) and the repair that would be needed changes the surface by about twice the allowed budget.

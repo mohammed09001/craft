@@ -2068,8 +2068,16 @@ MasterMoldOutcome planTwoPartMasters(IMeshGeometryEngine& engine, const MasterSe
           const Bounds3 sb = boundsOfPositions(seed.sourceMesh.positions, seed.sourceMesh.positions.size() / 3);
           const double budget = std::max(0.2, 0.005 * std::max({sb.max.x - sb.min.x, sb.max.y - sb.min.y, sb.max.z - sb.min.z}));
           const double deviation = surfaceDeviationMm(seed, *repaired);
+          searchLog.push_back("surface rebuild " + std::to_string(attempt) + " on a lattice of " + fmt(attempt == 1 ? 320.0 : attempt == 2 ? 240.0 : 420.0) + " cells along the longest side deviates " + fmt(deviation) + " mm (budget " + fmt(budget) + " mm), after " + fmt(elapsed() / 1000) + " s");
           if (deviation > budget) {
             repairRefusal = "the surface of the source crosses itself and a rebuilt surface deviates from it by " + fmt(deviation) + " mm (budget " + fmt(budget) + " mm), so it was not used";
+            // More than twice the budget is the model's own crossing, not the lattice pitch: on the one body measured (MBK-161) lattices of 240, 320 and 420 cells gave
+            // 2.08, 1.83 and 1.70 mm against a 0.85 mm budget, a pitch that would reach the budget costs many times the 25 to 45 s an attempt takes, and the other
+            // lattices were only ever tried one after another to the same refusal. Stop here.
+            if (deviation > 2 * budget) {
+              repairRefusal += "; at more than twice the budget it is the surface's own crossing, so no other lattice was tried";
+              break;
+            }
             continue;
           }
           repairNote = "The source mesh crossed itself and its surface was rebuilt on a lattice; the rebuilt surface is within " + fmt(deviation) + " mm of the original in both directions (sampled, budget " + fmt(budget) + " mm). Details thinner than the lattice were rounded.";
