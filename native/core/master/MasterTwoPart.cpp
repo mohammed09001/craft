@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -13,6 +14,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <numeric>
 #include <unordered_map>
 #include <optional>
@@ -23,7 +25,9 @@
 #include "geometry/MeshAnalysis.h"
 #include "geometry/SignedDistance.h"
 #include "master/MasterCoverage.h"
+#include "master/MasterGuard.h"
 #include "master/MasterPlanning.h"
+#include "master/MasterSplit.h"
 
 namespace craft {
 
@@ -418,49 +422,87 @@ SweepOutcome verifySweepCore(IMeshGeometryEngine& engine, const SolidPtr& moving
     // chunks are independent and run on worker threads: the kernel is single-threaded and this is where nearly all of a release check's time goes. The moving body
     // is evaluated once first, so the workers only read it.
     constexpr std::size_t kChunk = 256;
-    const std::size_t chunkCount = (faces.size() + kChunk - 1) / kChunk;
     (void)moving->volume();
-    std::vector<SolidPtr> pieces(chunkCount);
-    std::vector<std::exception_ptr> errors(chunkCount);
-    std::atomic<std::size_t> nextChunk{0};
-    const auto worker = [&] {
+    // Everything the workers touch is owned jointly with them: a worker that the kernel never lets go of (a boolean that loops on degenerate geometry has been seen,
+    // on the sweeps of a thin-column fixture: a thread at full CPU for hours, the whole plan waiting on it) is abandoned after the time limit, and must not then read
+    // a stack frame that has gone. The caller waits for the chunks, not for the threads.
+    struct ChunkJob {
+      std::vector<Face> faces;
+      SolidPtr moving;
+      MeshPayload movingMesh;
+      IMeshGeometryEngine* engine = nullptr;
+      double dz = 1, sMin = 0, toleranceMm = 0;
+      std::size_t chunkCount = 0;
+      std::vector<SolidPtr> pieces;
+      std::vector<std::exception_ptr> errors;
+      std::atomic<std::size_t> nextChunk{0}, done{0};
+      std::mutex mutex;
+      std::condition_variable finished;
+    };
+    const auto job = std::make_shared<ChunkJob>();
+    job->faces = faces;
+    job->moving = moving;
+    job->movingMesh = movingMesh;
+    job->engine = &engine;
+    job->dz = dz;
+    job->sMin = sMin;
+    job->toleranceMm = toleranceMm;
+    job->chunkCount = (faces.size() + kChunk - 1) / kChunk;
+    job->pieces.resize(job->chunkCount);
+    job->errors.resize(job->chunkCount);
+    const auto worker = [job] {
+      IMeshGeometryEngine& eng = *job->engine;
       SolidPtr ownMoving;
       for (;;) {
-        const std::size_t c = nextChunk.fetch_add(1);
-        if (c >= chunkCount) return;
+        const std::size_t c = job->nextChunk.fetch_add(1);
+        if (c >= job->chunkCount) return;
         try {
-          std::vector<SolidPtr> prisms;
-          const std::size_t end = std::min(faces.size(), (c + 1) * kChunk);
-          for (std::size_t i = c * kChunk; i < end; ++i) {
-            const Face& f = faces[i];
-            const double length = (f.tMax - sMin) + 1.0;
-            prisms.push_back(engine.solidFromMesh(prismMesh(f.a, f.b, f.c, {0, 0, -dz * length}), toleranceMm, "Sweep prism"));
-          }
-          const SolidPtr swept = prisms.size() == 1 ? prisms[0] : engine.unionOf(prisms);
-          if (!ownMoving) {  // one private copy of the moving body per worker, so no two threads evaluate against the same solid
-            try {
-              ownMoving = engine.solidFromMesh(movingMesh, toleranceMm, "Sweep moving copy");
-              (void)ownMoving->volume();
-            } catch (const CodedError&) {
-              ownMoving = moving;  // the exported mesh is not accepted as a solid again (it was rounded to float32): use the solid itself
+          unsigned long fault = 0;  // a hardware fault in the kernel on this thread becomes an error of this chunk, not the end of the process
+          const bool ok = runGuarded([&] {
+            std::vector<SolidPtr> prisms;
+            const std::size_t end = std::min(job->faces.size(), (c + 1) * kChunk);
+            for (std::size_t i = c * kChunk; i < end; ++i) {
+              const Face& f = job->faces[i];
+              const double length = (f.tMax - job->sMin) + 1.0;
+              prisms.push_back(eng.solidFromMesh(prismMesh(f.a, f.b, f.c, {0, 0, -job->dz * length}), job->toleranceMm, "Sweep prism"));
             }
-          }
-          pieces[c] = engine.intersect(ownMoving, swept);
-          (void)pieces[c]->volume();  // the kernel evaluates lazily: force the work here, on this thread, not later on the caller's
+            const SolidPtr swept = prisms.size() == 1 ? prisms[0] : eng.unionOf(prisms);
+            if (!ownMoving) {  // one private copy of the moving body per worker, so no two threads evaluate against the same solid
+              try {
+                ownMoving = eng.solidFromMesh(job->movingMesh, job->toleranceMm, "Sweep moving copy");
+                (void)ownMoving->volume();
+              } catch (const CodedError&) {
+                ownMoving = job->moving;  // the exported mesh is not accepted as a solid again (it was rounded to float32): use the solid itself
+              }
+            }
+            job->pieces[c] = eng.intersect(ownMoving, swept);
+            (void)job->pieces[c]->volume();  // the kernel evaluates lazily: force the work here, on this thread, not later on the caller's
+          }, &fault);
+          if (!ok) throw CodedError("kernel_fault", "the geometry kernel faulted while sweeping a chunk of faces");
         } catch (...) {
-          errors[c] = std::current_exception();
+          job->errors[c] = std::current_exception();
         }
+        {
+          std::lock_guard<std::mutex> lock(job->mutex);
+          job->done.fetch_add(1);
+        }
+        job->finished.notify_all();
       }
     };
     const bool serialSweeps = std::getenv("CRAFT_SWEEP_SERIAL") != nullptr;  // a switch for finding a crash: no worker threads
-    const std::size_t workers = serialSweeps ? 1 : std::min<std::size_t>(chunkCount, std::clamp<std::size_t>(std::thread::hardware_concurrency(), 1, 8));
+    const std::size_t workers = serialSweeps ? 1 : std::min<std::size_t>(job->chunkCount, std::clamp<std::size_t>(std::thread::hardware_concurrency(), 1, 8));
+    for (std::size_t w = 0; w < workers; ++w) std::thread(worker).detach();
     {
-      std::vector<std::thread> threads;
-      for (std::size_t w = 1; w < workers; ++w) threads.emplace_back(worker);
-      worker();
-      for (std::thread& t : threads) t.join();
+      std::unique_lock<std::mutex> lock(job->mutex);
+      if (!job->finished.wait_for(lock, std::chrono::milliseconds(static_cast<long long>(profile.sweepTimeoutMs)), [&] { return job->done.load() >= job->chunkCount; })) {
+        out.verification = MasterVerification::Unverified;
+        out.note = "the geometry kernel did not finish this sweep within " + fmt(profile.sweepTimeoutMs / 1000) + " s (" + std::to_string(job->done.load()) + " of " + std::to_string(job->chunkCount) +
+                   " chunks of faces done); it may be looping on degenerate geometry, so the release is not certified.";
+        return out;
+      }
     }
-    for (const std::exception_ptr& e : errors)
+    std::vector<SolidPtr>& pieces = job->pieces;
+    for (const std::exception_ptr& e : job->errors)
       if (e) std::rethrow_exception(e);
     std::vector<SolidPtr> nonEmpty;
     for (const SolidPtr& piece : pieces)
@@ -781,7 +823,7 @@ HeightFieldAttempt solveHeightField(const PullTriangles& tris, const Bounds3& do
 /// within the largest leaf it belongs to (the argument of the uniform solver: every point of a triangle is within that box of every one of its vertices, so a convex
 /// combination of vertex values that clear their bounds clears the faces). Leaves around vertices whose column is unsatisfiable by more than `thinTolMm` are split
 /// until the gap falls under it. A gap that does not shrink by a quarter per level is a real undercut, not a thin column, and the search stops there.
-HeightFieldAttempt solveAdaptiveHeightField(const PullTriangles& tris, const Bounds3& domain, int baseCells, int maxLevel, double sine, double thinTolMm, const MasterMoldEngineHooks& hooks) {
+HeightFieldAttempt solveAdaptiveHeightField(const PullTriangles& tris, const Bounds3& domain, int baseCells, int maxLevel, double sine, double thinTolMm, const MasterMoldEngineHooks& hooks, bool stallCheck = true) {
   HeightFieldAttempt result;
   auto f = std::make_shared<HeightField>();
   const double w = domain.max.x - domain.min.x, d = domain.max.y - domain.min.y;
@@ -917,7 +959,7 @@ HeightFieldAttempt solveAdaptiveHeightField(const PullTriangles& tris, const Bou
                    " time(s) (" + reason + "): a column holds mold that can leave neither way.";
       return result;
     };
-    if (iter > 0 && worst > 2 * thinTolMm && worst > 0.75 * prevWorst) return fail("the gap does not shrink with the cell size, so it is an undercut, not a thin column");
+    if (stallCheck && iter > 0 && worst > 2 * thinTolMm && worst > 0.75 * prevWorst) return fail("the gap does not shrink with the cell size, so it is an undercut, not a thin column");
     prevWorst = worst;
     if (iter >= maxLevel) {  // the finest cell is as close as the grid gets: a residual up to twice the target is accepted (and reported), anything more is not
       if (worst <= 2 * thinTolMm) break;
@@ -1282,8 +1324,8 @@ std::optional<Inlet> findInlet(IMeshGeometryEngine& engine, const SolidPtr& part
 }
 
 /// Builds, inverts and verifies one candidate. Never throws except for cancellation.
-BuildResult buildCandidate(IMeshGeometryEngine& engine, const MasterSeedSnapshot& seed, const MasterProcessProfile& profile, const Candidate& cand, double toleranceMm, double reachMm,
-                           const MasterMoldEngineHooks& hooks, const std::function<void(const char*, const std::string&)>& emit) {
+BuildResult buildCandidateUnguarded(IMeshGeometryEngine& engine, const MasterSeedSnapshot& seed, const MasterProcessProfile& profile, const Candidate& cand, double toleranceMm, double reachMm,
+                                    const MasterMoldEngineHooks& hooks, const std::function<void(const char*, const std::string&)>& emit) {
   BuildResult result;
   try {
     const Frame frame = frameForAxis(cand.axis);
@@ -1625,6 +1667,21 @@ BuildResult buildCandidate(IMeshGeometryEngine& engine, const MasterSeedSnapshot
     result.failure = failureOf(MasterOutcomeCode::ConstructionFailure, MasterReleaseStage::None, std::string("geometry kernel failure: ") + error.what(), {}, "kernel");
   }
   return result;
+}
+
+/// buildCandidate with a guard against a hardware fault in the geometry kernel: the faulting candidate is reported as a construction failure ("kernel_fault") and the
+/// search goes on with the next one, instead of the process ending (see MasterGuard.h).
+BuildResult buildCandidate(IMeshGeometryEngine& engine, const MasterSeedSnapshot& seed, const MasterProcessProfile& profile, const Candidate& cand, double toleranceMm, double reachMm,
+                           const MasterMoldEngineHooks& hooks, const std::function<void(const char*, const std::string&)>& emit) {
+  BuildResult built;
+  unsigned long fault = 0;
+  if (runGuarded([&] { built = buildCandidateUnguarded(engine, seed, profile, cand, toleranceMm, reachMm, hooks, emit); }, &fault)) return built;
+  char code[24];
+  std::snprintf(code, sizeof code, "0x%08lX", fault);
+  BuildResult failed;
+  failed.failure = failureOf(MasterOutcomeCode::ConstructionFailure, MasterReleaseStage::None,
+                             std::string("the geometry kernel faulted (exception code ") + code + ") while building and verifying this candidate; the candidate was abandoned and nothing from it was used.", {}, "kernel_fault");
+  return failed;
 }
 
 /// The edge-connected bodies of a mesh: which body each triangle is in, and each body's signed volume and bounding-box diagonal.
@@ -2223,6 +2280,7 @@ MasterMoldOutcome planTwoPartMasters(IMeshGeometryEngine& engine, const MasterSe
   // then the ones whose flat seam came closest.
   CoverageAnalysis coverage;
   std::vector<V3> axesToTry;
+  std::vector<double> exactFractionOf;  // parallel to axesToTry: the exact trapped-mold fraction of the axis when it was measured (1e9 when not)
   {
     emit("choosing_seam", "counting the mold each release axis would trap");
     double margin = 0;
@@ -2231,9 +2289,10 @@ MasterMoldOutcome planTwoPartMasters(IMeshGeometryEngine& engine, const MasterSe
       margin = workingWallFor(profile, all.bounds);
     }
     coverage = analyzeTwoDirectionCoverage(seed.sourceMesh.positions, seed.sourceMesh.indices, margin, profile.coverageResolution, profile.coverageDirections, hooks);
-    const auto add = [&](const V3& u) {
+    const auto add = [&](const V3& u, double exact = 1e9) {
       for (const V3& a : axesToTry) if (std::fabs(dot(a, u)) > 0.99966) return;
       axesToTry.push_back(u);
+      exactFractionOf.push_back(exact);
     };
     for (const DirectionPairCoverage& p : coverage.opposing) {
       if (static_cast<int>(axesToTry.size()) >= profile.maxCurvedAxes) break;
@@ -2243,13 +2302,22 @@ MasterMoldOutcome planTwoPartMasters(IMeshGeometryEngine& engine, const MasterSe
   }
   // Pass 0 tries each census axis with the uniform seam grid. Only if none of them yields a plan does pass 1 return to the axes whose column gaps came closest,
   // refine the axis and, where columns are thinner than the grid resolves, the grid itself: that work is costly and changes nothing for a body pass 0 solves.
-  std::vector<std::pair<double, V3>> deferred;
+  // (A pass that tried the axes ranked best by the exact trapped-mold test, between these two, was tried and removed: it never produced a plan, and its time pushed
+  // plans past the limit after which no refinement starts, so a thin-column holdout fixture that had succeeded failed. The exact ranking is used as evidence below.)
+  std::vector<std::tuple<double, V3, double>> deferred;  // (priority, axis, exact trapped fraction)
   for (int pass = 0; pass < 2; ++pass) {
   std::vector<V3> passAxes = axesToTry;
+  std::vector<double> passExact = exactFractionOf;
   if (pass == 1) {
-    std::stable_sort(deferred.begin(), deferred.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    // Axes the exact test found free of trapped mold come first (a seam exists along them by construction: only the grid stands in the way), then by the gap.
+    std::stable_sort(deferred.begin(), deferred.end(), [](const auto& a, const auto& b) { return std::get<0>(a) < std::get<0>(b); });
     passAxes.clear();
-    for (const auto& d : deferred) if (static_cast<int>(passAxes.size()) < kMaxCurvedRefinements) passAxes.push_back(d.second);
+    passExact.clear();
+    for (const auto& d : deferred)
+      if (static_cast<int>(passAxes.size()) < kMaxCurvedRefinements) {
+        passAxes.push_back(std::get<1>(d));
+        passExact.push_back(std::get<2>(d));
+      }
   }
   for (std::size_t ci = 0; ci < passAxes.size(); ++ci) {
     throwIfCancelled(hooks);
@@ -2274,8 +2342,11 @@ MasterMoldOutcome planTwoPartMasters(IMeshGeometryEngine& engine, const MasterSe
       attempt = solveHeightField(tris, domain, cells, profile.slidingSine, planeTol, hooks);
       if (attempt.field) break;
     }
+    if (pass == 0)
+      searchLog.push_back("curved seam along " + axisText(axis) + ": " + (attempt.field ? "a height-field seam exists (" + std::to_string(attempt.field->nx) + " x " + std::to_string(attempt.field->ny) + " cells)"
+                                                                                       : "no seam at the uniform grids: " + std::to_string(attempt.badVertices) + " vertices, worst gap " + fmt(attempt.worstGapMm) + " mm"));
     if (pass == 0 && !attempt.field && attempt.worstGapMm > 0 && profile.curvedSeamRefinementLevels > 0) {
-      deferred.emplace_back(attempt.worstGapMm, axis);
+      deferred.emplace_back(passExact[ci] < 1e8 ? passExact[ci] : 1.0 + attempt.worstGapMm, axis, passExact[ci]);
       curvedDiagnostics.push_back("axis " + axisText(axis) + ": " + attempt.why);
       continue;
     }
@@ -2290,6 +2361,7 @@ MasterMoldOutcome planTwoPartMasters(IMeshGeometryEngine& engine, const MasterSe
         const Bounds3 dom = boundsFromCorners(pt.bounds.min.x - m2, pt.bounds.min.y - m2, 0, pt.bounds.max.x + m2, pt.bounds.max.y + m2, 0);
         return solveHeightField(pt, dom, cells, profile.slidingSine, planeTol, hooks);
       };
+      const bool provablyFree = passExact[ci] <= profile.provablyFreeFraction;  // (only known for axes of a ranking; the axes tried here have none)  // no mold is trapped along this axis on the real surface: a seam exists, only the grid is in the way
       const double coarseCell = std::max(domain.max.x - domain.min.x, domain.max.y - domain.min.y) / profile.curvedSeamResolutions.front();  // the thin-column gap scales with this
       V3 best = axis;
       double bestGap = attempt.worstGapMm;
@@ -2298,7 +2370,7 @@ MasterMoldOutcome planTwoPartMasters(IMeshGeometryEngine& engine, const MasterSe
       std::string trajectory = fmt(bestGap);  // the best gap after every 8 evaluations, for the log
       std::vector<double> checkpoints{bestGap};
       bool abandoned = false;
-      while (step > 0.2 * kPi / 180.0 && evals < kCurvedRefineEvaluations && bestGap > 0) {
+      while (!provablyFree && step > 0.2 * kPi / 180.0 && evals < kCurvedRefineEvaluations && bestGap > 0) {
         throwIfCancelled(hooks);
         const Frame f = frameForAxis(best);
         bool improved = false;
@@ -2324,7 +2396,7 @@ MasterMoldOutcome planTwoPartMasters(IMeshGeometryEngine& engine, const MasterSe
         if (abandoned) break;
         if (!improved) step *= 0.5;
       }
-      const bool farFromThin = bestGap > profile.thinColumnMaxGapCells * coarseCell;
+      const bool farFromThin = !provablyFree && bestGap > profile.thinColumnMaxGapCells * coarseCell;
       std::string ladder;
       HeightFieldAttempt refined;
       if (farFromThin) {  // no finer grid and no adaptive refinement
@@ -2341,7 +2413,7 @@ MasterMoldOutcome planTwoPartMasters(IMeshGeometryEngine& engine, const MasterSe
         const PullTriangles pt = pullTriangles(seed.sourceMesh.positions, seed.sourceMesh.indices, frameForAxis(best));
         const double m2 = workingWallFor(profile, pt.bounds) + 2.0;
         const Bounds3 dom = boundsFromCorners(pt.bounds.min.x - m2, pt.bounds.min.y - m2, 0, pt.bounds.max.x + m2, pt.bounds.max.y + m2, 0);
-        const HeightFieldAttempt adaptiveTry = solveAdaptiveHeightField(pt, dom, profile.curvedSeamResolutions.front(), profile.curvedSeamRefinementLevels, profile.slidingSine, profile.thinColumnToleranceMm, hooks);
+        const HeightFieldAttempt adaptiveTry = solveAdaptiveHeightField(pt, dom, profile.curvedSeamResolutions.front(), profile.curvedSeamRefinementLevels, profile.slidingSine, profile.thinColumnToleranceMm, hooks, !provablyFree);
         ladder += adaptiveTry.field ? " adaptive:ok (" + std::to_string(adaptiveTry.field->leafCount) + " leaves, finest cell " + fmt(adaptiveTry.field->finestCellMm) + " mm, residual gap " + fmt(adaptiveTry.field->residualGapMm) + " mm)"
                                     : " adaptive:" + adaptiveTry.why;
         if (adaptiveTry.field) refined = adaptiveTry;
@@ -2370,6 +2442,24 @@ MasterMoldOutcome planTwoPartMasters(IMeshGeometryEngine& engine, const MasterSe
   }
   }
 
+  // The exact evidence, once nothing else worked: the mold trapped along each of many axes measured on the real surface (a few seconds; skipped late in the budget).
+  // It does not change the outcome code. The voxel census below leaks diagonally through thin walls (on the duck it said 5 mm^3 where this finds 216 mm^3 at best), so
+  // this figure is the one to believe about whether any axis could work at all.
+  if (!lastFailure && elapsed() < profile.refinementStartLimitMs + 40000) {
+    try {
+      const std::vector<AxisTrap> exact = rankAxesByTrappedMold(seed.sourceMesh.positions, seed.sourceMesh.indices, sampleHemisphere(profile.exactAxisSamples), profile.exactAxisColumns, hooks);
+      if (!exact.empty()) {
+        const std::string text = "Measured on the real surface along " + std::to_string(exact.size()) + " sampled axes, the least mold trapped between two parts of the product is " + fmt(exact.front().trappedMm3) +
+                                 " mm^3 (" + fmt(100 * exact.front().trappedFraction) + " % of its volume) along " + axisText(unit({exact.front().axis.x, exact.front().axis.y, exact.front().axis.z})) +
+                                 (exact.front().trappedFraction > profile.provablyFreeFraction ? "; any trapped mold rules out a parting surface along that axis, so no single release axis works for this product whole."
+                                                                                              : "; that is within measurement noise, so a seam may exist along it that the grid could not represent.");
+        searchLog.push_back(text);
+        curvedDiagnostics.insert(curvedDiagnostics.begin(), text);
+      }
+    } catch (const CodedError& error) {
+      if (std::string(error.code()) == "cancelled") throw;
+    }
+  }
   // What the census says about the part as a whole, whatever the seam search found: it separates a witnessed obstruction from a search that was too narrow.
   if (coverage.ran) {
     char buf[1100];

@@ -28,13 +28,17 @@ struct MasterProcessProfile {
   std::optional<double> workingMoldDensityGPerCm3;  // mass is reported only when this is known
   double fidelityToleranceMm = 1e-3;
   int maxConstructedCandidates = 6;
+  double sweepTimeoutMs = 60000;           // one release sweep may take this long before the kernel is taken to be looping and the release is reported not certified
   int maxSweepPrisms = 12000;               // beyond this the sweep is reported unverified instead of being cut short
   int maxCurvedAxes = 4;                    // release axes tried for a curved seam when no flat seam works
   std::vector<int> curvedSeamResolutions{64, 160};
   double thinColumnMaxGapCells = 6.0;       // a thin column leaves at most about three seam-grid cells of gap (every fixture that succeeded: 2.9 or fewer); more is an undercut
+  double provablyFreeFraction = 1e-4;       // an axis whose exact trapped mold is at most this share of the product has a seam by construction: its refinement is never abandoned
   double thinColumnToleranceMm = 0.1;       // a curved seam may leave a column unsatisfied by up to this much (it cannot follow a knife edge exactly); reported on the plan
   double refinementStartLimitMs = 70000;    // no curved-seam refinement starts after this many ms (it can take a minute or more; the application limit is 180 s)
   int curvedSeamRefinementLevels = 6;       // quadtree levels below the base grid where columns are thinner than the grid resolves
+  int exactAxisSamples = 100;               // axes ranked by the exact trapped-mold test (a hemisphere; the three coordinate axes are added)
+  int exactAxisColumns = 80;                // columns along the longest side of the footprint for that test
   int coverageResolution = 128;             // voxels along the longest side for the trapped-mold census that ranks release axes
   int coverageDirections = 96;
 };
