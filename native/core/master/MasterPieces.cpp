@@ -13,11 +13,12 @@ bool MasterPiecesOutcome::success() const {
 }
 
 MasterPiecesOutcome planWithPieces(IMeshGeometryEngine& engine, const MasterSeedSnapshot& seed, const MasterProcessProfile& profile, const MasterMoldEngineHooks& hooks,
-                                   const SplitOptions& options) {
+                                   const SplitOptions& options, bool tryWholeFirst, int onlyPiece) {
   const auto started = std::chrono::steady_clock::now();
   const auto since = [](std::chrono::steady_clock::time_point t) { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count(); };
   MasterPiecesOutcome out;
-  out.whole = planTwoPartMasters(engine, seed, profile, hooks);
+  if (tryWholeFirst) out.whole = planTwoPartMasters(engine, seed, profile, hooks);
+  else out.whole = makeMasterFailure(MasterFailure{MasterOutcomeCode::NoFeasiblePlan, MasterReleaseStage::None, "the whole-product attempt was skipped.", {}, "search_exhausted", std::nullopt}, 0);
   if (out.whole.success()) {
     out.totalMs = since(started);
     out.note = "the product plans whole; no cut";
@@ -45,6 +46,12 @@ MasterPiecesOutcome planWithPieces(IMeshGeometryEngine& engine, const MasterSeed
   const SolidPtr solid = engine.solidFromMesh(whole, 1e-4, "Product to cut");
   for (const SplitRegion& region : out.proposal.regions) {
     if (hooks.cancel.isCancelled()) throw CodedError("cancelled", "Master Mold generation was cancelled.");
+    if (onlyPiece >= 0 && static_cast<std::size_t>(onlyPiece) != out.pieces.size()) {  // a probe of one piece: the others are left out
+      out.pieces.emplace_back();
+      out.pieces.back().region = region;
+      out.pieces.back().outcome = makeMasterFailure(MasterFailure{MasterOutcomeCode::InternalError, MasterReleaseStage::None, "not planned (probe of another piece).", {}, "", std::nullopt}, 0);
+      continue;
+    }
     MasterPiecePlan piece;
     piece.region = region;
     const auto cutStart = std::chrono::steady_clock::now();

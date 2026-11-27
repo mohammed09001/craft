@@ -207,6 +207,25 @@ std::vector<Dir3> hemisphereAxes(int count) {
 
 }  // namespace
 
+TrapProfile trapProfileAlong(const std::vector<float>& positions, const std::vector<std::uint32_t>& indices, const Point3& axis, int resolution) {
+  TrapProfile out;
+  if (indices.size() < 3 || resolution < 8) return out;
+  const AxisColumns ac = buildColumns(positions, indices, {axis.x, axis.y, axis.z}, resolution);
+  out.cellMm = ac.cell;
+  const double area = ac.cell * ac.cell;
+  for (std::size_t col = 0; col + 1 < ac.start.size(); ++col)
+    for (std::uint32_t k = ac.start[col]; k + 2 < ac.start[col + 1]; k += 2) {
+      const double gap = static_cast<double>(ac.z[k + 2]) - static_cast<double>(ac.z[k + 1]);
+      if (gap <= 0) continue;
+      std::size_t bucket = 0;
+      while (bucket < TrapProfile::kEdgesMm.size() && gap > TrapProfile::kEdgesMm[bucket]) ++bucket;
+      out.byGapMm3[bucket] += gap * area;
+      out.totalMm3 += gap * area;
+      out.maxGapMm = std::max(out.maxGapMm, gap);
+    }
+  return out;
+}
+
 std::vector<Point3> sampleHemisphere(int count) {
   std::vector<Point3> out;
   for (const Dir3& d : hemisphereAxes(count)) out.push_back({d[0], d[1], d[2]});

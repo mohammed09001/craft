@@ -868,6 +868,7 @@ HeightFieldAttempt solveAdaptiveHeightField(const PullTriangles& tris, const Bou
   std::vector<I64> VX, VY, vS;
   std::vector<std::uint32_t> triIdx;
   std::vector<double> lower, upper;
+  std::vector<std::uint32_t> lowerFace, upperFace;  // the face that set each bound (for the account of the worst vertex)
   std::unordered_map<std::uint64_t, std::uint32_t> vid;
   std::vector<std::uint32_t> seen(tris.count(), 0);
   std::vector<P2> poly;
@@ -909,6 +910,8 @@ HeightFieldAttempt solveAdaptiveHeightField(const PullTriangles& tris, const Bou
     const std::size_t nv = VX.size();
     lower.assign(nv, -kInf);
     upper.assign(nv, kInf);
+    lowerFace.assign(nv, 0xFFFFFFFFu);
+    upperFace.assign(nv, 0xFFFFFFFFu);
     for (std::size_t v = 0; v < nv; ++v) {
       if ((v & 0x3FF) == 0) throwIfCancelled(hooks);
       const double px = f->x0 + static_cast<double>(VX[v]) * ux, py = f->y0 + static_cast<double>(VY[v]) * uy, hx = static_cast<double>(vS[v]) * ux, hy = static_cast<double>(vS[v]) * uy;
@@ -936,11 +939,12 @@ HeightFieldAttempt solveAdaptiveHeightField(const PullTriangles& tris, const Bou
               const double z = p[2] - (nx * (q[0] - p[0]) + ny * (q[1] - p[1])) / nz;
               zExtreme = bottom ? std::max(zExtreme, z) : std::min(zExtreme, z);
             }
-            if (bottom) lower[v] = std::max(lower[v], zExtreme);
-            else upper[v] = std::min(upper[v], zExtreme);
+            if (bottom) { if (zExtreme > lower[v]) { lower[v] = zExtreme; lowerFace[v] = t; } }
+            else if (zExtreme < upper[v]) { upper[v] = zExtreme; upperFace[v] = t; }
           }
     }
     double worst = 0;
+    std::size_t worstVertex = 0;
     int bad = 0;
     std::vector<std::uint32_t> badList;
     for (std::size_t v = 0; v < nv; ++v) {
@@ -948,15 +952,23 @@ HeightFieldAttempt solveAdaptiveHeightField(const PullTriangles& tris, const Bou
       if (gap > thinTolMm) {
         ++bad;
         badList.push_back(static_cast<std::uint32_t>(v));
-        if (gap > worst) worst = gap;
+        if (gap > worst) { worst = gap; worstVertex = v; }
       }
     }
     result.badVertices = bad;
     result.worstGapMm = worst;
     if (bad == 0) break;
     const auto fail = [&](const std::string& reason) {
+      const auto faceText = [&](std::uint32_t t) {  // the face's corners (pull frame), its z-normal and its footprint size
+        if (t == 0xFFFFFFFFu) return std::string("none");
+        const double* q = &tris.v[static_cast<std::size_t>(t) * 9];
+        return "[(" + fmt(q[0]) + "," + fmt(q[1]) + "," + fmt(q[2]) + ") (" + fmt(q[3]) + "," + fmt(q[4]) + "," + fmt(q[5]) + ") (" + fmt(q[6]) + "," + fmt(q[7]) + "," + fmt(q[8]) + ")] nz " + fmt(tris.n[3 * t + 2]);
+      };
+      std::string where;
+      if (bad > 0) where = "; worst at (" + fmt(f->x0 + static_cast<double>(VX[worstVertex]) * ux) + ", " + fmt(f->y0 + static_cast<double>(VY[worstVertex]) * uy) + "), box half-width " + fmt(static_cast<double>(vS[worstVertex]) * ux) +
+                           " mm: bottom face at z " + fmt(lower[worstVertex]) + " " + faceText(lowerFace[worstVertex]) + " above top face at z " + fmt(upper[worstVertex]) + " " + faceText(upperFace[worstVertex]);
       result.why = std::to_string(bad) + " of " + std::to_string(nv) + " seam vertices stay unsatisfiable by up to " + fmt(worst) + " mm after refining the seam grid " + std::to_string(iter) +
-                   " time(s) (" + reason + "): a column holds mold that can leave neither way.";
+                   " time(s) (" + reason + ")" + where + ": a column holds mold that can leave neither way.";
       return result;
     };
     if (stallCheck && iter > 0 && worst > 2 * thinTolMm && worst > 0.75 * prevWorst) return fail("the gap does not shrink with the cell size, so it is an undercut, not a thin column");

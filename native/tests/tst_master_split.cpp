@@ -187,7 +187,10 @@ class TstMasterSplit : public QObject {
       mesh.positions.assign(wp.begin(), wp.end());
       mesh.indices = idx;
       const auto t0 = std::chrono::steady_clock::now();
-      const MasterPiecesOutcome o = planWithPieces(*engine_, seedFor(mesh, "probe"), MasterProcessProfile{}, {}, options);
+      const char* only = std::getenv("CRAFT_SPLIT_ONLY_PIECE");
+      MasterProcessProfile probeProfile;
+      if (const char* sine = std::getenv("CRAFT_SPLIT_SINE")) probeProfile.slidingSine = std::atof(sine);  // the draft below which a face counts as a sliding wall
+      const MasterPiecesOutcome o = planWithPieces(*engine_, seedFor(mesh, "probe"), probeProfile, {}, options, only == nullptr, only ? std::atoi(only) : -1);
       std::fprintf(stderr, "PIECES total %.1f s: whole %s; %s\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), masterOutcomeCodeName(o.whole.code), o.note.c_str());
       for (std::size_t i = 0; i < o.pieces.size(); ++i) {
         const MasterPiecePlan& p = o.pieces[i];
@@ -199,6 +202,37 @@ class TstMasterSplit : public QObject {
     }
     const SplitProposal p = proposeSplit(wp, idx, {}, options);
     std::fprintf(stderr, "PROBE %s\n%s\n", path, describe(p).c_str());
+    if (const char* prof = std::getenv("CRAFT_SPLIT_PROFILE")) {  // "x,y,z,columns": how the trapped mold along that axis is made up
+      double x = 0, y = 0, z = 1;
+      int columns = 200;
+      std::sscanf(prof, "%lf,%lf,%lf,%d", &x, &y, &z, &columns);
+      const TrapProfile tp = trapProfileAlong(wp, idx, {x, y, z}, columns);
+      std::fprintf(stderr, "TRAPPROFILE axis (%.3f, %.3f, %.3f) columns %.3f mm: total %.2f mm^3, tallest gap %.2f mm; by gap height <=0.2: %.2f, <=0.4: %.2f, <=0.85: %.2f, <=2: %.2f, taller: %.2f mm^3\n", x, y, z, tp.cellMm, tp.totalMm3, tp.maxGapMm,
+                   tp.byGapMm3[0], tp.byGapMm3[1], tp.byGapMm3[2], tp.byGapMm3[3], tp.byGapMm3[4]);
+      return;
+    }
+    if (std::getenv("CRAFT_SPLIT_PIECE_PROFILE")) {  // cut the real solid at the proposal and say what is trapped in each piece, and in what gaps
+      const SplitProposal prop = proposeSplit(wp, idx, {}, SplitOptions{});
+      MeshPayload whole;
+      whole.positions.assign(wp.begin(), wp.end());
+      whole.indices = idx;
+      const SolidPtr solid = engine_->solidFromMesh(whole, 1e-4, "whole");
+      for (std::size_t i = 0; i < prop.regions.size(); ++i) {
+        SolidPtr cur = solid;
+        for (const auto& [plane, above] : prop.regions[i].sides) {
+          const auto halves = engine_->splitByPlane(cur, plane.normal, plane.offset);
+          cur = above ? halves.first : halves.second;
+        }
+        const MeshPayload pm = engine_->meshFromSolid(cur, {}, "piece");
+        const std::vector<float> pf(pm.positions.begin(), pm.positions.end());
+        const std::vector<AxisTrap> ranked = rankAxesByTrappedMold(pf, pm.indices, sampleHemisphere(103), 200, {});
+        const TrapProfile tp = trapProfileAlong(pf, pm.indices, ranked.front().axis, 400);
+        std::fprintf(stderr, "PIECE %zu: %.0f mm^3, best axis (%.3f, %.3f, %.3f) traps %.3f mm^3 (columns 200); at 400 columns total %.3f, tallest gap %.2f mm; <=0.2: %.3f, <=0.4: %.3f, <=0.85: %.3f, <=2: %.3f, taller: %.3f\n", i,
+                     prop.regions[i].volumeMm3, ranked.front().axis.x, ranked.front().axis.y, ranked.front().axis.z, ranked.front().trappedMm3, tp.totalMm3, tp.maxGapMm, tp.byGapMm3[0], tp.byGapMm3[1], tp.byGapMm3[2],
+                     tp.byGapMm3[3], tp.byGapMm3[4]);
+      }
+      return;
+    }
     if (std::getenv("CRAFT_SPLIT_AXES")) {  // the exact per-axis trapped mold over a hemisphere of axes
       std::vector<Point3> axes{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
       const int count = std::atoi(std::getenv("CRAFT_SPLIT_AXES"));

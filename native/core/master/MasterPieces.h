@@ -32,8 +32,9 @@ struct MasterPiecesOutcome {
   std::string note;
 };
 
-/// Throws CodedError("cancelled"). `seed` carries world-space positions (worldMeshFromSnapshot).
+/// Throws CodedError("cancelled"). `seed` carries world-space positions (worldMeshFromSnapshot). `tryWholeFirst` false skips the whole-product attempt (when it is
+/// already known to fail), and `onlyPiece` >= 0 plans just that piece: both are for development probes.
 MasterPiecesOutcome planWithPieces(IMeshGeometryEngine& engine, const MasterSeedSnapshot& seed, const MasterProcessProfile& profile = MasterProcessProfile{},
-                                   const MasterMoldEngineHooks& hooks = {}, const SplitOptions& options = SplitOptions{});
+                                   const MasterMoldEngineHooks& hooks = {}, const SplitOptions& options = SplitOptions{}, bool tryWholeFirst = true, int onlyPiece = -1);
 
 }  // namespace craft

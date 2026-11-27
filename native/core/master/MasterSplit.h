@@ -10,6 +10,7 @@
 // is cut next, up to a limit. The result is a proposal: the real cutting and the planning of each piece happen elsewhere, and the voxel estimate leans toward
 // "free" (see MasterCoverage.h), so a piece judged clean here can still fail there.
 
+#include <array>
 #include <string>
 #include <utility>
 #include <vector>
@@ -54,6 +55,17 @@ struct SplitProposal {
   double seconds = 0;
   std::string note;
 };
+
+/// How the mold trapped along one axis is made up: its volume by the height of the gap it fills in its column (a gap is the distance between two solid intervals
+/// of a column). Thin gaps are crevices a small fill of the product would close; tall ones are real undercuts.
+struct TrapProfile {
+  double totalMm3 = 0;
+  double maxGapMm = 0;
+  double cellMm = 0;                           // the column width the measure used
+  std::array<double, 5> byGapMm3{};            // gaps up to 0.2, 0.4, 0.85, 2 mm and taller
+  static constexpr std::array<double, 4> kEdgesMm{0.2, 0.4, 0.85, 2.0};
+};
+TrapProfile trapProfileAlong(const std::vector<float>& positions, const std::vector<std::uint32_t>& indices, const Point3& axis, int resolution);
 
 /// A hemisphere of unit axes (the three coordinate axes first, then `count` Fibonacci points), each standing for both senses.
 std::vector<Point3> sampleHemisphere(int count);
