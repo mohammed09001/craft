@@ -463,3 +463,21 @@ The previous section blamed a missing "stepped seam" for the duck pieces and the
 **So.** The proposer accepts a piece as clean at 0.01 % of its volume trapped, which is looser than a seam allows (none). The remaining pockets (0.06 to 1.3 mm^3, 0.4 to 2 mm tall) are too tall for a fill within the fidelity budget. Options, not done: more cuts placed at the pockets (each adds a piece to join), a stricter acceptance with a higher cut limit (untested), or a stated policy for tolerating pockets under some size (which means a rigid master that locks in them; not acceptable as it stands). The cross-holed cube's failing piece was not profiled and may be the same kind of thing; the expected-failure note in `tst_master_split` says "not yet plan", not why.
 
 **Also added.** `planWithPieces(..., tryWholeFirst, onlyPiece)` for development probes; the seam solver's failure text names the worst vertex and the two faces; probes in `tst_master_split` (`CRAFT_SPLIT_PROFILE`, `CRAFT_SPLIT_PIECE_PROFILE`, `CRAFT_SPLIT_ONLY_PIECE`, `CRAFT_SPLIT_SINE`). `tst_master_twopart`, `tst_master_split`, the contract and wire tests and the master smoke tests pass.
+
+### Stricter acceptance for the cut search: no help on the duck, 2026-11-27
+
+Tried on the duck with `CRAFT_SPLIT_ACCEPT` (the share of a piece's volume that may stay trapped), `CRAFT_SPLIT_CUTS` (cut limit), `CRAFT_SPLIT_MINPIECE` (smallest piece as a share of the piece it is cut from) and `CRAFT_SPLIT_RES` (columns along the footprint):
+
+| acceptance | cut limit | smallest piece | columns | result |
+|---|---|---|---|---|
+| 1e-5 | 6 | 4 % | 96 | 3 cuts, 4 pieces, "clean" |
+| 1e-6 / 1e-7 | 8 / 10 | 4 % | 96 | the same 3 cuts, "not clean" (piece 0 stays at 0.0003 %) |
+| 1e-6 | 8 / 10 | 0.5 % / 0.05 % | 96 | the same 3 cuts |
+| 1e-6 | 10 | 0.5 % | 200 (0.36 mm) | 2 cuts, 3 pieces; trapped 0.0013 %, 0.021 %, 0 % |
+| 1e-6 | 10 | 0.5 % | 300 (0.24 mm) | 2 cuts, 3 pieces; trapped 0.0014 %, 0.017 %, 0.0013 % |
+
+**Reading it.** Stricter settings do not make the proposer cut more: it stops because no plane reduces a piece's trapped mold by the required fifth (`requiredReduction` 0.8), and a smaller minimum piece changes nothing. The residual pockets (about 1.5 mm^3 in a 112,000 mm^3 piece, 1.6 mm^3 in a 9,300 mm^3 piece) are small and scattered, so no plane takes them out. The coarse default sampling (96 columns, 0.74 mm) hid some of them: at 0.24 to 0.36 mm columns they show, and the clean verdict of the default run (3 cuts, "clean") was too optimistic. It is the default's verdict that is wrong, not the planner's failure.
+
+**What remains for the duck, as a decision and not a search.** The pockets are 0.4 to 2 mm tall. The fidelity budget for the duck is 0.36 mm, so a fill of the product that closes them breaks the budget this project set for repairs (V2). Closing them would change the surface of the product in a few millimetres cubed of crevices by up to 2 mm. Whether that is acceptable is the owner's call; nothing here does it.
+
+**Not changed.** The proposer's defaults (96 columns, 0.01 % acceptance) are unchanged; the fixtures that use it (hollow sphere, cross-holed cube) do not depend on the finer setting.

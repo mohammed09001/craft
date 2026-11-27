@@ -182,6 +182,9 @@ class TstMasterSplit : public QObject {
     }
     SplitOptions options;
     if (const char* r = std::getenv("CRAFT_SPLIT_RES")) options.resolution = std::atoi(r);
+    if (const char* a = std::getenv("CRAFT_SPLIT_ACCEPT")) options.acceptTrappedFraction = std::atof(a);
+    if (const char* c = std::getenv("CRAFT_SPLIT_CUTS")) options.maxCuts = std::atoi(c);
+    if (const char* m = std::getenv("CRAFT_SPLIT_MINPIECE")) options.minPieceFraction = std::atof(m);
     if (std::getenv("CRAFT_SPLIT_PLAN")) {  // cut the real solid and plan every piece with the two-part planner
       MeshPayload mesh;
       mesh.positions.assign(wp.begin(), wp.end());
@@ -212,7 +215,7 @@ class TstMasterSplit : public QObject {
       return;
     }
     if (std::getenv("CRAFT_SPLIT_PIECE_PROFILE")) {  // cut the real solid at the proposal and say what is trapped in each piece, and in what gaps
-      const SplitProposal prop = proposeSplit(wp, idx, {}, SplitOptions{});
+      const SplitProposal prop = proposeSplit(wp, idx, {}, options);
       MeshPayload whole;
       whole.positions.assign(wp.begin(), wp.end());
       whole.indices = idx;
