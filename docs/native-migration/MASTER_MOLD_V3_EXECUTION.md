@@ -13,7 +13,7 @@ Logs and binaries are outside source control in `D:\CraftNative\logs\mm-v3\` (wr
 |---|---|
 | Source tree | `D:\CraftNative\worktrees\native-desktop-migration`, branch `feature/native-desktop-migration` |
 | Baseline commit | `7593b5c6414d0a968dd1d4f1f6059e10f6f8bebb`; its tree is identical to the audited `9c3d4f4` (0 differing files) |
-| Current state | `a23f9bf` committed locally (not pushed), plus the uncommitted changes of "Second round" below |
+| Current state | committed locally, not pushed: `a23f9bf`, `d698ff9` (second round), then ledger-only commits; source is that of `d698ff9` |
 | Remote of this tree | `github.com/mohammed09001/craft` (the audit names `craftNa`; `craftNa` `main` is `9c3d4f4`) |
 | Note | the checkout at `D:\CraftNative` itself tracks only packaged and SDK files, no engine source |
 | Machine | Windows 11 Home 10.0.26100; i7-8550U 4 cores / 8 threads; 15.9 GiB RAM; Radeon 530 and Intel UHD 620 |
@@ -150,7 +150,9 @@ wakes late can find the sweep already finished (the old `wait_for` code had the 
 - **Stall recovery (019).** The stalled-sweep test now plans a second part in the same process and requires success.
 - **CTest output.** `QT_FORCE_STDERR_LOGGING=1` so that a failure's assertion text is captured next time.
 - Verification: 54 CTest entries pass (`LOG\081-ctest-2.log`). Fixture suite with 30,000 fidelity samples: all 208 records as baseline
-  (`LOG\stall-fid081.json`). The later reduction to 5,000 samples changes only the reported figure and was not followed by another fixture run.
+  (`LOG\stall-fid081.json`). Re-run on the committed source (5,000 samples, `01889d5`, clean tree, `LOG\stall-committed-01889d5.json`): all 208 records have
+  the baseline outcome, pass flag and detail (178 successes; the one failure is lens #5); sum of plan times 792 s (baseline 907 s), slowest 77 s, process
+  peak 768 MiB (769). Medians of the quick classes are up to 27 ms higher than baseline; dense median 2.4 s (2.0 s).
 - Cost: fidelity stage on the dense sphere 2.18 s -> 2.44 s (`LOG\081-dense-*.trace`); test wall time 6.6 s (frozen baseline, same day) -> 7.4 s, the rest
   being the neighbour check in preflight and variation.
 
