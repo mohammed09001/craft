@@ -128,6 +128,18 @@ class TstGeometryWorker : public QObject {
     }
   }
 
+  void aMasterMoldJobHonoursItsTimeBudget() {
+    const craft::MasterMoldRequest request = craft::testing::masterRequestForMesh(craft::testing::masterTestSphere(30, 120, 240), "budget");
+    const std::vector<std::uint8_t> payload = craft::encodeMasterMoldRequest(request);
+    WorkerProcess worker(QStringLiteral(CRAFT_WORKER_EXE));
+    QVERIFY(worker.start(R"({"kind":"master-mold","budgetMs":1})", QByteArray(reinterpret_cast<const char*>(payload.data()), static_cast<qsizetype>(payload.size()))));
+    const WorkerOutcome outcome = runToEnd(worker, 60000);
+    QCOMPARE(outcome.state, WorkerOutcome::State::Succeeded);  // the job ran and returned a structured failure
+    const craft::MasterMoldResult result = craft::decodeMasterMoldResult({reinterpret_cast<const std::uint8_t*>(outcome.result.constData()), static_cast<std::size_t>(outcome.result.size())});
+    QCOMPARE(result.outcome.code, craft::MasterOutcomeCode::ResourceLimit);
+    QCOMPARE(result.outcome.failure->subcode, std::string("deadline"));
+  }
+
   void aMissingRequestIsReportedWithACode() {
     WorkerProcess worker(QStringLiteral(CRAFT_WORKER_EXE));
     QVERIFY(worker.start(R"({"kind":"master-mold"})"));   // no payload at all

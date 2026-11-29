@@ -5,11 +5,6 @@
 
 namespace craft::voxels {
 
-namespace {
-void throwIfCancelled(const MasterMoldEngineHooks& hooks) {
-  if (hooks.cancel.isCancelled()) throw CodedError("cancelled", "Master Mold generation was cancelled.");
-}
-}  // namespace
 
 /// Solid voxels: centre inside the product, found by filling between the crossings of each x-parallel line through a column of voxel centres.
 std::vector<std::uint8_t> voxelise(const Grid& g, const std::vector<float>& positions, const std::vector<std::uint32_t>& indices, const MasterMoldEngineHooks& hooks) {

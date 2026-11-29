@@ -235,7 +235,11 @@ void AppController::generateMasterMold() {
       done(std::move(job));
     });
     const std::vector<std::uint8_t> payload = encodeMasterMoldRequest(request);
-    if (!worker->start(QByteArray(R"({"kind":"master-mold"})"), QByteArray(reinterpret_cast<const char*>(payload.data()), static_cast<qsizetype>(payload.size())))) {
+    // The planner is given the same time limit, less a margin, so that it ends with its own diagnosis before the process is killed. A limit too short for a
+    // margin is left to the kill alone.
+    const int budgetMs = timeoutMs >= 20000 ? timeoutMs - std::min(5000, timeoutMs / 10) : 0;
+    const QByteArray jobJson = QByteArrayLiteral(R"({"kind":"master-mold","budgetMs":)") + QByteArray::number(budgetMs) + '}';
+    if (!worker->start(jobJson, QByteArray(reinterpret_cast<const char*>(payload.data()), static_cast<qsizetype>(payload.size())))) {
       masterWorker_.release()->deleteLater();
       JobOutcome<MasterMoldResult> failed;
       failed.state = JobState::Failed;

@@ -94,11 +94,13 @@ int runWireJob(const QString& jobFile, const QString& resultFile, const std::fun
   }
 }
 
-int runMasterMoldJob(const QString& jobFile, const QString& resultFile) {
-  return runWireJob(jobFile, resultFile, [](std::span<const std::uint8_t> bytes) {
+int runMasterMoldJob(const QString& jobFile, const QString& resultFile, int budgetMs) {
+  const auto started = std::chrono::steady_clock::now();
+  return runWireJob(jobFile, resultFile, [budgetMs, started](std::span<const std::uint8_t> bytes) {
     const MasterMoldRequest request = decodeMasterMoldRequest(bytes);
     auto engine = createManifoldMeshEngine();
     MasterMoldEngineHooks hooks;   // no cancel token: cancelling means killing this process
+    if (budgetMs > 0) hooks.deadline = started + std::chrono::milliseconds(budgetMs);
     hooks.onStage = [](const MasterMoldProgressStage& stage) {
       progressLine(QString::fromStdString(stage.stage), (stage.stageIndex + 1.0) / stage.stageCount);
       std::fprintf(stderr, "STAGE %s\t%s\t%lld\n", stage.stage.c_str(), stage.detail.value_or(std::string()).c_str(), static_cast<long long>(stage.elapsedMs));
@@ -187,7 +189,7 @@ int runGeometryWorker(const QString& jobFile, const QString& resultFile) {
     }
     return writeResult(resultFile, QByteArray("{\"done\":true}")) ? 0 : 3;
   }
-  if (kind == QLatin1String("master-mold")) return runMasterMoldJob(jobFile, resultFile);
+  if (kind == QLatin1String("master-mold")) return runMasterMoldJob(jobFile, resultFile, job.value(QStringLiteral("budgetMs")).toInt(0));
   if (kind == QLatin1String("mold")) return runMoldJob(jobFile, resultFile);
   if (kind == QLatin1String("segmentation-execution")) return runSegmentationExecutionWorkerJob(jobFile, resultFile);
   if (kind == QLatin1String("segmentation-preview")) return runSegmentationPreviewWorkerJob(jobFile, resultFile);

@@ -49,6 +49,14 @@ struct PlanarAxisEvaluation {
 PlanarAxisEvaluation evaluatePlanarAxis(const std::vector<float>& positions, const std::vector<std::uint32_t>& indices, const Point3& axis,
                                         double slidingSine);
 
+/// Whether an overlap solid (closed mesh of the given volume) is only a film laid over a face, i.e. contact: the mean thickness 2V/A of the whole is at most
+/// `maxThicknessMm`, AND no edge-connected body of it is on average thicker than that limit or kContactLumpFloorMm, whichever is larger. The second test stops
+/// a lump that stands apart from being averaged away by a large film; it only ever refuses what the first accepts. NOT detected: a hook fused into the same
+/// body as a film. (Sampling for local thickness was tried and removed: films whose two faces coincide in float32 were read as lumps and refused good plans.)
+// Ten micrometres: below what a printed tool resolves. At 1 um a curved seam's own micrometre wedges (3e-6 mm^3 in all) refused a releasable plan.
+inline constexpr double kContactLumpFloorMm = 0.01;
+bool isContactFilm(const MeshPayload& overlap, double volumeMm3, double maxThicknessMm);
+
 /// `seed` must carry world-space positions (worldMeshFromSnapshot). Throws CodedError("cancelled") when `hooks.cancel` is set.
 MasterMoldOutcome planTwoPartMasters(IMeshGeometryEngine& engine, const MasterSeedSnapshot& seed, const MasterProcessProfile& profile = MasterProcessProfile{},
                                      const MasterMoldEngineHooks& hooks = {});

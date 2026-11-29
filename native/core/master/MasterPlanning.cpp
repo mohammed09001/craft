@@ -274,7 +274,7 @@ std::string toFixed4(double v) {
 }
 }  // namespace
 
-MeshPreflightResult runMeshPreflight(const std::vector<float>& positions, const std::vector<std::uint32_t>& indices) {
+MeshPreflightResult runMeshPreflight(const std::vector<float>& positions, const std::vector<std::uint32_t>& indices, std::uint64_t pairTestBudget) {
   MeshPreflightResult r;
   const std::size_t triangleCount = indices.size() / 3;
   const std::size_t vertexCount = positions.size() / 3;
@@ -398,12 +398,12 @@ MeshPreflightResult runMeshPreflight(const std::vector<float>& positions, const 
                         1});
   }
 
-  // Self-intersection: every pair of triangles whose boxes overlap and that share no welded vertex is tested exactly. Candidate pairs come from a uniform
+  // Self-intersection: every pair of triangles whose boxes overlap is tested; mesh neighbours (sharing a welded vertex or edge) only for what lies beyond
+  // what they share (adjacentTrianglesOverlap). Candidate pairs come from a uniform
   // grid over the triangle boxes (a pair is tested once, in the cell holding the low corner of the overlap of its boxes), so a 250,000-triangle model costs
   // about as many tests as it has triangles. Triangles that lie in each other's plane to within the float32 resolution of the coordinates are judged by their
-  // overlap in that plane (see trianglesIntersect). The work is bounded: past kMaxPairTests the pass stops and says so, instead of claiming a clean result.
+  // overlap in that plane (see trianglesIntersect). The work is bounded: past the pair-test budget the pass stops and the mesh is not accepted.
   {
-    constexpr std::uint64_t kMaxPairTests = 60'000'000;
     double planeTolerance = 0;  // exact test when the bounds are too degenerate for a tolerance policy
     try { planeTolerance = buildGeometryTolerancePolicy(bounds, 0).containmentToleranceMm; } catch (const std::invalid_argument&) {}
     struct Box { double lo[3], hi[3]; };
@@ -444,14 +444,27 @@ MeshPreflightResult runMeshPreflight(const std::vector<float>& positions, const 
           for (std::int64_t z = cellOf(b.lo[2], oz); z <= cellOf(b.hi[2], oz); ++z) grid[keyOf(x, y, z)].push_back(static_cast<std::uint32_t>(t));
     }
     std::vector<bool> offending(triangleCount, false), touching(triangleCount, false);
-    const auto sharesVertex = [&](std::size_t a, std::size_t b) {
-      for (int i = 0; i < 3; ++i)
-        for (int j = 0; j < 3; ++j)
-          if (weldId[indices[a * 3 + static_cast<std::size_t>(i)]] == weldId[indices[b * 3 + static_cast<std::size_t>(j)]]) return true;
-      return false;
-    };
     std::uint64_t tests = 0;
     bool limited = false;
+    // A triangle that the weld collapsed (two corners in one) has no inside for a neighbour to overlap.
+    const auto collapsed = [&](std::size_t t) {
+      const std::int32_t u = weldId[indices[t * 3]], v = weldId[indices[t * 3 + 1]], w = weldId[indices[t * 3 + 2]];
+      return u == v || v == w || w == u;
+    };
+    const auto testPair = [&](std::size_t a, std::size_t b) {
+      if (++tests > pairTestBudget) { limited = true; return; }
+      unsigned sharedA = 0, sharedB = 0;
+      for (unsigned i = 0; i < 3; ++i)
+        for (unsigned j = 0; j < 3; ++j)
+          if (weldId[indices[a * 3 + i]] == weldId[indices[b * 3 + j]]) { sharedA |= 1u << i; sharedB |= 1u << j; }
+      if (sharedA != 0) {
+        if (!collapsed(a) && !collapsed(b) && adjacentTrianglesOverlap(tris[a], tris[b], sharedA, sharedB, planeTolerance)) offending[a] = offending[b] = true;
+        return;
+      }
+      const TriangleContact contact = classifyTriangleContact(tris[a], tris[b], planeTolerance);
+      if (contact == TriangleContact::Cross || contact == TriangleContact::Coplanar) { offending[a] = true; offending[b] = true; }
+      else if (contact == TriangleContact::Touch) { touching[a] = true; touching[b] = true; }
+    };
     for (const auto& [key, members] : grid) {
       if (limited) break;
       for (std::size_t i = 0; i < members.size() && !limited; ++i) {
@@ -461,11 +474,8 @@ MeshPreflightResult runMeshPreflight(const std::vector<float>& positions, const 
           if (bb.lo[0] > ba.hi[0] || ba.lo[0] > bb.hi[0] || bb.lo[1] > ba.hi[1] || ba.lo[1] > bb.hi[1] || bb.lo[2] > ba.hi[2] || ba.lo[2] > bb.hi[2]) continue;
           // Test the pair only in the cell that holds the low corner of the overlap of its boxes.
           if (keyOf(cellOf(std::max(ba.lo[0], bb.lo[0]), ox), cellOf(std::max(ba.lo[1], bb.lo[1]), oy), cellOf(std::max(ba.lo[2], bb.lo[2]), oz)) != key) continue;
-          if (sharesVertex(members[i], members[j])) continue;
-          if (++tests > kMaxPairTests) { limited = true; break; }
-          const TriangleContact contact = classifyTriangleContact(tris[members[i]], tris[members[j]], planeTolerance);
-          if (contact == TriangleContact::Cross || contact == TriangleContact::Coplanar) { offending[members[i]] = true; offending[members[j]] = true; }
-          else if (contact == TriangleContact::Touch) { touching[members[i]] = true; touching[members[j]] = true; }
+          testPair(members[i], members[j]);
+          if (limited) break;
         }
       }
     }
@@ -477,11 +487,8 @@ MeshPreflightResult runMeshPreflight(const std::vector<float>& positions, const 
         if (std::binary_search(large.begin(), large.end(), static_cast<std::uint32_t>(other)) && other < big) continue;  // a pair of large triangles once
         const Box& bb = boxes[other];
         if (bb.lo[0] > ba.hi[0] || ba.lo[0] > bb.hi[0] || bb.lo[1] > ba.hi[1] || ba.lo[1] > bb.hi[1] || bb.lo[2] > ba.hi[2] || ba.lo[2] > bb.hi[2]) continue;
-        if (sharesVertex(big, other)) continue;
-        if (++tests > kMaxPairTests) { limited = true; break; }
-        const TriangleContact contact = classifyTriangleContact(tris[big], tris[other], planeTolerance);
-        if (contact == TriangleContact::Cross || contact == TriangleContact::Coplanar) { offending[big] = true; offending[other] = true; }
-        else if (contact == TriangleContact::Touch) { touching[big] = true; touching[other] = true; }
+        testPair(big, other);
+        if (limited) break;
       }
     }
     r.selfIntersectionChecked = !limited;
@@ -516,8 +523,8 @@ MeshPreflightResult runMeshPreflight(const std::vector<float>& positions, const 
                             std::to_string(touches) + " triangle(s) rest on other triangles of the same surface without passing through them (an edge or corner touching a face, usually where separately built parts meet). No volume is enclosed twice, so the part is used as it is.", touches});
     }
     if (limited) {
-      r.issues.push_back({"self_intersection_check_limited", "warning",
-                          "the self-intersection check stopped after " + std::to_string(kMaxPairTests) + " triangle-pair tests; the part may still intersect itself where it was not reached.", 1});
+      r.issues.push_back({"self_intersection_check_limited", "error",
+                          "the self-intersection check stopped after " + std::to_string(pairTestBudget) + " triangle-pair tests without reaching every pair, so the part is not verified to be free of self-intersections.", 1});
     }
   }
 

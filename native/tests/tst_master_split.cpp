@@ -70,8 +70,38 @@ class TstMasterSplit : public QObject {
     const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     QVERIFY2(!o.success(), "a release that could not be checked must not be certified");
     QCOMPARE(o.code, MasterOutcomeCode::UnresolvedVerification);
+    QCOMPARE(o.failure->subcode, std::string("kernel_stalled"));  // the plan ends at the first stalled sweep: nothing is built beside its thread
     QVERIFY(o.failure->message.find("did not finish") != std::string::npos);
     QVERIFY2(seconds < 60, "the plan must not wait for the kernel");
+  }
+  void cancellingDuringAReleaseSweepStopsThePlan() {
+    CancellationToken token;
+    MasterMoldEngineHooks hooks;
+    hooks.cancel = token;
+    hooks.onStage = [&](const MasterMoldProgressStage& s) {
+      if (s.stage == "verifying_release") token.cancel();  // cancelled as the first sweep is about to start
+    };
+    bool cancelled = false;
+    try {
+      planTwoPartMasters(*engine_, seedFor(wavyPlate(20, 24, 4, 6, 3), "sweep-cancel"), {}, hooks);
+    } catch (const CodedError& e) {
+      cancelled = e.code() == "cancelled";
+    }
+    QVERIFY2(cancelled, "a cancel during release verification must end the plan as cancelled");
+  }
+  void aSpentTimeBudgetIsAResourceLimitNotAGeometryFailure() {
+    for (const int budgetMs : {0, 1500}) {  // spent before the start, and part way through a plan that takes several seconds
+      MasterMoldEngineHooks hooks;
+      const auto t0 = std::chrono::steady_clock::now();
+      hooks.deadline = t0 + std::chrono::milliseconds(budgetMs);
+      const MasterMoldOutcome o = planTwoPartMasters(*engine_, seedFor(wavyPlate(20, 24, 4, 6, 3), "deadline"), {}, hooks);
+      const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+      QVERIFY(!o.success());
+      QCOMPARE(o.code, MasterOutcomeCode::ResourceLimit);
+      QCOMPARE(o.failure->subcode, std::string("deadline"));
+      qInfo("budget %d ms: ended after %.2f s", budgetMs, seconds);
+      QVERIFY2(seconds < budgetMs / 1000.0 + 3.0, "the planner ran far past its budget");
+    }
   }
   void aBodyThatNeedsNoCutIsLeftWhole() {
     const SplitProposal p = proposeSplit(floats(box(30, 20, 40)), box(30, 20, 40).indices, {});

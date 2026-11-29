@@ -95,7 +95,10 @@ struct MeshPreflightResult {
 std::vector<std::int32_t> weldedVertexIds(const std::vector<float>& positions, std::size_t vertexCount, double toleranceMm);
 double weldToleranceMmFor(const Bounds3& bounds);
 Bounds3 boundsOfPositions(const std::vector<float>& positions, std::size_t vertexCount);
-MeshPreflightResult runMeshPreflight(const std::vector<float>& positions, const std::vector<std::uint32_t>& indices);
+/// Triangle-pair tests the self-intersection pass may spend. A mesh it cannot finish within them is NOT accepted (an unfinished check proves nothing).
+inline constexpr std::uint64_t kPreflightPairTestBudget = 60'000'000;
+MeshPreflightResult runMeshPreflight(const std::vector<float>& positions, const std::vector<std::uint32_t>& indices,
+                                     std::uint64_t pairTestBudget = kPreflightPairTestBudget);
 
 // --- vector helpers ---------------------------------------------------------------------------
 double jsHypot3(double x, double y, double z);  // V8 Math.hypot (compensated)

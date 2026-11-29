@@ -282,42 +282,90 @@ double coplanarOverlapArea(const IntersectTriangle& first, const IntersectTriang
   return std::fabs(area) / 2;
 }
 
+namespace {
+
+// How far a point is from a triangle's plane is only known to the coordinates' resolution times the triangle's lever: a long sliver's plane tilts a lot for
+// a small move of one corner, so the distance of a point beside its far end is uncertain by about (longest edge / smallest altitude) resolutions.
+double planeLever(const IntersectTriangle& t) {
+  const V n = cross(sub(t.b, t.a), sub(t.c, t.a));
+  const double area2 = length(n);
+  const double longest = std::max({length(sub(t.b, t.a)), length(sub(t.c, t.b)), length(sub(t.a, t.c))});
+  if (!(area2 > 0) || !(longest > 0)) return 1e6;
+  return std::clamp(longest * longest / area2, 1.0, 1e6);  // longest / altitude, up to a constant of 2
+}
+
+/// Signed distances of the corners of `t` from the plane of `plane`: the smallest and the largest.
+void sideRange(const IntersectTriangle& t, const IntersectTriangle& plane, double& lo, double& hi) {
+  const V n = cross(sub(plane.b, plane.a), sub(plane.c, plane.a));
+  const double len = length(n);
+  lo = INFINITY;
+  hi = -INFINITY;
+  if (!(len > 0)) { lo = hi = 0; return; }
+  for (const V* p : {&t.a, &t.b, &t.c}) {
+    const double d = dot(n, sub(*p, plane.a)) / len;
+    lo = std::min(lo, d);
+    hi = std::max(hi, d);
+  }
+}
+
+// Two sheets lying on each other only count when they share area: a corner or an edge of one on the other is a touch. An overlap smaller than a square of a
+// thousand coordinate resolutions (about 8 micrometres at typical sizes) is double cover of nothing a mold or a print can see.
+bool significantCoplanarOverlap(const IntersectTriangle& first, const IntersectTriangle& second, double base) {
+  const double smaller = 0.5 * std::min(length(cross(sub(first.b, first.a), sub(first.c, first.a))), length(cross(sub(second.b, second.a), sub(second.c, second.a))));
+  const double floorArea = (1000 * base) * (1000 * base);
+  return coplanarOverlapArea(first, second) > std::max(1e-3 * smaller, floorArea);
+}
+
+/// True when the segment p-q passes from one side of the triangle's plane to the other (by more than `sideEps` at both ends) through its inside, more than
+/// `edgeEps` away from each of its edges.
+bool segmentPiercesInside(const V& p, const V& q, const IntersectTriangle& t, double sideEps, double edgeEps) {
+  const V n = cross(sub(t.b, t.a), sub(t.c, t.a));
+  const double len = length(n);
+  if (!(len > 0)) return false;
+  const double dp = dot(n, sub(p, t.a)) / len, dq = dot(n, sub(q, t.a)) / len;
+  if (!((dp > sideEps && dq < -sideEps) || (dp < -sideEps && dq > sideEps))) return false;
+  const double k = dp / (dp - dq);
+  const V x{p.x + k * (q.x - p.x), p.y + k * (q.y - p.y), p.z + k * (q.z - p.z)};
+  const V corners[3] = {t.a, t.b, t.c};
+  for (int e = 0; e < 3; ++e) {
+    const V edge = sub(corners[(e + 1) % 3], corners[e]);
+    const double edgeLength = length(edge);
+    if (!(edgeLength > 0)) return false;
+    if (dot(cross(edge, sub(x, corners[e])), n) / (len * edgeLength) <= edgeEps) return false;  // not far enough inside that edge
+  }
+  return true;
+}
+
+}  // namespace
+
+bool adjacentTrianglesOverlap(const IntersectTriangle& first, const IntersectTriangle& second, unsigned firstShared, unsigned secondShared, double planeToleranceMm) {
+  const unsigned shared = (firstShared & 1u) + ((firstShared >> 1) & 1u) + ((firstShared >> 2) & 1u);
+  if (shared < 1 || shared > 2) return false;  // three shared corners is a duplicate face, reported separately
+  const double base = std::max(planeToleranceMm, 0.0);
+  const double epsFirst = base * planeLever(second), epsSecond = base * planeLever(first);
+  double aLo, aHi, bLo, bHi;
+  sideRange(first, second, aLo, aHi);
+  sideRange(second, first, bLo, bHi);
+  if (aLo >= -epsFirst && aHi <= epsFirst && bLo >= -epsSecond && bHi <= epsSecond) return significantCoplanarOverlap(first, second, base);
+  if (shared == 2) return false;  // two planes that cross along a shared edge meet nowhere else
+  // One shared vertex, planes crossing: the triangles meet in a segment from that vertex whose far end lies on the edge opposite it in one of the two.
+  const auto oppositePierces = [base](const IntersectTriangle& t, unsigned mask, const IntersectTriangle& other, double sideEps) {
+    const V corners[3] = {t.a, t.b, t.c};
+    const int s = (mask & 1u) ? 0 : (mask & 2u) ? 1 : 2;
+    return segmentPiercesInside(corners[(s + 1) % 3], corners[(s + 2) % 3], other, std::max(sideEps, 1e-12), std::max(base, 1e-12));
+  };
+  return oppositePierces(first, firstShared, second, epsFirst) || oppositePierces(second, secondShared, first, epsSecond);
+}
+
 TriangleContact classifyTriangleContact(const IntersectTriangle& first, const IntersectTriangle& second, double planeToleranceMm) {
   if (!trianglesIntersect(first, second, planeToleranceMm)) return TriangleContact::None;
-  // How far a point is from a triangle's plane is only known to the coordinates' resolution times the triangle's lever: a long sliver's plane tilts a lot for
-  // a small move of one corner, so the distance of a point beside its far end is uncertain by about (longest edge / smallest altitude) resolutions.
-  const auto lever = [](const IntersectTriangle& t) {
-    const V n = cross(sub(t.b, t.a), sub(t.c, t.a));
-    const double area2 = length(n);
-    const double longest = std::max({length(sub(t.b, t.a)), length(sub(t.c, t.b)), length(sub(t.a, t.c))});
-    if (!(area2 > 0) || !(longest > 0)) return 1e6;
-    return std::clamp(longest * longest / area2, 1.0, 1e6);  // longest / altitude, up to a constant of 2
-  };
-  const auto sideRange = [](const IntersectTriangle& t, const IntersectTriangle& plane, double& lo, double& hi) {
-    const V n = cross(sub(plane.b, plane.a), sub(plane.c, plane.a));
-    const double len = length(n);
-    lo = INFINITY;
-    hi = -INFINITY;
-    if (!(len > 0)) { lo = hi = 0; return; }
-    for (const V* p : {&t.a, &t.b, &t.c}) {
-      const double d = dot(n, sub(*p, plane.a)) / len;
-      lo = std::min(lo, d);
-      hi = std::max(hi, d);
-    }
-  };
   double aLo, aHi, bLo, bHi;
   sideRange(first, second, aLo, aHi);
   sideRange(second, first, bLo, bHi);
   const double base = std::max(planeToleranceMm, 0.0);
-  const double epsA = base * lever(second), epsB = base * lever(first);  // for `first`'s distances to `second`'s plane, and the reverse
+  const double epsA = base * planeLever(second), epsB = base * planeLever(first);  // for `first`'s distances to `second`'s plane, and the reverse
   const bool aCoplanar = aLo >= -epsA && aHi <= epsA, bCoplanar = bLo >= -epsB && bHi <= epsB;
-  if (aCoplanar && bCoplanar) {
-    // Two sheets lying on each other only count when they share area: a corner or an edge of one on the other (the test above is closed) is a touch.
-    const double smaller = 0.5 * std::min(length(cross(sub(first.b, first.a), sub(first.c, first.a))), length(cross(sub(second.b, second.a), sub(second.c, second.a))));
-    // ... and an overlap smaller than a square of a thousand coordinate resolutions (about 8 micrometres here) is double cover of nothing a mold or a print can see.
-    const double floorArea = (1000 * base) * (1000 * base);
-    return coplanarOverlapArea(first, second) > std::max(1e-3 * smaller, floorArea) ? TriangleContact::Coplanar : TriangleContact::Touch;
-  }
+  if (aCoplanar && bCoplanar) return significantCoplanarOverlap(first, second, base) ? TriangleContact::Coplanar : TriangleContact::Touch;
   if (aLo < -epsA && aHi > epsA && bLo < -epsB && bHi > epsB) return TriangleContact::Cross;
   return TriangleContact::Touch;
 }

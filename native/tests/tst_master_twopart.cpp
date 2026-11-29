@@ -338,6 +338,75 @@ class TstMasterTwoPart : public QObject {
     const std::vector<float> pos(a.positions.begin(), a.positions.end());
     QVERIFY(std::any_of(runMeshPreflight(pos, a.indices).issues.begin(), runMeshPreflight(pos, a.indices).issues.end(), [](const auto& i) { return i.code == "self_intersection"; }));
   }
+  void preflight_anIncompleteIntersectionCheckNeverAcceptsAMesh() {
+    // Two closed boxes crossing each other as one mesh, with a pair-test budget of one: the check cannot finish, so the mesh must not come out as usable.
+    MeshPayload a = box(20, 20, 20), b = box(20, 20, 20);
+    for (std::size_t i = 0; i < b.vertexCount(); ++i) { b.positions[3 * i] += 10; b.positions[3 * i + 1] += 10; b.positions[3 * i + 2] += 10; }
+    const std::uint32_t base = static_cast<std::uint32_t>(a.vertexCount());
+    a.positions.insert(a.positions.end(), b.positions.begin(), b.positions.end());
+    for (const std::uint32_t i : b.indices) a.indices.push_back(i + base);
+    const std::vector<float> pos(a.positions.begin(), a.positions.end());
+    const MeshPreflightResult r = runMeshPreflight(pos, a.indices, 1);
+    QVERIFY(!r.selfIntersectionChecked);
+    QCOMPARE(r.status, std::string("invalid-for-master-mold"));
+    QVERIFY(std::any_of(r.issues.begin(), r.issues.end(), [](const auto& i) { return i.code == "self_intersection_check_limited" && i.severity == "error"; }));
+  }
+  void preflight_overlapBeyondASharedVertexOrEdgeIsFound_data() {
+    QTest::addColumn<QList<double>>("second");  // the second triangle; the first is (0,0,0) (10,0,0) (0,10,0)
+    QTest::addColumn<bool>("overlaps");
+    // shares the vertex (0,0,0)
+    QTest::newRow("vertex: far edge pierces the first") << QList<double>{0, 0, 0, 3, 3, 5, 3, 3, -5} << true;
+    QTest::newRow("vertex: folded up and away") << QList<double>{0, 0, 0, -5, 0, 5, 0, -5, 5} << false;
+    QTest::newRow("vertex: coplanar neighbour of a fan") << QList<double>{0, 0, 0, 0, 10, 0, -10, 0, 0} << false;
+    QTest::newRow("vertex: coplanar and lying on it") << QList<double>{0, 0, 0, 6, 2, 0, 2, 6, 0} << true;
+    // shares the edge (0,0,0)-(10,0,0)
+    QTest::newRow("edge: flat neighbour") << QList<double>{10, 0, 0, 0, 0, 0, 5, -8, 0} << false;
+    QTest::newRow("edge: at a right angle") << QList<double>{10, 0, 0, 0, 0, 0, 5, 0, 8} << false;
+    QTest::newRow("edge: folded back onto it") << QList<double>{10, 0, 0, 0, 0, 0, 3, 4, 0} << true;
+  }
+  void preflight_overlapBeyondASharedVertexOrEdgeIsFound() {
+    QFETCH(QList<double>, second);
+    QFETCH(bool, overlaps);
+    const IntersectTriangle first{{0, 0, 0}, {10, 0, 0}, {0, 10, 0}};
+    const IntersectTriangle other{{second[0], second[1], second[2]}, {second[3], second[4], second[5]}, {second[6], second[7], second[8]}};
+    const auto shared = [](const IntersectTriangle& t, const IntersectTriangle& u) {
+      unsigned mask = 0;
+      const TriVec* a[3] = {&t.a, &t.b, &t.c};
+      const TriVec* b[3] = {&u.a, &u.b, &u.c};
+      for (unsigned i = 0; i < 3; ++i)
+        for (unsigned j = 0; j < 3; ++j)
+          if (a[i]->x == b[j]->x && a[i]->y == b[j]->y && a[i]->z == b[j]->z) mask |= 1u << i;
+      return mask;
+    };
+    // The verdict is a property of the shape: the same at any size, tilted and moved away from the origin (tolerance grows with the coordinates, as in preflight).
+    const unsigned maskFirst = shared(first, other), maskOther = shared(other, first);
+    for (const double scale : {0.01, 1.0, 1000.0})
+      for (const bool tilted : {false, true}) {
+        const auto place = [&](const TriVec& p) {
+          TriVec q{p.x * scale, p.y * scale, p.z * scale};
+          if (!tilted) return q;
+          const double a = 0.7, b = 1.1;  // radians about z, then about x
+          q = {std::cos(a) * q.x - std::sin(a) * q.y, std::sin(a) * q.x + std::cos(a) * q.y, q.z};
+          q = {q.x, std::cos(b) * q.y - std::sin(b) * q.z, std::sin(b) * q.y + std::cos(b) * q.z};
+          return TriVec{q.x + 37 * scale, q.y - 21 * scale, q.z + 13 * scale};
+        };
+        const IntersectTriangle f{place(first.a), place(first.b), place(first.c)}, o{place(other.a), place(other.b), place(other.c)};
+        const double tolerance = 2e-7 * 60 * scale;
+        QCOMPARE(adjacentTrianglesOverlap(f, o, maskFirst, maskOther, tolerance), overlaps);
+        QCOMPARE(adjacentTrianglesOverlap(o, f, maskOther, maskFirst, tolerance), overlaps);
+      }
+  }
+  void contact_aFilmIsContactButALumpAveragedWithItIsNot() {
+    const auto filmOf = [&](const SolidPtr& s, double limit) { return isContactFilm(engine_->meshFromSolid(s, {}, "overlap"), s->volume(), limit); };
+    const SolidPtr film = engine_->box({{0, 0, 0}, {100, 100, 0.001}});
+    const SolidPtr lump = engine_->box({{120, 0, 0}, {120.3, 0.3, 0.3}});
+    QVERIFY(filmOf(film, 0.005));
+    QVERIFY(filmOf(engine_->unionOf({film, engine_->box({{0, 0, 0}, {0.001, 100, 20}})}), 0.005));  // two films meeting in a corner
+    QVERIFY(!filmOf(lump, 0.005));
+    // The mean thickness of the pair is about 0.001 mm, well inside the limit: only the per-body test sees the lump.
+    QVERIFY(!filmOf(engine_->unionOf({film, lump}), 0.005));
+    QVERIFY(!filmOf(engine_->unionOf({film, engine_->box({{120, 0, 0}, {120.05, 0.05, 0.05}})}), 2e-5));  // 50 um, apart from the film
+  }
   void preflight_aDenseMeshIsCheckedInBoundedTime() {
     const MeshPayload m = sphere(30, 200, 400);  // ~160k triangles
     const std::vector<float> pos(m.positions.begin(), m.positions.end());

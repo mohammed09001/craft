@@ -5,6 +5,7 @@
 // hooks and the single function to call.
 
 #include <array>
+#include <chrono>
 #include <functional>
 #include <optional>
 #include <string>
@@ -30,7 +31,18 @@ struct MasterMoldProgressStage {
 struct MasterMoldEngineHooks {
   std::function<void(const MasterMoldProgressStage&)> onStage;
   CancellationToken cancel;
+  /// When the job's time budget ends. The planner stops with `resource_limit/deadline` at its next check; a kernel call in progress runs to its end first.
+  std::optional<std::chrono::steady_clock::time_point> deadline;
 };
+
+/// The one stop check of a job: throws CodedError("cancelled") on a cancel, CodedError("deadline") once the budget is spent.
+inline void throwIfCancelled(const MasterMoldEngineHooks& hooks) {
+  if (hooks.cancel.isCancelled()) throw CodedError("cancelled", "Master Mold generation was cancelled.");
+  if (hooks.deadline && std::chrono::steady_clock::now() >= *hooks.deadline) throw CodedError("deadline", "the time budget of the Master Mold generation is spent.");
+}
+
+/// True for the errors of throwIfCancelled: they end the job and must pass through every handler that turns errors into failed candidates.
+inline bool isJobStop(const CodedError& error) { return error.code() == "cancelled" || error.code() == "deadline"; }
 
 /// `seed` must already carry WORLD-space positions (worldMeshFromSnapshot). Throws CodedError("cancelled", ...) when `hooks.cancel` is set.
 MasterMoldOutcome runMasterMoldEngine(IMeshGeometryEngine& engine, const MasterSeedSnapshot& seed, const MasterMoldEngineHooks& hooks = {});

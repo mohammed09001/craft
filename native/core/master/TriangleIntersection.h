@@ -27,4 +27,9 @@ bool trianglesIntersect(const IntersectTriangle& first, const IntersectTriangle&
 enum class TriangleContact { None, Touch, Cross, Coplanar };
 TriangleContact classifyTriangleContact(const IntersectTriangle& first, const IntersectTriangle& second, double planeToleranceMm);
 
+/// For two triangles that share one vertex or one edge: true when they also meet in more than that, i.e. one passes through the other (the edge away from the
+/// shared vertex crosses its inside) or, lying in one plane, they cover common area (a face folded back onto its neighbour). `firstShared` and `secondShared`
+/// are bit masks (corner a = 1, b = 2, c = 4) of the shared corners of each. Ordinary mesh neighbours return false.
+bool adjacentTrianglesOverlap(const IntersectTriangle& first, const IntersectTriangle& second, unsigned firstShared, unsigned secondShared, double planeToleranceMm);
+
 }  // namespace craft

@@ -14,9 +14,6 @@ namespace craft {
 
 namespace {
 
-void throwIfCancelled(const MasterMoldEngineHooks& hooks) {
-  if (hooks.cancel.isCancelled()) throw CodedError("cancelled", "Master Mold generation was cancelled.");
-}
 
 using voxels::Grid;
 using voxels::freeAlong;

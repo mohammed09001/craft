@@ -45,7 +45,7 @@ MasterPiecesOutcome planWithPieces(IMeshGeometryEngine& engine, const MasterSeed
   whole.indices = seed.sourceMesh.indices;
   const SolidPtr solid = engine.solidFromMesh(whole, 1e-4, "Product to cut");
   for (const SplitRegion& region : out.proposal.regions) {
-    if (hooks.cancel.isCancelled()) throw CodedError("cancelled", "Master Mold generation was cancelled.");
+    throwIfCancelled(hooks);
     if (onlyPiece >= 0 && static_cast<std::size_t>(onlyPiece) != out.pieces.size()) {  // a probe of one piece: the others are left out
       out.pieces.emplace_back();
       out.pieces.back().region = region;

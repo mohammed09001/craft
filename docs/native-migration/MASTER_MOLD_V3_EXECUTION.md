@@ -1,0 +1,193 @@
+# Repair Master Mold V3: execution ledger
+
+Status of the whole directive: **PARTIAL**. The directive is `Repair Master Mold V3.md` (kept outside the repository).
+
+Statuses are the directive's: PASS, FAIL, BLOCKED, NOT_APPLICABLE, DEFERRED_DEPENDENCY. **FAIL includes "not attempted yet"** (the row says "not started"); nothing is
+marked PASS because it compiles. "Limited" in a PASS row names what the evidence does not cover.
+
+Logs and binaries are outside source control in `D:\CraftNative\logs\mm-v3\` (written `LOG\` below).
+
+## Record
+
+| Item | Value |
+|---|---|
+| Source tree | `D:\CraftNative\worktrees\native-desktop-migration`, branch `feature/native-desktop-migration` |
+| Baseline commit | `7593b5c6414d0a968dd1d4f1f6059e10f6f8bebb`; its tree is identical to the audited `9c3d4f4` (0 differing files) |
+| Current state | baseline commit plus uncommitted changes (nothing committed or pushed) |
+| Remote of this tree | `github.com/mohammed09001/craft` (the audit names `craftNa`; `craftNa` `main` is `9c3d4f4`) |
+| Note | the checkout at `D:\CraftNative` itself tracks only packaged and SDK files, no engine source |
+| Machine | Windows 11 Home 10.0.26100; i7-8550U 4 cores / 8 threads; 15.9 GiB RAM; Radeon 530 and Intel UHD 620 |
+| Free disk at start | C: 118 GiB, D: 1441 GiB |
+| Toolchain | MSVC 14.44.35207, CMake 4.4.3, Ninja 1.13.2, Qt 6.8.3, Manifold v3.5.1 (`cc8a7f66`, `MANIFOLD_PAR=OFF`) |
+| Configuration | preset `windows-release`, which is **RelWithDebInfo**; `CMAKE_BUILD_PARALLEL_LEVEL=4` |
+| Build commands | `. .\scripts\native\windows-env.ps1`; in `native\`: `cmake --preset windows-release`, `cmake --build --preset windows-release` |
+| Test commands | `ctest --preset windows-release`; single binaries in `D:\CraftNative\build\windows-release\` |
+| GPU / VRAM | NOT MEASURED |
+| Physical print or casting | NOT RUN |
+
+## Call graph (step 003)
+
+UI `Inspector.qml` / `ViewportToolbar.qml` / `Main.qml` -> `AppController::generateMasterMold` (`app/AppControllerMaster.cpp`): memory estimate guard
+(`estimateMasterMoldPeakBytes`), `buildMasterMoldSeedSnapshot`, `MasterMoldStore::beginGenerate`, `encodeMasterMoldRequest` -> `WorkerProcess::start`
+(`app/GeometryWorker.cpp`, `Craft.exe --geometry-worker`) -> `runMasterMoldJob` -> `evaluateMasterMoldGeneration` -> `worldMeshFromSnapshot`,
+`runMasterMoldEngine` -> `planTwoPartMasters` (`core/master/MasterTwoPart.cpp`): `runMeshPreflight` (+ `mergeOverlappingBodies` / `remeshSkin` repair),
+`candidateAxes` / `scanAxis` / `refineAxis`, `rankFlatSeams`, `buildCandidate` -> `verifySweep` and mating-interference checks, fidelity; then
+`analyzeTwoDirectionCoverage`, `solveHeightField` / `solveAdaptiveHeightField` and `buildCandidate` for curved seams; `rankAxesByTrappedMold` at the end of a
+failed search -> `encodeMasterMoldResult` -> `decodeMasterMoldResult` -> `MasterMoldStore::commitGeneration` -> `showMasterBodies`;
+export `AppController::exportMasterToolingTo` -> `io/tooling/MasterToolingExport`.
+Failure: `failGeneration`. Cancel, timeout (180 s) and reset: `abandonMasterRun` kills the worker process; `clearMasterRun` also resets the store and scene.
+(The comment above the timeout still describes a background thread; the run is a process.)
+
+## Reuse map and dependencies (step 004)
+
+- Spatial: `core/geometry/SignedDistance` (AABB tree: nearest distance, 3-ray inside vote; no public ray query), uniform grid inside `runMeshPreflight`.
+- Predicates: `core/master/TriangleIntersection`. Tolerances: `core/geometry/GeometryTolerance`, `inputResolution` and profile fields in `MasterProfile.h`.
+- Kernel: Manifold behind `IMeshGeometryEngine` (`engines/mesh/ManifoldMeshEngine.cpp`, float32 ingress). Fault guard: `MasterGuard`.
+- Test helpers: `tests/MasterFixtureMeshes.h`, `MasterIndependentCheck.h` (discrete steps, not continuous).
+- Licences: Manifold Apache-2.0; Clipper2 licence file present in its source; notices in `native/packaging/THIRD_PARTY_NOTICES.txt`. No library added.
+
+## Fixture manifest (step 007)
+
+| SHA-256 | Triangles | File | Expected class |
+|---|---:|---|---|
+| `0b3032280fb6dbb882f7a0389e36af0946f8b505ebecfcc0703f98350726fdce` | 242,884 | `D:\Downloads\Tubby Duck (No Supports) - 7380978\files\Tubby_Duck_in_Parts.stl` | unknown; never planned |
+| `a62f8b798c6eb7378056ffa6e9d98677f54c66eea85472bbeb09efb4b4366155` | 127,752 | `D:\Downloads\MBK-161 (late) armoured motor gun boat - 7380393\files\MBK-161.stl` | self-intersecting input |
+| `5835f600e4ec394bd4e4d9a489628c170cf2328d02e91b1dc8e89db3d2cb7ca3` | 242,884 | `D:\CraftNative\temp\duck\duck_smooth10.stl` | derived duck; not used |
+| `a78454a98351cb7574ce423b425d96033c554285bdde74d64a7aa6a71e7ba470` | 242,884 | `D:\CraftNative\temp\duck\duck_smooth100.stl` | derived duck; not used |
+| `8b7993f9d72ef486a7ba3bf4f6b56aa7d61229fc7edaf0132581906f4ee21a5a` | | `native/tests/fixtures/models/bracket.stl` | app fixture |
+
+Generated families (box, sphere, torus, ring, gear, mushroom, spool, blob, wavy plates, knife-edge lenses, cross-holed cube, hollow sphere, linked rings) are in
+`tst_master_fixtures.cpp` with fixed seeds in the source. Not found: the files behind the historical small/medium/large cup and gear timings, and the input of the
+reported "37 triangles" error.
+
+## Baseline (steps 006, 009, 010)
+
+- 13 focused suites passed (`LOG\006-ctest-baseline.log`). Fixture report `LOG\009-baseline-fixtures.json`: 208 records, one holdout failure
+  (thin-rim lens, wavy underside #5: success published, independent check finds 0.013241 mm^3), process peak 769 MiB, sum of plan times 907 s.
+- Three runs each, `LOG\measurements.csv` (script `LOG\measure.ps1`, frozen binaries `LOG\bin-baseline\`):
+
+| Case | Wall s | CPU s | Peak working set MiB | Threads | Outcome |
+|---|---|---|---|---:|---|
+| duck | 69.6 / 70.4 / 75.8 | 69.1 / 70.3 / 75.7 | 205 | 5 | `no_feasible_plan` |
+| boat | 23.8 / 24.1 / 24.2 | 66.6 / 68.0 / 68.6 | 267 | 12 | `invalid_input` |
+| dense sphere | 6.8-6.9 | 6.7-6.9 | 177 | 5 | success |
+| torus | 1.07-1.09 | 1.06-1.11 | 27 | 5 | success |
+| wavy plate | 6.7-6.9 | 6.7-6.9 | 64 | 5 | success |
+| hollow sphere | 6.9-7.0 | 6.9-7.0 | 44 | 5 | witnessed obstruction |
+
+Warm file cache; no other heavy job started by this work; other desktop applications were open and load was not controlled.
+
+Bottlenecks, duck (`LOG\008-trace-duck-baseline.log`, about 75 s): preflight 1.5 s; axis scan 3.4 s; coverage 1.9 s; **curved height-field search about 67 s**
+(about 17 s over six axes, about 50 s in four refinements). Boat: surface rebuild about 22 s of 24 s. Curved successes spend most time in release sweeps
+(not broken down per sweep). Transport and viewport costs: not measured.
+
+## Changes made
+
+| Area | Change | Files |
+|---|---|---|
+| Preflight completeness (027) | an unfinished pair check is an error; outcome `resource_limit/preflight_incomplete`; budget is a parameter | `MasterPlanning.*`, `MasterTwoPart.cpp` |
+| Neighbour overlap (026) | `adjacentTrianglesOverlap` for pairs sharing a vertex or an edge | `TriangleIntersection.*`, `MasterPlanning.cpp` |
+| Sweep threads (014-016) | joined; stop on cancel; one mutex when a solid would be shared; a stalled kernel call ends the plan (`kernel_stalled`) | `MasterTwoPart.cpp` |
+| Contact film (075) | `isContactFilm`: the old mean-thickness rule, plus every edge-connected body on its own (floor 0.01 mm) | `MasterTwoPart.*` |
+| Job time budget (013, 016) | `MasterMoldEngineHooks::deadline`; one `throwIfCancelled` replaces four copies; outcome `resource_limit/deadline`. The app passes its own timeout, less a margin of at most 5 s, to the worker as `budgetMs` (none under 20 s) | `MasterEngine.h`, `MasterTwoPart.cpp`, `GeometryWorker.cpp`, `AppControllerMaster.cpp` |
+| Seam solver speed (048) | the clipped footprint is a fixed-capacity polygon instead of a heap vector; a box that cuts nothing is skipped; same arithmetic | `MasterTwoPart.cpp` |
+| Tests | preflight budget, neighbour cases (three scales, tilted), film cases, sweep cancel, stalled-sweep subcode, spent budget, worker budget | `tst_master_twopart.cpp`, `tst_master_split.cpp`, `tst_geometry_worker.cpp` |
+
+### Failed attempts (kept as negative results)
+
+1. Local thickness by sampling with the inside/outside vote: rejected good plans (the vote is unreliable on a scattered sheet of films). Removed.
+2. Local thickness by sampling halfway to the first hit: a film whose faces coincide in float32 was read as a lump; `feasible-holdout / frustum #2` went from
+   0.12 s to a search of more than two minutes, and the fixture suite ran about 113 minutes without finishing. Removed, with the ray query added for it.
+3. A 1 um floor for the local limit: refused a releasable curved plan over micrometre wedges. The floor is 0.01 mm.
+4. A stall watchdog that read Qt's `-o` log: Qt holds it exclusively. It now follows the planner trace (`LOG\find-stall.ps1`).
+
+### Verification after the changes
+
+- `LOG\stall-fixed-full.json`: all 208 records have the baseline outcome and pass flag; sum of plan times 902 s (907 s); process peak 769 MiB (769 MiB).
+- `LOG\097-ctest-rest.log`: the other 54 of 55 CTest entries pass. The fixture suite was run directly, not through CTest, after the fix.
+- Duck preflight: unchanged verdict (41 contact triangles), 2.1 s against about 1.5 s. Boat: 582 flagged triangles against 209; still refused.
+  `LOG\adjacency_oracle.py` (exact rational arithmetic, welds by exact position) finds 983 crossing neighbour pairs on the boat, 625 triangles deeper than 1 um,
+  and none on the duck deeper than 1 um.
+- The duck was re-measured on the final build (below). Boat, one run (`LOG\final-boat.txt`): still `invalid_input`, 25.5 s (baseline 23.8-24.2 s), 582 flagged triangles.
+
+### Seam solver speed-up (step 048), measured on the final build
+
+| Case | Before | After |
+|---|---|---|
+| duck, wall / CPU s (`LOG\measurements.csv`, one run each) | 68.9 / 68.8 | 19.0 / 16.9 |
+| duck, planner time of two further runs (`LOG\047-duck-2.txt`, `-3.txt`) | | 16.7 s, 16.8 s |
+| wavy plate, wall s (3 runs) | 6.4-6.6 | 5.7-5.8 |
+| rotated wavy plate, wall s (3 runs) | 8.3-8.6 | 7.6-8.0 |
+| fixture suite, sum of plan times (`LOG\stall-opt047.json`) | 907 s (baseline) | 791 s |
+
+Peak memory unchanged (duck 205 MiB; fixture process 770 MiB against 769). The 12 search-log lines of the duck are identical before and after
+(`LOG\047-duck-before.trace`, `-after.trace`). All 208 fixture records have the baseline outcome, pass flag and detail text. The duck is still `no_feasible_plan`.
+
+### Unexplained intermittent failure
+
+`tst_master_split` failed once under CTest on the final build (`LOG\047-ctest-rest.log`, 43.7 s, no assertion text captured). It then passed 8 direct runs,
+9 CTest runs, 25 repeat-until-fail runs and a second full run of the 54 entries (`LOG\047-ctest-rest-2.log`). Which test function failed is unknown, so
+neither a pre-existing flake nor a fault of these changes can be ruled out. One candidate, unproven: the stalled-sweep test sets a 1 ms limit, and a wait that
+wakes late can find the sweep already finished (the old `wait_for` code had the same property).
+
+### Limits of the changes
+
+- The budget is checked between kernel calls; the preflight and a single Boolean can overrun it. The application's process kill remains the hard limit.
+- The budget has been tested in the planner and through a worker job, not by driving the application to a real timeout.
+
+- A hook fused into the same edge-connected body as a film is still averaged away (as before the change). A test case for it was written and then removed.
+- The profile's thin-column allowance (up to 0.2 mm on adaptive seams) is unchanged; the lens #5 disagreement is still open.
+- A stalled kernel thread stays until its process ends. In the application that is the worker; a library caller keeps it.
+- `frustum #2` is a holdout fixture: reported, not asserted. No gating test pins that regression.
+
+## Steps
+
+| ID | Status | Evidence, observation, next action |
+|---|---|---|
+| 001 | PASS | state, commits and trees recorded above; tree was clean |
+| 002 | PASS | master sources `core/master/`, geometry `core/geometry/`, `app/AppControllerMaster.cpp`, `GeometryWorker.cpp`, wire, store, export, tests, `scripts/native/` |
+| 003 | PASS | call graph above |
+| 004 | PASS | reuse map above |
+| 005 | PASS | record above |
+| 006 | PASS | configure and build exit 0; 13/13 focused suites. Limited: the full 55 were not run on the baseline |
+| 007 | PASS | manifest above, missing assets listed |
+| 008 | FAIL | reused `CRAFT_MASTER_TRACE`, added external measuring script. Missing: per-process-tree figures, sweep/prism/Boolean/candidate counters, export size |
+| 009 | PASS | table above. Limited: load not controlled; no cold-cache run; app plus worker not measured |
+| 010 | PASS | ranking above. Limited: transport, viewport and per-sweep costs not measured |
+| 011 | FAIL | ownership traced (detached threads, raw engine pointer, shared-solid fallback) and fixed; kernel thread-safety contract not checked against its documentation |
+| 012 | FAIL | `tst_geometry_worker` shows cancel kills a real master job (no process left), an outside kill is not a success, a destroyed launcher leaves no worker; reset, input change and close with a running job not observed |
+| 013 | FAIL | one deadline derived from the application's timeout; no memory allowance or worker cap in it |
+| 014 | PASS | joined threads; `LOG\019-sweep-fault-*.txt`; planner stops on a stall. Limited: an engine reference can outlive its owner for a stalled thread until exit |
+| 015 | PASS | shared solid serialised; sweeps stable over the fixture suite. Limited: no dedicated repeated race test |
+| 016 | PASS | cancel and deadline checked in ranking, voxel and ray loops, refinement, surface rebuild and sweeps; tests above. Limited: preflight and single kernel calls are not interruptible (worker kill covers them) |
+| 017 | FAIL | not started (an estimate guard already exists in the controller) |
+| 018 | FAIL | not started |
+| 019 | FAIL | stall, fault-guard and worker failure tests exist; "next operation succeeds" in the same process after a stall not shown |
+| 020 | FAIL | no resource comparison for the scheduling change |
+| 021 | FAIL | not started |
+| 022 | FAIL | exact oracle for neighbour pairs only; none for non-neighbour semantics |
+| 023 | PASS | the 37-triangle input is not available: recorded as not reproducible; general classes tested |
+| 024 | FAIL | not started |
+| 025 | FAIL | not started |
+| 026 | PASS | seven labelled neighbour pairs at 0.01x, 1x and 1000x, plain and tilted, both argument orders; exact oracle on the boat and duck. Limited: no independent re-derivation of the non-neighbour classification |
+| 027 | PASS | `preflight_anIncompleteIntersectionCheckNeverAcceptsAMesh` |
+| 028-031 | FAIL | not started |
+| 032 | FAIL | not started as a campaign; no false accept/reject counts for the new predicate beyond the fixture controls |
+| 033-045 | FAIL | not started |
+| 046 | FAIL | not started |
+| 047 | FAIL | hotspot located from stage traces and code reading (heap polygon per triangle and vertex); no instrumented profile of allocations or leaf counts. Done ahead of order, as the largest measured cost |
+| 048 | PASS | speed-up table above, identical outcomes. Limited: memory limit not enforced; seam algorithm itself unchanged |
+| 049-055 | FAIL | not started; **non-opposing release directions are not supported** |
+| 056 | FAIL | structured outcomes exist from earlier work; new subcodes not checked through worker and UI |
+| 057-068 | FAIL | not started |
+| 069 | FAIL | the independent check is discrete-step, not a continuous oracle |
+| 070 | FAIL | thin-rim disagreement reproduced; sweep cost profile not taken |
+| 071-074 | FAIL | not started |
+| 075 | FAIL | separate-body lumps now refused; fused hook and lens #5 open |
+| 076-093 | FAIL | not started (081 note: `fidelity.maxDeviationMm` still holds a volume/area average, not a maximum) |
+| 094 | FAIL | deferred items remain open |
+| 095 | FAIL | not started |
+| 096 | FAIL | not started |
+| 097 | FAIL | final build: 54 CTest entries pass on the second run, fixture suite passes apart from the lens #5 holdout. One unexplained intermittent failure of `tst_master_split`; package/installer validation not run |
+| 098-099 | FAIL | not started |
+| 100 | FAIL | status PARTIAL |

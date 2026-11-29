@@ -288,6 +288,7 @@ struct SweepOutcome {
   double skippedBoundMm3 = 0;     // the most swept volume those faces can hide: sum of area x prism length
   double skippedAreaMm2 = 0;      // their total area: a hidden obstruction needs a footprint
   double filmContactMm3 = 0;  // overlap that is only a film no thicker than the kernel resolution: contact, reported but not counted
+  bool kernelStalled = false;  // a kernel call outlived the time limit and its thread is still running: nothing more may be built in this process
   std::string note;
 };
 
@@ -307,7 +308,7 @@ MeshPayload prismMesh(const V3& a, const V3& b, const V3& c, const V3& shift) {
 /// it travels along d through the open side of that face. So the swept volume reaching that face is S intersected with the face extruded back
 /// along -d. Faces that do not oppose the motion cannot be run into, and faces parallel to it only slide (zero-draft contact, reported).
 SweepOutcome verifySweepCore(IMeshGeometryEngine& engine, const SolidPtr& moving, const MeshPayload& movingMesh, double dz, const std::vector<const MeshPayload*>& obstacles,
-                         const MasterProcessProfile& profile, double toleranceMm, double reachMm, double thinFilmMm = 0) {
+                         const MasterProcessProfile& profile, double toleranceMm, double reachMm, const MasterMoldEngineHooks& hooks, double thinFilmMm = 0) {
   SweepOutcome out;
   const Bounds3 mb = moving->bounds();
   const double sMin = dz > 0 ? mb.min.z : -mb.max.z;
@@ -423,9 +424,9 @@ SweepOutcome verifySweepCore(IMeshGeometryEngine& engine, const SolidPtr& moving
     // is evaluated once first, so the workers only read it.
     constexpr std::size_t kChunk = 256;
     (void)moving->volume();
-    // Everything the workers touch is owned jointly with them: a worker that the kernel never lets go of (a boolean that loops on degenerate geometry has been seen,
-    // on the sweeps of a thin-column fixture: a thread at full CPU for hours, the whole plan waiting on it) is abandoned after the time limit, and must not then read
-    // a stack frame that has gone. The caller waits for the chunks, not for the threads.
+    // The threads are joined before this function returns, with one exception: a kernel call cannot be interrupted, and one that loops on degenerate geometry has
+    // been seen (a thin-column fixture: a thread at full CPU for hours). After the time limit such a thread is given up, the outcome says `kernelStalled`, and the
+    // plan ends there; only ending the process (the geometry worker's job) frees it. So everything the threads touch is owned jointly with them.
     struct ChunkJob {
       std::vector<Face> faces;
       SolidPtr moving;
@@ -436,7 +437,9 @@ SweepOutcome verifySweepCore(IMeshGeometryEngine& engine, const SolidPtr& moving
       std::vector<SolidPtr> pieces;
       std::vector<std::exception_ptr> errors;
       std::atomic<std::size_t> nextChunk{0}, done{0};
-      std::mutex mutex;
+      std::atomic<bool> stop{false};  // cancelled or given up: no further chunk is started
+      std::size_t exited = 0;         // threads that have returned (guarded by mutex)
+      std::mutex mutex, sharedSolid;  // sharedSolid: the kernel is not trusted with two threads evaluating against one solid
       std::condition_variable finished;
     };
     const auto job = std::make_shared<ChunkJob>();
@@ -453,9 +456,9 @@ SweepOutcome verifySweepCore(IMeshGeometryEngine& engine, const SolidPtr& moving
     const auto worker = [job] {
       IMeshGeometryEngine& eng = *job->engine;
       SolidPtr ownMoving;
-      for (;;) {
+      while (!job->stop.load()) {
         const std::size_t c = job->nextChunk.fetch_add(1);
-        if (c >= job->chunkCount) return;
+        if (c >= job->chunkCount) break;
         try {
           unsigned long fault = 0;  // a hardware fault in the kernel on this thread becomes an error of this chunk, not the end of the process
           const bool ok = runGuarded([&] {
@@ -475,6 +478,8 @@ SweepOutcome verifySweepCore(IMeshGeometryEngine& engine, const SolidPtr& moving
                 ownMoving = job->moving;  // the exported mesh is not accepted as a solid again (it was rounded to float32): use the solid itself
               }
             }
+            std::unique_lock<std::mutex> shared(job->sharedSolid, std::defer_lock);
+            if (ownMoving == job->moving) shared.lock();  // one thread at a time on the one solid they would otherwise share
             job->pieces[c] = eng.intersect(ownMoving, swept);
             (void)job->pieces[c]->volume();  // the kernel evaluates lazily: force the work here, on this thread, not later on the caller's
           }, &fault);
@@ -482,25 +487,44 @@ SweepOutcome verifySweepCore(IMeshGeometryEngine& engine, const SolidPtr& moving
         } catch (...) {
           job->errors[c] = std::current_exception();
         }
-        {
-          std::lock_guard<std::mutex> lock(job->mutex);
-          job->done.fetch_add(1);
-        }
-        job->finished.notify_all();
+        job->done.fetch_add(1);
       }
+      {
+        std::lock_guard<std::mutex> lock(job->mutex);
+        ++job->exited;
+      }
+      job->finished.notify_all();
     };
     const bool serialSweeps = std::getenv("CRAFT_SWEEP_SERIAL") != nullptr;  // a switch for finding a crash: no worker threads
     const std::size_t workers = serialSweeps ? 1 : std::min<std::size_t>(job->chunkCount, std::clamp<std::size_t>(std::thread::hardware_concurrency(), 1, 8));
-    for (std::size_t w = 0; w < workers; ++w) std::thread(worker).detach();
+    // Joins every thread on the way out, however that happens (also if starting one throws).
+    struct Threads {
+      std::shared_ptr<ChunkJob> job;
+      std::vector<std::thread> running;
+      ~Threads() {
+        if (!running.empty()) job->stop = true;
+        for (std::thread& t : running) t.join();
+      }
+    } threads{job, {}};
+    threads.running.reserve(workers);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::microseconds(static_cast<long long>(profile.sweepTimeoutMs * 1000));
+    for (std::size_t w = 0; w < workers; ++w) threads.running.emplace_back(worker);
     {
       std::unique_lock<std::mutex> lock(job->mutex);
-      if (!job->finished.wait_for(lock, std::chrono::milliseconds(static_cast<long long>(profile.sweepTimeoutMs)), [&] { return job->done.load() >= job->chunkCount; })) {
+      while (!job->finished.wait_until(lock, std::min(deadline, std::chrono::steady_clock::now() + std::chrono::milliseconds(50)), [&] { return job->exited >= workers; })) {
+        if (hooks.cancel.isCancelled() || (hooks.deadline && std::chrono::steady_clock::now() >= *hooks.deadline)) job->stop = true;  // the chunks in flight finish (or run into the time limit), no new one starts
+        if (std::chrono::steady_clock::now() < deadline) continue;
+        job->stop = true;
+        for (std::thread& t : threads.running) t.detach();
+        threads.running.clear();
+        out.kernelStalled = true;
         out.verification = MasterVerification::Unverified;
         out.note = "the geometry kernel did not finish this sweep within " + fmt(profile.sweepTimeoutMs / 1000) + " s (" + std::to_string(job->done.load()) + " of " + std::to_string(job->chunkCount) +
                    " chunks of faces done); it may be looping on degenerate geometry, so the release is not certified.";
         return out;
       }
     }
+    throwIfCancelled(hooks);  // a stopped sweep is incomplete and must not be judged
     std::vector<SolidPtr>& pieces = job->pieces;
     for (const std::exception_ptr& e : job->errors)
       if (e) std::rethrow_exception(e);
@@ -512,16 +536,11 @@ SweepOutcome verifySweepCore(IMeshGeometryEngine& engine, const SolidPtr& moving
     out.overlapMm3 = overlap->isEmpty() ? 0.0 : overlap->volume();
     if (out.overlapMm3 <= profile.clearVolumeMm3) return out;
     // An overlap that is only a film no thicker than the kernel's own resolution laid over a face (a peg standing in a pit of the same radius, a wall sliding
-    // along a wall) is contact, not interference: a skin of thickness t over area A has volume about t * A / 2, so t = 2 V / A of the overlap solid itself.
-    // A real hook or lip is a lump, not a film, and keeps its thickness however small its volume.
-    {
-      const double area = meshArea(exportMesh(engine, overlap, "Sweep overlap"));
-      const double thickness = area > 0 ? 2 * out.overlapMm3 / area : 0.0;
-      if (thickness <= std::max(2 * toleranceMm, thinFilmMm)) {  // thinFilmMm: the declared thin-column tolerance of an adaptive seam
-        out.filmContactMm3 = out.overlapMm3;
-        out.overlapMm3 = 0;
-        return out;
-      }
+    // along a wall) is contact, not interference. A real hook or lip is a lump, and is judged by its own thickness however small its volume (isContactFilm).
+    if (isContactFilm(exportMesh(engine, overlap, "Sweep overlap"), out.overlapMm3, std::max(2 * toleranceMm, thinFilmMm))) {  // thinFilmMm: the declared thin-column tolerance of an adaptive seam
+      out.filmContactMm3 = out.overlapMm3;
+      out.overlapMm3 = 0;
+      return out;
     }
     const Bounds3 ob = overlap->bounds();
     // The opposing face closest to the motion direction is the likeliest culprit of a sliver-sized overlap: say where it is and how steep.
@@ -533,7 +552,7 @@ SweepOutcome verifySweepCore(IMeshGeometryEngine& engine, const SolidPtr& moving
     out.note = buf;
     out.verification = out.overlapMm3 >= profile.blockedVolumeMm3 ? MasterVerification::Blocked : MasterVerification::Unverified;
   } catch (const CodedError& error) {
-    if (error.code() == "cancelled") throw;
+    if (isJobStop(error)) throw;
     out.verification = MasterVerification::Unverified;
     out.note = std::string("the sweep could not be evaluated by the kernel: ") + error.what();
   } catch (const std::exception& error) {
@@ -548,8 +567,8 @@ SweepOutcome verifySweepCore(IMeshGeometryEngine& engine, const SolidPtr& moving
 /// certifies and it is only reported. (A first version downgraded any sweep that left out more than the clear volume to "not certified": that made ordinary curved
 /// seams fail their first sweep and fall through to the expensive refinement pass, a 5 to 10 times slowdown on fixtures that had nothing to do with slivers.)
 SweepOutcome verifySweep(IMeshGeometryEngine& engine, const SolidPtr& moving, const MeshPayload& movingMesh, double dz, const std::vector<const MeshPayload*>& obstacles,
-                         const MasterProcessProfile& profile, double toleranceMm, double reachMm, double thinFilmMm = 0) {
-  SweepOutcome out = verifySweepCore(engine, moving, movingMesh, dz, obstacles, profile, toleranceMm, reachMm, thinFilmMm);
+                         const MasterProcessProfile& profile, double toleranceMm, double reachMm, const MasterMoldEngineHooks& hooks, double thinFilmMm = 0) {
+  SweepOutcome out = verifySweepCore(engine, moving, movingMesh, dz, obstacles, profile, toleranceMm, reachMm, hooks, thinFilmMm);
   if (out.skippedFaces == 0) return out;
   const std::string left = std::to_string(out.skippedFaces) + " opposing face(s) below the kernel's resolution left out (" + fmt(out.skippedAreaMm2) + " mm^2 in all; at most " + fmt(out.skippedBoundMm3) + " mm^3 of swept volume if every prism were filled)";
   out.note = out.note.empty() ? left : out.note + "; " + left;
@@ -672,28 +691,48 @@ PullTriangles pullTriangles(const std::vector<float>& positions, const std::vect
 
 using P2 = std::array<double, 2>;
 
+/// A triangle cut by the four sides of a column's box. Fixed capacity: the seam solvers build millions of these, and a heap polygon was most of their time.
+/// (A convex clip adds at most one corner; the room is for a rounding that makes a nearly degenerate polygon cross a side more than twice.)
+struct ClipPoly {
+  std::array<P2, 48> p;
+  std::size_t n = 0;
+  std::size_t size() const { return n; }
+  const P2* begin() const { return p.data(); }
+  const P2* end() const { return p.data() + n; }
+  void assignTriangle(const double* v) {  // the footprint of a triangle stored as 9 doubles
+    p[0] = {v[0], v[1]};
+    p[1] = {v[3], v[4]};
+    p[2] = {v[6], v[7]};
+    n = 3;
+  }
+};
+
 /// Keeps the part of a convex polygon with coordinate `axis` on the kept side of `bound` (Sutherland-Hodgman, one edge).
-void clipEdge(std::vector<P2>& poly, int axis, double bound, bool keepGreater) {
-  std::vector<P2> out;
-  const auto inside = [&](const P2& p) { return keepGreater ? p[static_cast<std::size_t>(axis)] >= bound : p[static_cast<std::size_t>(axis)] <= bound; };
-  for (std::size_t i = 0; i < poly.size(); ++i) {
-    const P2& a = poly[i];
-    const P2& b = poly[(i + 1) % poly.size()];
+void clipEdge(ClipPoly& poly, std::size_t axis, double bound, bool keepGreater) {
+  const auto inside = [&](const P2& q) { return keepGreater ? q[axis] >= bound : q[axis] <= bound; };
+  std::size_t first = 0;
+  while (first < poly.n && inside(poly.p[first])) ++first;
+  if (first == poly.n) return;  // wholly inside: unchanged
+  ClipPoly out;
+  for (std::size_t i = 0; i < poly.n; ++i) {
+    const P2& a = poly.p[i];
+    const P2& b = poly.p[(i + 1) % poly.n];
     const bool ia = inside(a), ib = inside(b);
-    if (ia) out.push_back(a);
-    if (ia != ib) {
-      const double t = (bound - a[static_cast<std::size_t>(axis)]) / (b[static_cast<std::size_t>(axis)] - a[static_cast<std::size_t>(axis)]);
-      out.push_back({a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])});
+    if (ia && out.n < out.p.size()) out.p[out.n++] = a;
+    if (ia != ib && out.n < out.p.size()) {
+      const double t = (bound - a[axis]) / (b[axis] - a[axis]);
+      out.p[out.n++] = {a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])};
     }
   }
-  poly = std::move(out);
+  std::copy(out.begin(), out.end(), poly.p.begin());
+  poly.n = out.n;
 }
 
-double polygonArea(const std::vector<P2>& p) {
+double polygonArea(const ClipPoly& p) {
   double a = 0;
-  for (std::size_t i = 0; i < p.size(); ++i) {
-    const P2& u = p[i];
-    const P2& v = p[(i + 1) % p.size()];
+  for (std::size_t i = 0; i < p.n; ++i) {
+    const P2& u = p.p[i];
+    const P2& v = p.p[(i + 1) % p.n];
     a += u[0] * v[1] - v[0] * u[1];
   }
   return std::fabs(a) / 2;
@@ -705,8 +744,6 @@ struct HeightFieldAttempt {
   double worstGapMm = 0;    // lower bound minus upper bound at that vertex
   int badVertices = 0;
 };
-
-void throwIfCancelled(const MasterMoldEngineHooks& hooks);
 
 HeightFieldAttempt solveHeightField(const PullTriangles& tris, const Bounds3& domain, int cells, double sine, double tolMm, const MasterMoldEngineHooks& hooks) {
   HeightFieldAttempt result;
@@ -723,7 +760,7 @@ HeightFieldAttempt solveHeightField(const PullTriangles& tris, const Bounds3& do
   std::vector<double> lower(nv, -kInf), upper(nv, kInf);
   const auto idx = [&](int i, int j) { return static_cast<std::size_t>(j) * static_cast<std::size_t>(f->nx + 1) + static_cast<std::size_t>(i); };
 
-  std::vector<P2> poly;
+  ClipPoly poly;
   for (std::size_t t = 0; t < tris.count(); ++t) {
     if ((t & 0x3FFF) == 0) throwIfCancelled(hooks);
     const double nx = tris.n[3 * t], ny = tris.n[3 * t + 1], nz = tris.n[3 * t + 2];
@@ -736,7 +773,7 @@ HeightFieldAttempt solveHeightField(const PullTriangles& tris, const Bounds3& do
     const bool bottom = nz < 0;
     for (int j = jLo; j <= jHi; ++j)
       for (int i = iLo; i <= iHi; ++i) {
-        poly = {{p[0], p[1]}, {p[3], p[4]}, {p[6], p[7]}};
+        poly.assignTriangle(p);
         clipEdge(poly, 0, f->xAt(i) - f->dx, true);
         clipEdge(poly, 0, f->xAt(i) + f->dx, false);
         if (poly.size() < 3) continue;
@@ -871,7 +908,7 @@ HeightFieldAttempt solveAdaptiveHeightField(const PullTriangles& tris, const Bou
   std::vector<std::uint32_t> lowerFace, upperFace;  // the face that set each bound (for the account of the worst vertex)
   std::unordered_map<std::uint64_t, std::uint32_t> vid;
   std::vector<std::uint32_t> seen(tris.count(), 0);
-  std::vector<P2> poly;
+  ClipPoly poly;
   double prevWorst = kInf;
   constexpr std::size_t kMaxLeaves = 150000;
 
@@ -925,7 +962,7 @@ HeightFieldAttempt solveAdaptiveHeightField(const PullTriangles& tris, const Bou
             seen[t] = stamp;
             const double* p = &tris.v[static_cast<std::size_t>(t) * 9];
             if (std::max({p[0], p[3], p[6]}) < px - hx || std::min({p[0], p[3], p[6]}) > px + hx || std::max({p[1], p[4], p[7]}) < py - hy || std::min({p[1], p[4], p[7]}) > py + hy) continue;
-            poly = {{p[0], p[1]}, {p[3], p[4]}, {p[6], p[7]}};
+            poly.assignTriangle(p);
             clipEdge(poly, 0, px - hx, true);
             clipEdge(poly, 0, px + hx, false);
             if (poly.size() < 3) continue;
@@ -1224,10 +1261,6 @@ std::string factsText(const MeshPayload& m) {
 }
 
 std::string axisText(const V3& u) { return "(" + fmt(u[0]) + ", " + fmt(u[1]) + ", " + fmt(u[2]) + ")"; }
-
-void throwIfCancelled(const MasterMoldEngineHooks& hooks) {
-  if (hooks.cancel.isCancelled()) throw CodedError("cancelled", "Master Mold generation was cancelled.");
-}
 
 MeshPayload rotatedMesh(const std::vector<float>& positions, const std::vector<std::uint32_t>& indices, const Frame& frame) {
   MeshPayload m;
@@ -1563,7 +1596,7 @@ BuildResult buildCandidateUnguarded(IMeshGeometryEngine& engine, const MasterSee
       sliding += s.slidingAreaMm2;
       plan.releaseChecks.push_back(chk);
       if (s.verification == MasterVerification::Blocked) return failureOf(MasterOutcomeCode::BlockedRelease, stage, what + " is blocked: " + s.note, {}, "swept_overlap");
-      if (s.verification == MasterVerification::Unverified) return failureOf(MasterOutcomeCode::UnresolvedVerification, stage, what + " could not be certified: " + s.note, {}, "sweep_interval");
+      if (s.verification == MasterVerification::Unverified) return failureOf(MasterOutcomeCode::UnresolvedVerification, stage, what + " could not be certified: " + s.note, {}, s.kernelStalled ? "kernel_stalled" : "sweep_interval");
       return std::nullopt;
     };
     const double thinFilm = (curved && cand.field->adaptive) ? 2 * profile.thinColumnToleranceMm : 0.0;  // an adaptive seam's declared residual counts as contact, not as interference
@@ -1573,20 +1606,19 @@ BuildResult buildCandidateUnguarded(IMeshGeometryEngine& engine, const MasterSee
     // copy of the moving solid. The kernel is evidently not safe for that much concurrency on solids shared between the sweeps (the product moves in two of them).
     // A check that fails ends the plan at its own record() call, so the later ones are not run (deferred futures are evaluated only when asked for).
     const auto launchSweep = [&](auto&& body) { return std::async(std::launch::deferred, std::forward<decltype(body)>(body)); };
-    auto sweepAOutOfMasterA = launchSweep([&] { return verifySweep(engine, mA.pourHalf, mA.pourHalfMesh, 1, {&mA.mesh}, profile, toleranceMm, reachMm, thinFilm); });
-    auto sweepBOutOfMasterB = launchSweep([&] { return verifySweep(engine, mB.pourHalf, mB.pourHalfMesh, 1, {&mB.mesh}, profile, toleranceMm, reachMm, thinFilm); });
-    auto sweepHalfA = launchSweep([&] { return verifySweep(engine, wa, A.mesh, 1, {&B.mesh, &partMesh}, profile, toleranceMm, reachMm, thinFilm); });
-    auto sweepHalfB = launchSweep([&] { return verifySweep(engine, wb, B.mesh, -1, {&A.mesh, &partMesh}, profile, toleranceMm, reachMm, thinFilm); });
-    auto sweepProductUp = launchSweep([&] { return verifySweep(engine, part, partMesh, 1, {&B.mesh}, profile, toleranceMm, reachMm, thinFilm); });
-    auto sweepProductDown = launchSweep([&] { return verifySweep(engine, part, partMesh, -1, {&A.mesh}, profile, toleranceMm, reachMm, thinFilm); });
+    auto sweepAOutOfMasterA = launchSweep([&] { return verifySweep(engine, mA.pourHalf, mA.pourHalfMesh, 1, {&mA.mesh}, profile, toleranceMm, reachMm, hooks, thinFilm); });
+    auto sweepBOutOfMasterB = launchSweep([&] { return verifySweep(engine, mB.pourHalf, mB.pourHalfMesh, 1, {&mB.mesh}, profile, toleranceMm, reachMm, hooks, thinFilm); });
+    auto sweepHalfA = launchSweep([&] { return verifySweep(engine, wa, A.mesh, 1, {&B.mesh, &partMesh}, profile, toleranceMm, reachMm, hooks, thinFilm); });
+    auto sweepHalfB = launchSweep([&] { return verifySweep(engine, wb, B.mesh, -1, {&A.mesh, &partMesh}, profile, toleranceMm, reachMm, hooks, thinFilm); });
+    auto sweepProductUp = launchSweep([&] { return verifySweep(engine, part, partMesh, 1, {&B.mesh}, profile, toleranceMm, reachMm, hooks, thinFilm); });
+    auto sweepProductDown = launchSweep([&] { return verifySweep(engine, part, partMesh, -1, {&A.mesh}, profile, toleranceMm, reachMm, hooks, thinFilm); });
     if (auto f = record(MasterReleaseStage::MasterToWorkingMold, MasterToolId::A, up, sweepAOutOfMasterA.get(), "working half A out of Master A")) return {std::nullopt, *f};
     if (auto f = record(MasterReleaseStage::MasterToWorkingMold, MasterToolId::B, down, sweepBOutOfMasterB.get(), "working half B out of Master B")) return {std::nullopt, *f};
     // Mating halves must not overlap each other or the product, and the assembled halves must come apart. An overlap that is a film no thicker than the
     // kernel's resolution laid over a face is contact (the halves and the product share faces by construction), not interference.
     const auto interference = [&](const SolidPtr& s) {
       if (s->isEmpty() || s->volume() <= profile.clearVolumeMm3) return 0.0;
-      const double area = meshArea(exportMesh(engine, s, "Mating overlap"));
-      return area > 0 && 2 * s->volume() / area <= std::max(2 * toleranceMm, thinFilm) ? 0.0 : s->volume();
+      return isContactFilm(exportMesh(engine, s, "Mating overlap"), s->volume(), std::max(2 * toleranceMm, thinFilm)) ? 0.0 : s->volume();
     };
     const double overlap = interference(engine.intersect(wa, wb)) + interference(engine.intersect(wa, part)) + interference(engine.intersect(wb, part));
     if (overlap > 0)
@@ -1673,7 +1705,7 @@ BuildResult buildCandidateUnguarded(IMeshGeometryEngine& engine, const MasterSee
     plan.fingerprint = "master-plan:" + finishHash(hashText(seed.seedId + "|" + seed.sourceGeometryVersion + "|" + axisText(cand.axis) + "|" + fmt(c) + "|" + fmt(mA.fillVolume) + "|" + fmt(mB.fillVolume)));
     result.plan = std::move(plan);
   } catch (const CodedError& error) {
-    if (error.code() == "cancelled") throw;
+    if (isJobStop(error)) throw;
     result.failure = failureOf(MasterOutcomeCode::ConstructionFailure, MasterReleaseStage::None, std::string("geometry kernel failure: ") + error.what(), {}, "kernel");
   } catch (const std::exception& error) {
     result.failure = failureOf(MasterOutcomeCode::ConstructionFailure, MasterReleaseStage::None, std::string("geometry kernel failure: ") + error.what(), {}, "kernel");
@@ -1815,6 +1847,27 @@ std::string bodyVolumes(const MeshPayload& m) {
 
 }  // namespace
 
+bool isContactFilm(const MeshPayload& overlap, double volumeMm3, double maxThicknessMm) {
+  const double area = meshArea(overlap);
+  if (!(area > 0)) return true;  // no surface, no body
+  if (!(2 * volumeMm3 / area <= maxThicknessMm)) return false;
+  // ... and every body of the overlap on its own: a lump elsewhere must not be averaged away by a large film.
+  const BodySplit bodies = splitBodies(overlap);
+  std::vector<double> bodyArea(bodies.volume.size(), 0.0);
+  for (std::size_t t = 0; t < overlap.triangleCount(); ++t) {
+    V3 p[3];
+    for (std::size_t k = 0; k < 3; ++k) {
+      const std::size_t vi = overlap.indices[3 * t + k];
+      p[k] = {overlap.positions[3 * vi], overlap.positions[3 * vi + 1], overlap.positions[3 * vi + 2]};
+    }
+    bodyArea[bodies.bodyOfTriangle[t]] += 0.5 * norm(cross(sub(p[1], p[0]), sub(p[2], p[0])));
+  }
+  const double local = std::max(maxThicknessMm, kContactLumpFloorMm);
+  for (std::size_t b = 0; b < bodyArea.size(); ++b)
+    if (bodyArea[b] > 0 && 2 * std::fabs(bodies.volume[b]) / bodyArea[b] > local) return false;
+  return true;
+}
+
 namespace {
 MasterSeedSnapshot withMesh(const MasterSeedSnapshot& seed, const MeshPayload& out) {
   MasterSeedSnapshot repaired = seed;
@@ -1852,7 +1905,7 @@ std::optional<MasterSeedSnapshot> mergeOverlappingBodies(IMeshGeometryEngine& en
 // A surface that crosses itself inside one connected body (a boat hull with a deck or fittings pushed through it) cannot be merged by a union. Rebuild its
 // outer skin instead: sample the inside/outside field of the surface (a ray vote, which does not care that triangles cross) on a fine lattice and extract
 // the boundary as one clean, non-self-intersecting solid. Features thinner than about 1/200 of the model's longest side are rounded off.
-std::optional<MasterSeedSnapshot> remeshSkin(IMeshGeometryEngine& engine, const MasterSeedSnapshot& seed, const CancellationToken& cancel, double divisor) {
+std::optional<MasterSeedSnapshot> remeshSkin(IMeshGeometryEngine& engine, const MasterSeedSnapshot& seed, const MasterMoldEngineHooks& hooks, double divisor) {
   try {
     const MeshPayload payload = payloadOf(seed);
     Bounds3 b;
@@ -1869,7 +1922,7 @@ std::optional<MasterSeedSnapshot> remeshSkin(IMeshGeometryEngine& engine, const 
     grid.max = {b.max.x + 2 * edge, b.max.y + 2 * edge, b.max.z + 2 * edge};
     std::atomic<std::size_t> evaluations{0};
     const auto sdf = [&](const Point3& p) {
-      if (((evaluations.fetch_add(1, std::memory_order_relaxed) + 1) & 0x3FF) == 0 && cancel.isCancelled()) throw CodedError("cancelled", "cancelled");
+      if (((evaluations.fetch_add(1, std::memory_order_relaxed) + 1) & 0x3FF) == 0) throwIfCancelled(hooks);
       // Keep every sample at least `margin` from the level, so the surface never crosses a lattice edge within a hair of its end: the sliver triangles that
       // would give coincide once the mesh is stored as float32 and pinch the surface.
       const double d = field.signedDistanceBanded(p, band) - level;
@@ -1915,7 +1968,7 @@ std::optional<MasterSeedSnapshot> remeshSkin(IMeshGeometryEngine& engine, const 
     }
     return withMesh(seed, out);
   } catch (const CodedError& error) {
-    if (error.code() == "cancelled") throw;
+    if (isJobStop(error)) throw;
     return std::nullopt;
   } catch (const std::exception&) {
     return std::nullopt;
@@ -2072,7 +2125,7 @@ std::vector<SeamAxis> rankFlatSeams(const TriSet& tris, const std::vector<AxisCa
   return axes;
 }
 
-MasterMoldOutcome planTwoPartMasters(IMeshGeometryEngine& engine, const MasterSeedSnapshot& inputSeed, const MasterProcessProfile& profile, const MasterMoldEngineHooks& hooks) {
+static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const MasterSeedSnapshot& inputSeed, const MasterProcessProfile& profile, const MasterMoldEngineHooks& hooks) {
   const auto started = std::chrono::steady_clock::now();
   const auto elapsed = [&] { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count(); };
   // CRAFT_MASTER_TRACE: stage by stage with the elapsed time, to see where a plan spends its time. "1" writes to stderr, anything else is a file to append to
@@ -2125,7 +2178,7 @@ MasterMoldOutcome planTwoPartMasters(IMeshGeometryEngine& engine, const MasterSe
       for (int attempt = 0; attempt < 4 && preflight.status == "invalid-for-master-mold"; ++attempt) {
         throwIfCancelled(hooks);
         emit("analyzing_geometry", attempt == 0 ? "merging overlapping bodies of the source mesh" : "rebuilding the self-intersecting surface of the source mesh");
-        std::optional<MasterSeedSnapshot> repaired = attempt == 0 ? mergeOverlappingBodies(engine, seed) : remeshSkin(engine, seed, hooks.cancel, attempt == 1 ? 320.0 : attempt == 2 ? 240.0 : 420.0);
+        std::optional<MasterSeedSnapshot> repaired = attempt == 0 ? mergeOverlappingBodies(engine, seed) : remeshSkin(engine, seed, hooks, attempt == 1 ? 320.0 : attempt == 2 ? 240.0 : 420.0);
         if (!repaired) continue;
         const MeshPreflightResult again = runMeshPreflight(repaired->sourceMesh.positions, repaired->sourceMesh.indices);
         if (again.status == "invalid-for-master-mold") continue;
@@ -2163,6 +2216,9 @@ MasterMoldOutcome planTwoPartMasters(IMeshGeometryEngine& engine, const MasterSe
     // Why it is not usable, in a fixed vocabulary: "unrepairable" (open boundary, flipped faces, non-manifold edges that are not crossings, no volume),
     // "repair_refused" (the surface crosses itself and the rebuild was tried but deviates beyond the fidelity budget), "ambiguous" (the surface crosses itself and
     // no rebuild could be made: which solid was meant is not clear), with the box around the crossing triangles.
+    // An unfinished check with nothing wrong found is a limit of this application, not a defect of the model.
+    if (std::all_of(preflight.issues.begin(), preflight.issues.end(), [](const MeshPreflightIssue& i) { return i.severity != "error" || i.code == "self_intersection_check_limited"; }))
+      return makeMasterFailure(failureOf(MasterOutcomeCode::ResourceLimit, MasterReleaseStage::None, "the source mesh could not be checked: " + message, {}, "preflight_incomplete"), elapsed());
     bool onlyCrossing = true;
     std::optional<Bounds3> region;
     for (const MeshPreflightIssue& issue : preflight.issues) {
@@ -2269,6 +2325,7 @@ MasterMoldOutcome planTwoPartMasters(IMeshGeometryEngine& engine, const MasterSe
       emit("finalizing", "publishing both masters");
       return noted(makeMasterOutcome(std::move(*built.plan), elapsed()));
     }
+    if (built.failure && built.failure->subcode == "kernel_stalled") return makeMasterFailure(std::move(*built.failure), elapsed());  // its thread still runs: build nothing beside it
     // A witnessed block is more informative than "no plan", an unverified interval more than a kernel error.
     const auto weight = [](const MasterFailure& f) {
       switch (f.code) {
@@ -2445,6 +2502,7 @@ MasterMoldOutcome planTwoPartMasters(IMeshGeometryEngine& engine, const MasterSe
       emit("finalizing", "publishing both masters");
       return noted(makeMasterOutcome(std::move(*built.plan), elapsed()));
     }
+    if (built.failure && built.failure->subcode == "kernel_stalled") return makeMasterFailure(std::move(*built.failure), elapsed());
     if (built.failure) {
       curvedDiagnostics.push_back("axis " + axisText(axis) + ": " + built.failure->message);
       searchLog.push_back("curved seam along " + axisText(axis) + ": construction ended in " + std::string(masterOutcomeCodeName(built.failure->code)) + (built.failure->subcode.empty() ? "" : "/" + built.failure->subcode) + " (" +
@@ -2510,5 +2568,26 @@ MasterMoldOutcome planTwoPartMasters(IMeshGeometryEngine& engine, const MasterSe
   for (const std::string& line : searchLog) f.diagnostics.push_back("search: " + line);
   f.diagnostics.push_back("constructed " + std::to_string(constructed) + " flat and " + std::to_string(curvedConstructed) + " curved candidate(s).");
   return makeMasterFailure(std::move(f), elapsed());
+}
+
+MasterMoldOutcome planTwoPartMasters(IMeshGeometryEngine& engine, const MasterSeedSnapshot& seed, const MasterProcessProfile& profile, const MasterMoldEngineHooks& hooks) {
+  const auto started = std::chrono::steady_clock::now();
+  std::string stage = "analyzing_geometry";
+  MasterMoldEngineHooks tracked = hooks;
+  tracked.onStage = [&](const MasterMoldProgressStage& s) {
+    stage = s.detail ? s.stage + " (" + *s.detail + ")" : s.stage;
+    if (hooks.onStage) hooks.onStage(s);
+  };
+  try {
+    return planWithinBudget(engine, seed, profile, tracked);
+  } catch (const CodedError& error) {
+    if (error.code() != "deadline") throw;
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+    return makeMasterFailure(failureOf(MasterOutcomeCode::ResourceLimit, MasterReleaseStage::None,
+                                       "the time budget ran out after " + fmt(ms / 1000) + " s while " + stage +
+                                           ". The search was not finished: this says nothing about whether the product can be molded.",
+                                       {}, "deadline"),
+                             ms);
+  }
 }
 }  // namespace craft

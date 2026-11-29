@@ -12,9 +12,6 @@ namespace {
 
 using Dir3 = std::array<double, 3>;
 
-void throwIfCancelled(const MasterMoldEngineHooks& hooks) {
-  if (hooks.cancel.isCancelled()) throw CodedError("cancelled", "Master Mold generation was cancelled.");
-}
 
 double dot3(const Dir3& a, const Dir3& b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
 
