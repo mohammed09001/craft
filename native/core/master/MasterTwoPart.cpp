@@ -287,7 +287,9 @@ struct SweepOutcome {
   int skippedFaces = 0;           // opposing faces too small for the kernel to hold (longest edge within twice the tolerance), left out of the sweep
   double skippedBoundMm3 = 0;     // the most swept volume those faces can hide: sum of area x prism length
   double skippedAreaMm2 = 0;      // their total area: a hidden obstruction needs a footprint
-  double filmContactMm3 = 0;  // overlap that is only a film no thicker than the kernel resolution: contact, reported but not counted
+  double filmContactMm3 = 0;  // overlap that is only a film no thicker than filmLimitMm: counted as contact, and written on the release check
+  double filmLimitMm = 0;
+  double elapsedMs = 0;
   bool kernelStalled = false;  // a kernel call outlived the time limit and its thread is still running: nothing more may be built in this process
   std::string note;
 };
@@ -537,7 +539,8 @@ SweepOutcome verifySweepCore(IMeshGeometryEngine& engine, const SolidPtr& moving
     if (out.overlapMm3 <= profile.clearVolumeMm3) return out;
     // An overlap that is only a film no thicker than the kernel's own resolution laid over a face (a peg standing in a pit of the same radius, a wall sliding
     // along a wall) is contact, not interference. A real hook or lip is a lump, and is judged by its own thickness however small its volume (isContactFilm).
-    if (isContactFilm(exportMesh(engine, overlap, "Sweep overlap"), out.overlapMm3, std::max(2 * toleranceMm, thinFilmMm))) {  // thinFilmMm: the declared thin-column tolerance of an adaptive seam
+    out.filmLimitMm = std::max(2 * toleranceMm, thinFilmMm);  // thinFilmMm: the declared thin-column tolerance of an adaptive seam
+    if (isContactFilm(exportMesh(engine, overlap, "Sweep overlap"), out.overlapMm3, out.filmLimitMm)) {
       out.filmContactMm3 = out.overlapMm3;
       out.overlapMm3 = 0;
       return out;
@@ -568,7 +571,9 @@ SweepOutcome verifySweepCore(IMeshGeometryEngine& engine, const SolidPtr& moving
 /// seams fail their first sweep and fall through to the expensive refinement pass, a 5 to 10 times slowdown on fixtures that had nothing to do with slivers.)
 SweepOutcome verifySweep(IMeshGeometryEngine& engine, const SolidPtr& moving, const MeshPayload& movingMesh, double dz, const std::vector<const MeshPayload*>& obstacles,
                          const MasterProcessProfile& profile, double toleranceMm, double reachMm, const MasterMoldEngineHooks& hooks, double thinFilmMm = 0) {
+  const auto sweepStarted = std::chrono::steady_clock::now();
   SweepOutcome out = verifySweepCore(engine, moving, movingMesh, dz, obstacles, profile, toleranceMm, reachMm, hooks, thinFilmMm);
+  out.elapsedMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - sweepStarted).count();
   if (out.skippedFaces == 0) return out;
   const std::string left = std::to_string(out.skippedFaces) + " opposing face(s) below the kernel's resolution left out (" + fmt(out.skippedAreaMm2) + " mm^2 in all; at most " + fmt(out.skippedBoundMm3) + " mm^3 of swept volume if every prism were filled)";
   out.note = out.note.empty() ? left : out.note + "; " + left;
@@ -1592,7 +1597,9 @@ BuildResult buildCandidateUnguarded(IMeshGeometryEngine& engine, const MasterSee
       chk.marginMm = 0;
       chk.method = "translation-sweep (opposing faces extruded back over the moving solid, exact intersection)";
       chk.note = what + ": " + std::to_string(s.opposingFaces) + " opposing face(s)" + (s.slidingAreaMm2 > 0 ? ", " + fmt(s.slidingAreaMm2) + " mm^2 zero-draft sliding contact" : "") +
+                 (s.filmContactMm3 > 0 ? "; " + fmt(s.filmContactMm3) + " mm^3 of overlap counted as contact (films up to " + fmt(s.filmLimitMm) + " mm)" : "") +
                  (s.note.empty() ? "" : "; " + s.note);
+      emit("verifying_release", chk.note + " [" + fmt(s.elapsedMs) + " ms]");
       sliding += s.slidingAreaMm2;
       plan.releaseChecks.push_back(chk);
       if (s.verification == MasterVerification::Blocked) return failureOf(MasterOutcomeCode::BlockedRelease, stage, what + " is blocked: " + s.note, {}, "swept_overlap");
@@ -1616,9 +1623,12 @@ BuildResult buildCandidateUnguarded(IMeshGeometryEngine& engine, const MasterSee
     if (auto f = record(MasterReleaseStage::MasterToWorkingMold, MasterToolId::B, down, sweepBOutOfMasterB.get(), "working half B out of Master B")) return {std::nullopt, *f};
     // Mating halves must not overlap each other or the product, and the assembled halves must come apart. An overlap that is a film no thicker than the
     // kernel's resolution laid over a face is contact (the halves and the product share faces by construction), not interference.
+    double matingContact = 0;  // overlap of the assembled bodies counted as contact
     const auto interference = [&](const SolidPtr& s) {
       if (s->isEmpty() || s->volume() <= profile.clearVolumeMm3) return 0.0;
-      return isContactFilm(exportMesh(engine, s, "Mating overlap"), s->volume(), std::max(2 * toleranceMm, thinFilm)) ? 0.0 : s->volume();
+      if (!isContactFilm(exportMesh(engine, s, "Mating overlap"), s->volume(), std::max(2 * toleranceMm, thinFilm))) return s->volume();
+      matingContact += s->volume();
+      return 0.0;
     };
     const double overlap = interference(engine.intersect(wa, wb)) + interference(engine.intersect(wa, part)) + interference(engine.intersect(wb, part));
     if (overlap > 0)
@@ -1638,7 +1648,9 @@ BuildResult buildCandidateUnguarded(IMeshGeometryEngine& engine, const MasterSee
     const SolidPtr reconOnly = engine.subtract(recon, reference), referenceOnly = engine.subtract(reference, recon);
     const double xorVolume = (reconOnly->isEmpty() ? 0 : reconOnly->volume()) + (referenceOnly->isEmpty() ? 0 : referenceOnly->volume());
     plan.fidelity.toleranceMm = profile.fidelityToleranceMm;
-    plan.fidelity.maxDeviationMm = xorVolume / std::max(meshArea(partMesh), 1e-12);
+    plan.fidelity.meanDeviationMm = xorVolume / std::max(meshArea(partMesh), 1e-12);
+    if (!recon->isEmpty() && !reference->isEmpty())
+      plan.fidelity.sampledMaxDeviationMm = sampledSurfaceDeviationMm(exportMesh(engine, recon, "Fidelity reproduction"), exportMesh(engine, reference, "Fidelity reference"), kFidelitySamples);
     plan.fidelity.measured = true;
     plan.fidelity.method = "xor-volume-per-product-area (assembled halves vs product + inlet, excluding the flange keys)";
 
@@ -1696,6 +1708,10 @@ BuildResult buildCandidateUnguarded(IMeshGeometryEngine& engine, const MasterSee
         "Release is verified for translation along one axis per half; other release motions were not searched.",
         "Air entrapment is assessed geometrically (no fluid simulation); working-mold vents beyond the inlet are not generated.",
         "The working-mold material, the master print material and the final cast material are three separate roles; none is assumed flexible."};
+    if (matingContact > 0)
+      plan.residualUncertainty.push_back(fmt(matingContact) + " mm^3 of overlap between the assembled halves and the product was counted as contact (films up to " + fmt(std::max(2 * toleranceMm, thinFilm)) + " mm).");
+    if (plan.fidelity.sampledMaxDeviationMm >= 0)
+      plan.residualUncertainty.push_back("Farthest sampled point between the reproduced and source surfaces: " + fmt(plan.fidelity.sampledMaxDeviationMm) + " mm (finite samples, not a bound).");
     if (curved) plan.residualUncertainty.push_back("The parting surface is a piecewise-linear height field on a " + std::to_string(cand.field->nx) + " x " + std::to_string(cand.field->ny) + " grid; its release was verified on the built solids, but the seam leaves a faceted line on the cast product.");
     if (curved && cand.field->adaptive)
       plan.residualUncertainty.push_back("The seam grid is refined (" + std::to_string(cand.field->leafCount) + " cells, the smallest " + fmt(cand.field->finestCellMm) + " mm) where the product's columns are thinner than the base grid resolves. In " +
@@ -1977,32 +1993,22 @@ std::optional<MasterSeedSnapshot> remeshSkin(IMeshGeometryEngine& engine, const 
 }  // namespace
 
 
-// Largest distance, in either direction, between the surfaces of two source meshes: the farthest sampled point of each from the other surface. Up to about
-// 30,000 points per side (every vertex when there are fewer, else an even stride), so it is a sampled bound, not a certified one; the stride is reported small
-// enough that a feature narrower than the budget cannot be missed between samples on these meshes.
-double surfaceDeviationMm(const MasterSeedSnapshot& a, const MasterSeedSnapshot& b) {
-  const auto toPayload = [](const MasterSeedSnapshot& s) {
-    MeshPayload p;
-    p.positions.assign(s.sourceMesh.positions.begin(), s.sourceMesh.positions.end());
-    p.indices = s.sourceMesh.indices;
-    return p;
-  };
-  const MeshPayload pa = toPayload(a), pb = toPayload(b);
-  const SignedDistanceField fa(pa, 1e-7), fb(pb, 1e-7);
+double sampledSurfaceDeviationMm(const MeshPayload& a, const MeshPayload& b, std::size_t samples) {
+  const SignedDistanceField fa(a, 1e-7), fb(b, 1e-7);
   double worst = 0;
   const auto sample = [&](const MeshPayload& from, const SignedDistanceField& to) {
-    const std::size_t stride = std::max<std::size_t>(1, from.vertexCount() / 30000);
+    const std::size_t stride = std::max<std::size_t>(1, from.vertexCount() / samples);
     for (std::size_t i = 0; i < from.vertexCount(); i += stride)
       worst = std::max(worst, to.distanceToSurface({from.positions[3 * i], from.positions[3 * i + 1], from.positions[3 * i + 2]}));
-    for (std::size_t t = 0; t < from.triangleCount(); t += std::max<std::size_t>(1, from.triangleCount() / 30000)) {  // and the middle of a face
+    for (std::size_t t = 0; t < from.triangleCount(); t += std::max<std::size_t>(1, from.triangleCount() / samples)) {  // and the middle of a face
       double c[3] = {0, 0, 0};
       for (std::size_t k = 0; k < 3; ++k)
         for (std::size_t d = 0; d < 3; ++d) c[d] += from.positions[3 * from.indices[3 * t + k] + d] / 3;
       worst = std::max(worst, to.distanceToSurface({c[0], c[1], c[2]}));
     }
   };
-  sample(pa, fb);
-  sample(pb, fa);
+  sample(a, fb);
+  sample(b, fa);
   return worst;
 }
 
@@ -2189,7 +2195,7 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
           // 0.2 mm. Otherwise the repair would be changing the model, and the source is refused instead, with the reason.
           const Bounds3 sb = boundsOfPositions(seed.sourceMesh.positions, seed.sourceMesh.positions.size() / 3);
           const double budget = std::max(0.2, 0.005 * std::max({sb.max.x - sb.min.x, sb.max.y - sb.min.y, sb.max.z - sb.min.z}));
-          const double deviation = surfaceDeviationMm(seed, *repaired);
+          const double deviation = sampledSurfaceDeviationMm(payloadOf(seed), payloadOf(*repaired));
           searchLog.push_back("surface rebuild " + std::to_string(attempt) + " on a lattice of " + fmt(attempt == 1 ? 320.0 : attempt == 2 ? 240.0 : 420.0) + " cells along the longest side deviates " + fmt(deviation) + " mm (budget " + fmt(budget) + " mm), after " + fmt(elapsed() / 1000) + " s");
           if (deviation > budget) {
             repairRefusal = "the surface of the source crosses itself and a rebuilt surface deviates from it by " + fmt(deviation) + " mm (budget " + fmt(budget) + " mm), so it was not used";

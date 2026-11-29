@@ -16,7 +16,7 @@ function(craft_add_test name)
   craft_target_defaults(${name})
   add_test(NAME ${name} COMMAND ${name})
   set_tests_properties(${name} PROPERTIES
-    ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${CRAFT_QT_BIN_DIR}"
+    ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${CRAFT_QT_BIN_DIR};QT_FORCE_STDERR_LOGGING=set:1"
     TIMEOUT 300
   )
 endfunction()

@@ -407,6 +407,17 @@ class TstMasterTwoPart : public QObject {
     QVERIFY(!filmOf(engine_->unionOf({film, lump}), 0.005));
     QVERIFY(!filmOf(engine_->unionOf({film, engine_->box({{120, 0, 0}, {120.05, 0.05, 0.05}})}), 2e-5));  // 50 um, apart from the film
   }
+  void fidelity_aSmallLostFeatureMovesTheSampledMaximumNotTheMean() {
+    const SolidPtr ball = engine_->sphere(20, 96, {0, 0, 0});
+    const SolidPtr withPin = engine_->unionOf({ball, engine_->cylinder(0.4, 3, 24, {0, 0, 1}, {0, 0, 19})});  // a pin standing 2 mm above the ball
+    const MeshPayload a = engine_->meshFromSolid(ball, {}, "ball"), b = engine_->meshFromSolid(withPin, {}, "ball with pin");
+    const double mean = (withPin->volume() - ball->volume()) / (4 * 3.14159265358979 * 20 * 20);
+    const double sampled = sampledSurfaceDeviationMm(a, b);
+    qInfo("lost pin: mean deviation %.2g mm, sampled maximum %.3f mm", mean, sampled);
+    QVERIFY(mean < MasterProcessProfile{}.fidelityToleranceMm);  // the average passes the declared tolerance
+    QVERIFY(sampled > 1.8 && sampled < 2.1);
+    QVERIFY(sampledSurfaceDeviationMm(a, a) < 1e-5);
+  }
   void preflight_aDenseMeshIsCheckedInBoundedTime() {
     const MeshPayload m = sphere(30, 200, 400);  // ~160k triangles
     const std::vector<float> pos(m.positions.begin(), m.positions.end());

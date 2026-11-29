@@ -156,7 +156,7 @@ class TstMasterContract : public QObject {
       case 5: p.releaseChecks[3].verification = MasterVerification::Unverified; break;
       case 6: p.releaseChecks[0].verification = MasterVerification::Blocked; break;
       case 7: p.fidelity.measured = false; break;
-      case 8: p.fidelity.maxDeviationMm = 0.5; break;
+      case 8: p.fidelity.meanDeviationMm = 0.5; break;
       case 9: p.masters[1].registrationFeatureIds = p.masters[0].registrationFeatureIds; break;
       case 10: p.materials[0].massG = 5.0; break;
       case 11: p.masters[0].fillVolumeMm3 = 600; p.materials[0].fillVolumeMm3 = 600; break;

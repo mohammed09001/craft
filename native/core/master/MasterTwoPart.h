@@ -57,6 +57,12 @@ PlanarAxisEvaluation evaluatePlanarAxis(const std::vector<float>& positions, con
 inline constexpr double kContactLumpFloorMm = 0.01;
 bool isContactFilm(const MeshPayload& overlap, double volumeMm3, double maxThicknessMm);
 
+/// The farthest sampled point of either surface from the other: every vertex and face centre, thinned by an even stride to about `samples` of each per mesh.
+/// A finite sample, so a LOWER estimate of the true maximum: a narrow feature between samples can be missed.
+double sampledSurfaceDeviationMm(const MeshPayload& a, const MeshPayload& b, std::size_t samples = 30000);
+// The reproduction check of every successful plan only reports the figure, so it samples less: 30,000 cost 1.2 s on an 80,000-triangle part.
+inline constexpr std::size_t kFidelitySamples = 5000;
+
 /// `seed` must carry world-space positions (worldMeshFromSnapshot). Throws CodedError("cancelled") when `hooks.cancel` is set.
 MasterMoldOutcome planTwoPartMasters(IMeshGeometryEngine& engine, const MasterSeedSnapshot& seed, const MasterProcessProfile& profile = MasterProcessProfile{},
                                      const MasterMoldEngineHooks& hooks = {});

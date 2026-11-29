@@ -34,7 +34,7 @@ template <class A> void visit(A& a, MasterTool& v) {
 template <class A> void visit(A& a, VirtualWorkingHalf& v) { io(a, v.id); io(a, v.name); io(a, v.mesh); io(a, v.facts); io(a, v.releaseDirection); }
 template <class A> void visit(A& a, MasterSeam& v) { io(a, v.kind); io(a, v.pullAxis); io(a, v.planeOffsetMm); io(a, v.description); }
 template <class A> void visit(A& a, MasterMaterialEstimate& v) { io(a, v.id); io(a, v.fillVolumeMm3); io(a, v.wasteMargin); io(a, v.volumeWithWasteMm3); io(a, v.densityGPerCm3); io(a, v.massG); }
-template <class A> void visit(A& a, MasterFidelity& v) { io(a, v.toleranceMm); io(a, v.maxDeviationMm); io(a, v.measured); io(a, v.method); }
+template <class A> void visit(A& a, MasterFidelity& v) { io(a, v.toleranceMm); io(a, v.meanDeviationMm); io(a, v.measured); io(a, v.method); io(a, v.sampledMaxDeviationMm); }
 template <class A> void visit(A& a, MasterMoldPlan& v) {
   io(a, v.contractVersion); io(a, v.sourceGeometryVersion); io(a, v.masters); io(a, v.halves); io(a, v.seam); io(a, v.releaseChecks);
   io(a, v.materials); io(a, v.fidelity); io(a, v.warnings); io(a, v.residualUncertainty); io(a, v.fingerprint); io(a, v.searchLog);

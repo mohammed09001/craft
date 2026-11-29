@@ -231,7 +231,7 @@ std::vector<std::string> validateMasterPlan(const MasterMoldPlan& plan) {
   if (!plan.fidelity.measured) v.push_back("reproduction fidelity was not measured.");
   if (plan.fidelity.measured && plan.fidelity.method.empty()) v.push_back("fidelity measurement has no recorded method.");
   if (!(plan.fidelity.toleranceMm > 0)) v.push_back("fidelity tolerance not declared.");
-  if (plan.fidelity.measured && plan.fidelity.maxDeviationMm > plan.fidelity.toleranceMm) v.push_back("reproduction deviates beyond the declared tolerance.");
+  if (plan.fidelity.measured && plan.fidelity.meanDeviationMm > plan.fidelity.toleranceMm) v.push_back("reproduction deviates beyond the declared tolerance.");
   if (plan.residualUncertainty.empty()) v.push_back("residual uncertainty must be stated: digital validation is not physical qualification.");
   return v;
 }

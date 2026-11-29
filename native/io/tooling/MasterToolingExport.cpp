@@ -202,7 +202,7 @@ QByteArray buildManifest(const MasterExportPlan& plan, const std::vector<Written
                    {"virtualWorkingHalves", halves},
                    {"releaseChecks", checks},
                    {"materialEstimates", materials},
-                   {"fidelity", QJsonObject{{"toleranceMm", mold.fidelity.toleranceMm}, {"deviationMm", mold.fidelity.maxDeviationMm}, {"method", q(mold.fidelity.method)}}},
+                   {"fidelity", QJsonObject{{"toleranceMm", mold.fidelity.toleranceMm}, {"deviationMm", mold.fidelity.meanDeviationMm}, {"sampledMaxDeviationMm", mold.fidelity.sampledMaxDeviationMm}, {"method", q(mold.fidelity.method)}}},
                    {"residualUncertainty", stringArray(mold.residualUncertainty)},
                    {"fingerprint", q(mold.fingerprint)},
                    {"excluded", excluded},

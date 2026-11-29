@@ -13,7 +13,7 @@ Logs and binaries are outside source control in `D:\CraftNative\logs\mm-v3\` (wr
 |---|---|
 | Source tree | `D:\CraftNative\worktrees\native-desktop-migration`, branch `feature/native-desktop-migration` |
 | Baseline commit | `7593b5c6414d0a968dd1d4f1f6059e10f6f8bebb`; its tree is identical to the audited `9c3d4f4` (0 differing files) |
-| Current state | baseline commit plus uncommitted changes (nothing committed or pushed) |
+| Current state | `a23f9bf` committed locally (not pushed), plus the uncommitted changes of "Second round" below |
 | Remote of this tree | `github.com/mohammed09001/craft` (the audit names `craftNa`; `craftNa` `main` is `9c3d4f4`) |
 | Note | the checkout at `D:\CraftNative` itself tracks only packaged and SDK files, no engine source |
 | Machine | Windows 11 Home 10.0.26100; i7-8550U 4 cores / 8 threads; 15.9 GiB RAM; Radeon 530 and Intel UHD 620 |
@@ -140,6 +140,30 @@ wakes late can find the sweep already finished (the old `wait_for` code had the 
 - A stalled kernel thread stays until its process ends. In the application that is the worker; a library caller keeps it.
 - `frustum #2` is a holdout fixture: reported, not asserted. No gating test pins that regression.
 
+## Second round (after `a23f9bf`)
+
+- **Fidelity (081).** `maxDeviationMm` was an average; it is now `meanDeviationMm` (still the gate, tolerance 1e-3 mm). New `sampledMaxDeviationMm`
+  (5,000 samples per surface, reported, not gating, not a bound) in the plan, wire and export manifest (`deviationMm` keeps its meaning). Control: a pin lost
+  from a 20 mm ball gives mean 0.0002 mm, sampled maximum 2.016 mm. The reference is the prepared part plus inlet, not the unrepaired source.
+- **Release reports.** Each release check states the overlap counted as contact and the film limit; assembly contact and the sampled maximum are in the plan's
+  residual uncertainty. One trace line per sweep gives opposing faces and milliseconds.
+- **Stall recovery (019).** The stalled-sweep test now plans a second part in the same process and requires success.
+- **CTest output.** `QT_FORCE_STDERR_LOGGING=1` so that a failure's assertion text is captured next time.
+- Verification: 54 CTest entries pass (`LOG\081-ctest-2.log`). Fixture suite with 30,000 fidelity samples: all 208 records as baseline
+  (`LOG\stall-fid081.json`). The later reduction to 5,000 samples changes only the reported figure and was not followed by another fixture run.
+- Cost: fidelity stage on the dense sphere 2.18 s -> 2.44 s (`LOG\081-dense-*.trace`); test wall time 6.6 s (frozen baseline, same day) -> 7.4 s, the rest
+  being the neighbour check in preflight and variation.
+
+### Owner decision needed (075): how much overlap is "contact"?
+
+On adaptive (thin-column) seams a sweep overlap whose films are on average up to **0.2 mm** thick (`2 * thinColumnToleranceMm`) is counted as contact and the
+release is reported verified. In the fixture suite 185 release checks used a limit of 0.1 mm or more, 43 of them wrote off more than 0.01 mm^3, and the largest
+single write-off was 0.32 mm^3 (`LOG\stall-fid081.trace`). Thin-rim lens #5 (`LOG\075-lens5.trace`): up to 0.20 mm^3 on one release; the independent check, with
+a 0.01 mm^3 limit, finds 0.013 mm^3 and rejects it. Rigid halves do not give way, and nothing here shows that such a part demolds.
+
+Options, none taken: (a) keep the allowance, now disclosed on the plan; (b) report such plans as unverified; (c) lower the allowance and measure how many
+thin-column successes are lost. (b) and (c) change which parts succeed, so they need the owner's approval.
+
 ## Steps
 
 | ID | Status | Evidence, observation, next action |
@@ -162,7 +186,7 @@ wakes late can find the sweep already finished (the old `wait_for` code had the 
 | 016 | PASS | cancel and deadline checked in ranking, voxel and ray loops, refinement, surface rebuild and sweeps; tests above. Limited: preflight and single kernel calls are not interruptible (worker kill covers them) |
 | 017 | FAIL | not started (an estimate guard already exists in the controller) |
 | 018 | FAIL | not started |
-| 019 | FAIL | stall, fault-guard and worker failure tests exist; "next operation succeeds" in the same process after a stall not shown |
+| 019 | PASS | stall then successful plan in the same process; fault guard test; worker failure and no-orphan tests. Limited: no injected kernel crash inside a real job |
 | 020 | FAIL | no resource comparison for the scheduling change |
 | 021 | FAIL | not started |
 | 022 | FAIL | exact oracle for neighbour pairs only; none for non-neighbour semantics |
@@ -181,10 +205,12 @@ wakes late can find the sweep already finished (the old `wait_for` code had the 
 | 056 | FAIL | structured outcomes exist from earlier work; new subcodes not checked through worker and UI |
 | 057-068 | FAIL | not started |
 | 069 | FAIL | the independent check is discrete-step, not a continuous oracle |
-| 070 | FAIL | thin-rim disagreement reproduced; sweep cost profile not taken |
+| 070 | FAIL | thin-rim disagreement reproduced and explained (see 075); per-sweep faces and time traced; unions, intersections and per-sweep memory not counted |
 | 071-074 | FAIL | not started |
-| 075 | FAIL | separate-body lumps now refused; fused hook and lens #5 open |
-| 076-093 | FAIL | not started (081 note: `fidelity.maxDeviationMm` still holds a volume/area average, not a maximum) |
+| 075 | BLOCKED | separate-body lumps now refused; the allowance behind lens #5 needs an owner decision (above); fused hook open |
+| 076-080 | FAIL | not started |
+| 081 | PASS | mean and sampled maximum separated and labelled; lost-pin control. Limited: sampled, not bounded; compared with the prepared part, not the source |
+| 082-093 | FAIL | not started |
 | 094 | FAIL | deferred items remain open |
 | 095 | FAIL | not started |
 | 096 | FAIL | not started |

@@ -126,9 +126,10 @@ MasterMaterialEstimate estimateMasterMaterial(MasterToolId id, double fillVolume
 
 struct MasterFidelity {
   double toleranceMm = 0;    // declared reproduction tolerance (excludes explicit features such as the inlet)
-  double maxDeviationMm = 0; // measured between W_A + W_B + product and the source model
+  double meanDeviationMm = 0; // symmetric-difference volume over product area: an AVERAGE, which a small lost feature barely moves
   bool measured = false;
-  std::string method;        // how maxDeviationMm was obtained, e.g. "xor-volume-per-product-area"
+  std::string method;        // how meanDeviationMm was obtained, e.g. "xor-volume-per-product-area"
+  double sampledMaxDeviationMm = -1; // farthest sampled point between the reproduced and source surfaces, both ways; -1 not measured; not a bound
 };
 
 struct MasterMoldPlan {

@@ -103,7 +103,8 @@ class TstMasterWire : public QObject {
     QCOMPARE(b.seam.planeOffsetMm, a.seam.planeOffsetMm);
     QCOMPARE(b.warnings, a.warnings);
     QCOMPARE(b.residualUncertainty, a.residualUncertainty);
-    QCOMPARE(b.fidelity.maxDeviationMm, a.fidelity.maxDeviationMm);
+    QCOMPARE(b.fidelity.meanDeviationMm, a.fidelity.meanDeviationMm);
+    QCOMPARE(b.fidelity.sampledMaxDeviationMm, a.fidelity.sampledMaxDeviationMm);
     QCOMPARE(b.fidelity.method, a.fidelity.method);
     QCOMPARE(b.releaseChecks.size(), a.releaseChecks.size());
     for (std::size_t i = 0; i < a.releaseChecks.size(); ++i) {

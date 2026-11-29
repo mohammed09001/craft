@@ -73,6 +73,9 @@ class TstMasterSplit : public QObject {
     QCOMPARE(o.failure->subcode, std::string("kernel_stalled"));  // the plan ends at the first stalled sweep: nothing is built beside its thread
     QVERIFY(o.failure->message.find("did not finish") != std::string::npos);
     QVERIFY2(seconds < 60, "the plan must not wait for the kernel");
+    // The same process plans the next part while the abandoned thread may still be running.
+    const MasterMoldOutcome next = planTwoPartMasters(*engine_, seedFor(box(30, 20, 40), "after-stall"));
+    QVERIFY2(next.success(), "a plan after a stalled sweep must still work");
   }
   void cancellingDuringAReleaseSweepStopsThePlan() {
     CancellationToken token;

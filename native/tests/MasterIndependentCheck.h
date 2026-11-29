@@ -72,7 +72,7 @@ inline std::string independentCheck(IMeshGeometryEngine& e, const MeshPayload& o
   for (const auto& chk : plan.releaseChecks)
     if (chk.verification != MasterVerification::Verified) return "a release check is not verified";
   if (!plan.fidelity.measured) return "reproduction fidelity was not measured";
-  if (plan.fidelity.maxDeviationMm > plan.fidelity.toleranceMm) return "fidelity outside tolerance";
+  if (plan.fidelity.meanDeviationMm > plan.fidelity.toleranceMm) return "fidelity outside tolerance";
   return {};
 }
 
