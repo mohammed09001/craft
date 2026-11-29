@@ -7,6 +7,7 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#include "geometry/BoxTree.h"
 #include "geometry/GeometryTolerance.h"
 #include "geometry/MeshAnalysis.h"
 #include "master/MasterContract.h"
@@ -406,7 +407,7 @@ MeshPreflightResult runMeshPreflight(const std::vector<float>& positions, const 
   {
     double planeTolerance = 0;  // exact test when the bounds are too degenerate for a tolerance policy
     try { planeTolerance = buildGeometryTolerancePolicy(bounds, 0).containmentToleranceMm; } catch (const std::invalid_argument&) {}
-    struct Box { double lo[3], hi[3]; };
+    using Box = AlignedBox;
     std::vector<Box> boxes(triangleCount);
     std::vector<IntersectTriangle> tris(triangleCount);
     double meanExtent = 0;
@@ -434,7 +435,7 @@ MeshPreflightResult runMeshPreflight(const std::vector<float>& positions, const 
     };
     std::unordered_map<std::uint64_t, std::vector<std::uint32_t>> grid;
     grid.reserve(triangleCount * 2);
-    std::vector<std::uint32_t> large;  // triangles spanning thousands of cells (a big flat face): tested against every box instead of being entered in the grid
+    std::vector<std::uint32_t> large;  // triangles spanning thousands of cells (a big flat face): looked up in a box tree instead of being entered in the grid
     for (std::size_t t = 0; t < triangleCount; ++t) {
       const Box& b = boxes[t];
       const std::int64_t span = (cellOf(b.hi[0], ox) - cellOf(b.lo[0], ox) + 1) * (cellOf(b.hi[1], oy) - cellOf(b.lo[1], oy) + 1) * (cellOf(b.hi[2], oz) - cellOf(b.lo[2], oz) + 1);
@@ -479,16 +480,15 @@ MeshPreflightResult runMeshPreflight(const std::vector<float>& positions, const 
         }
       }
     }
-    for (const std::uint32_t big : large) {
-      if (limited) break;
-      const Box& ba = boxes[big];
-      for (std::size_t other = 0; other < triangleCount; ++other) {
-        if (other == big) continue;
-        if (std::binary_search(large.begin(), large.end(), static_cast<std::uint32_t>(other)) && other < big) continue;  // a pair of large triangles once
-        const Box& bb = boxes[other];
-        if (bb.lo[0] > ba.hi[0] || ba.lo[0] > bb.hi[0] || bb.lo[1] > ba.hi[1] || ba.lo[1] > bb.hi[1] || bb.lo[2] > ba.hi[2] || ba.lo[2] > bb.hi[2]) continue;
-        testPair(big, other);
+    if (!large.empty() && !limited) {
+      const BoxTree tree(boxes);
+      for (const std::uint32_t big : large) {
         if (limited) break;
+        tree.query(boxes[big], [&](std::uint32_t other) {
+          if (other == big || (other < big && std::binary_search(large.begin(), large.end(), other))) return true;  // a pair of large triangles once
+          testPair(big, other);
+          return !limited;
+        });
       }
     }
     r.selfIntersectionChecked = !limited;

@@ -60,6 +60,7 @@ add_library(craft_core STATIC
   core/contracts/Geometry.cpp
   core/contracts/Geometry.h
   core/contracts/Operation.h
+  core/geometry/BoxTree.h
   core/geometry/GeometryTolerance.cpp
   core/geometry/GeometryTolerance.h
   core/geometry/MeshAnalysis.cpp

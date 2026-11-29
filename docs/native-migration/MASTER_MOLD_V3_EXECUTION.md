@@ -191,6 +191,24 @@ The owner chose (b). Implemented in the working tree (`MasterTwoPart.cpp`): cont
 
 No test expectation was changed. A volume threshold between (a) and (b) would be a new manufacturing rule and has not been invented here.
 
+## Third round: preflight broad phase (025)
+
+Large triangles (over 2,048 grid cells) were compared with every triangle. They are now looked up in `core/geometry/BoxTree` (closed boxes, so the same
+overlapping pairs are tested). Preflight alone, generated closed meshes (`LOG\gen_tiers.py`; one run each; `LOG\025-*.txt`):
+
+| Mesh | Triangles | Frozen baseline | Before this change | After |
+|---|---:|---:|---:|---:|
+| sphere | 249k / 497k / 998k | 1.2 / 2.5 / 5.7 s | 2.1 / 4.6 / 10.1 s | 2.0 / 4.2 / 9.8 s |
+| plate with a fan of large slivers | 253k / 506k / 1,008k | 4.7 / 13.6 / 39.7 s | 7.1 / 17.6 / 44.1 s | 4.8 / 9.8 / 19.0 s |
+
+All six are `valid` and fully checked before and after, so counting neighbour pairs toward the pair budget refused none of them. Boat (582 flagged) and duck
+(41 contacts) unchanged. Peak memory of baseline and current binaries matched (175 / 340 / 675 MiB spheres) before this change; not re-measured after.
+Differential test of the tree against brute force: `boxTree_findsExactlyTheOverlappingBoxes`. 54 CTest entries and the preparation and dense fixture groups
+pass; the full fixture suite was not re-run.
+
+**Open:** the neighbour check (026) costs about 4 s per million triangles on the sphere. An early exit in the predicate gave 3 % and was removed; where the
+time goes has not been profiled.
+
 ## Steps
 
 | ID | Status | Evidence, observation, next action |
@@ -218,8 +236,8 @@ No test expectation was changed. A volume threshold between (a) and (b) would be
 | 021 | FAIL | not started |
 | 022 | FAIL | exact oracle for neighbour pairs only; none for non-neighbour semantics |
 | 023 | PASS | the 37-triangle input is not available: recorded as not reproducible; general classes tested |
-| 024 | FAIL | not started |
-| 025 | FAIL | not started |
+| 024 | FAIL | a box-overlap tree was added for the broad phase; it is not yet one shared service with `SignedDistance`'s tree (no ray or nearest queries, no cancellation) |
+| 025 | PASS | table above and the differential test. Limited: the uniform grid is kept for small triangles; memory not re-measured |
 | 026 | PASS | seven labelled neighbour pairs at 0.01x, 1x and 1000x, plain and tilted, both argument orders; exact oracle on the boat and duck. Limited: no independent re-derivation of the non-neighbour classification |
 | 027 | PASS | `preflight_anIncompleteIntersectionCheckNeverAcceptsAMesh` |
 | 028-031 | FAIL | not started |
