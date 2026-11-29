@@ -164,6 +164,31 @@ a 0.01 mm^3 limit, finds 0.013 mm^3 and rejects it. Rigid halves do not give way
 Options, none taken: (a) keep the allowance, now disclosed on the plan; (b) report such plans as unverified; (c) lower the allowance and measure how many
 thin-column successes are lost. (b) and (c) change which parts succeed, so they need the owner's approval.
 
+### Decision (owner): option (a), keep the allowance
+
+After the measurements below the owner chose (a). The (b) code was discarded (copy: `LOG\option2-allowance-unverified.patch`). Consequences, open:
+
+- The directive's rule "never output unverified success" is **not met** on adaptive (thin-column) seams: overlap in films up to 0.2 mm is certified. Each
+  release check and the plan's residual uncertainty state how much.
+- Thin-rim lens #5 still succeeds while the independent check rejects it.
+- No physical trial shows that such a part demolds. Print and test one before relying on it.
+- Closing this needs a seam builder that does not cut into the product.
+
+### Option (b) tried: measured, then discarded
+
+The owner chose (b). Implemented in the working tree (`MasterTwoPart.cpp`): contact only at kernel resolution; anything more within the old allowance is
+`unresolved_verification/thin_column_allowance`. Parts without an adaptive seam are unaffected. Results (`LOG\stall-opt2.json`, `LOG\075-opt2-ctest.log`):
+
+- Fixture successes 178 -> 148 of 208. **Every thin-column success is lost**: `curved-thin` 12/12 -> 0/12, `curved-holdout-thin` 17/18 -> 1/18 as expected,
+  `feasible-curved-fill` 8/8 -> 7/8. 29 end in `thin_column_allowance`, 1 in `kernel_stalled`.
+- Gating tests fail: two functions of `tst_master_fixtures`, and `tst_master_split::aHollowSphereGetsMastersForItsTwoBowls`. The other 53 CTest entries pass.
+- Some refusals are tiny: the hemisphere bowls are refused over 9e-5 mm^3 (seams without an allowance are already held to this).
+- Process peak 769 MiB -> 7,004 MiB. It is level until the stalled sweep (record 199, knife-edge/thin-rim holdout), then rises about 1 GiB per later record.
+  Inferred, not isolated: the abandoned kernel thread keeps allocating. In the application the worker process ends after a stall.
+- Plan times: sum 907 s -> 737 s, none over 180 s.
+
+No test expectation was changed. A volume threshold between (a) and (b) would be a new manufacturing rule and has not been invented here.
+
 ## Steps
 
 | ID | Status | Evidence, observation, next action |
@@ -207,7 +232,7 @@ thin-column successes are lost. (b) and (c) change which parts succeed, so they 
 | 069 | FAIL | the independent check is discrete-step, not a continuous oracle |
 | 070 | FAIL | thin-rim disagreement reproduced and explained (see 075); per-sweep faces and time traced; unions, intersections and per-sweep memory not counted |
 | 071-074 | FAIL | not started |
-| 075 | BLOCKED | separate-body lumps now refused; the allowance behind lens #5 needs an owner decision (above); fused hook open |
+| 075 | FAIL | separate-body lumps now refused; owner kept the thin-column allowance (above), so lens #5 stays open; fused hook open |
 | 076-080 | FAIL | not started |
 | 081 | PASS | mean and sampled maximum separated and labelled; lost-pin control. Limited: sampled, not bounded; compared with the prepared part, not the source |
 | 082-093 | FAIL | not started |
