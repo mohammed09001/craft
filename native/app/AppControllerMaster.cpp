@@ -75,10 +75,13 @@ void AppController::generateMasterMold() {
   if (busy_) return;
 
   // Like the mold: refused before any work when the part's tooling cannot fit in the memory that is free (estimateMasterMoldPeakBytes).
+  // A run that starts is also held to a limit: four fifths of what is free, and never less than the estimate that let it start.
+  masterMemoryLimitMb_ = 0;
   {
     const std::uint64_t available = memoryProbe_ ? memoryProbe_() : 0;
     const std::uint64_t triangles = model_->sourceSoup->triangleCount();
     const std::uint64_t needed = estimateMasterMoldPeakBytes(triangles);
+    if (available != 0) masterMemoryLimitMb_ = static_cast<int>(std::min<std::uint64_t>(std::max(needed, available / 5 * 4) >> 20, 1u << 30));
     if (available != 0 && needed > available) {
       const auto gib = [](std::uint64_t bytes) { return QLocale().toString(static_cast<double>(bytes) / (1024.0 * 1024.0 * 1024.0), 'f', 1); };
       emit errorOccurred(QStringLiteral("Master Mold"),
@@ -238,7 +241,8 @@ void AppController::generateMasterMold() {
     // The planner is given the same time limit, less a margin, so that it ends with its own diagnosis before the process is killed. A limit too short for a
     // margin is left to the kill alone.
     const int budgetMs = timeoutMs >= 20000 ? timeoutMs - std::min(5000, timeoutMs / 10) : 0;
-    const QByteArray jobJson = QByteArrayLiteral(R"({"kind":"master-mold","budgetMs":)") + QByteArray::number(budgetMs) + '}';
+    const QByteArray jobJson = QByteArrayLiteral(R"({"kind":"master-mold","budgetMs":)") + QByteArray::number(budgetMs) + R"(,"memoryLimitMb":)" +
+                               QByteArray::number(masterMemoryLimitMb_) + '}';
     if (!worker->start(jobJson, QByteArray(reinterpret_cast<const char*>(payload.data()), static_cast<qsizetype>(payload.size())))) {
       masterWorker_.release()->deleteLater();
       JobOutcome<MasterMoldResult> failed;

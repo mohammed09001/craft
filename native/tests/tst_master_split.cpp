@@ -106,6 +106,42 @@ class TstMasterSplit : public QObject {
       QVERIFY2(seconds < budgetMs / 1000.0 + 3.0, "the planner ran far past its budget");
     }
   }
+  void aSpentMemoryBudgetIsAResourceLimitNeverASuccessOrAGeometryFailure() {
+    const MasterSeedSnapshot seed = seedFor(wavyPlate(20, 24, 4, 6, 3), "memory");
+    for (const std::uint64_t headroomMiB : {std::uint64_t{0}, std::uint64_t{4}}) {  // spent before the start; spent part way (the plan needs tens of MiB)
+      MasterMoldEngineHooks hooks;
+      hooks.memoryLimitBytes = headroomMiB == 0 ? 1 : processPrivateBytes() + (headroomMiB << 20);
+      const MasterMoldOutcome o = planTwoPartMasters(*engine_, seed, {}, hooks);
+      QVERIFY2(!o.success(), "a plan must not succeed past its memory budget");
+      QCOMPARE(o.code, MasterOutcomeCode::ResourceLimit);
+      QCOMPARE(o.failure->subcode, std::string("memory"));
+    }
+  }
+  void runningOutOfMemoryWhileBuildingIsNotReportedAsAGeometryFailure() {
+    // Thrown from inside the construction of a candidate, where every other error becomes a failed candidate and the search goes on.
+    for (const char* stageName : {"building_working_halves", "verifying_release"}) {
+      int builds = 0;
+      MasterMoldEngineHooks hooks;
+      hooks.onStage = [&](const MasterMoldProgressStage& st) {
+        if (st.stage == stageName) {
+          ++builds;
+          throw std::bad_alloc();
+        }
+      };
+      const MasterMoldOutcome o = planTwoPartMasters(*engine_, seedFor(box(30, 20, 40), "bad-alloc"), {}, hooks);
+      QCOMPARE(o.code, MasterOutcomeCode::ResourceLimit);
+      QCOMPARE(o.failure->subcode, std::string("memory"));
+      QCOMPARE(builds, 1);  // the search did not carry on to another candidate
+    }
+  }
+  void oneSweepThreadGivesTheSameVerifiedPlan() {
+    MasterMoldEngineHooks hooks;
+    hooks.maxThreads = 1;
+    const MasterSeedSnapshot seed = seedFor(wavyPlate(20, 24, 4, 6, 3), "one-thread");
+    const MasterMoldOutcome one = planTwoPartMasters(*engine_, seed, {}, hooks), all = planTwoPartMasters(*engine_, seed);
+    QVERIFY(one.success() && all.success());
+    QCOMPARE(one.plan->fingerprint, all.plan->fingerprint);
+  }
   void aBodyThatNeedsNoCutIsLeftWhole() {
     const SplitProposal p = proposeSplit(floats(box(30, 20, 40)), box(30, 20, 40).indices, {});
     QVERIFY(p.ran);

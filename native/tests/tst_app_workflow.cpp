@@ -19,6 +19,7 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <psapi.h>
+#include <tlhelp32.h>
 #endif
 #include <QSignalSpy>
 #include <QThreadPool>
@@ -148,6 +149,26 @@ SegmentationOutcome runSegmentationFlow() {
       if (run.role == FaceRole::RegistrationKey) out.keyTriangles += run.triangleCount;
   return out;
 }
+
+#ifdef Q_OS_WIN
+/// Processes whose parent is this test process and that are still running.
+static int childProcesses() {
+  const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+  if (snapshot == INVALID_HANDLE_VALUE) return -1;
+  PROCESSENTRY32W entry{};
+  entry.dwSize = sizeof entry;
+  int count = 0;
+  for (BOOL more = Process32FirstW(snapshot, &entry); more; more = Process32NextW(snapshot, &entry)) {
+    if (entry.th32ParentProcessID != GetCurrentProcessId() || _wcsicmp(entry.szExeFile, L"conhost.exe") == 0) continue;
+    const HANDLE h = OpenProcess(SYNCHRONIZE, FALSE, entry.th32ProcessID);
+    if (!h) continue;
+    if (WaitForSingleObject(h, 0) == WAIT_TIMEOUT) ++count;
+    CloseHandle(h);
+  }
+  CloseHandle(snapshot);
+  return count;
+}
+#endif
 
 class WorkflowTest : public QObject {
   Q_OBJECT
@@ -3210,6 +3231,36 @@ class WorkflowTest : public QObject {
     QVERIFY(!there->busy());
     QCOMPARE(there->masterMold().value("status").toString(), QStringLiteral("current"));
     QVERIFY(there->scene()->count() > 1);
+  }
+
+  // Cancel, reset, a new model, the time limit and closing: each must leave no worker process behind (not just a result that is ignored).
+  void everyWayOfStoppingAMasterMoldRunLeavesNoWorkerProcess_data() {
+    QTest::addColumn<int>("way");
+    QTest::newRow("cancel") << 0;
+    QTest::newRow("reset") << 1;
+    QTest::newRow("a new model is imported") << 2;
+    QTest::newRow("the time limit") << 3;
+    QTest::newRow("the application closes") << 4;
+  }
+  void everyWayOfStoppingAMasterMoldRunLeavesNoWorkerProcess() {
+#ifndef Q_OS_WIN
+    QSKIP("child processes are counted with the Windows API");
+#else
+    QFETCH(int, way);
+    QVERIFY(waitFor([] { return childProcesses() == 0; }, 20000));
+    auto app = makeApp();
+    app->importStlFile(bracket());
+    QVERIFY(waitFor([&] { return app->modelPhase() == "ready"; }));
+    if (way == 3) app->setMasterMoldTimeoutMs(1);
+    app->generateMasterMold();
+    QVERIFY2(childProcesses() >= 1, "the run did not start a process, so nothing below would be proved");
+    if (way == 0) app->cancelCurrentJob();
+    if (way == 1) app->resetMasterMold();
+    if (way == 2) app->importStlFile(bracket());
+    if (way == 4) app.reset();
+    QVERIFY2(waitFor([] { return childProcesses() == 0; }, 10000), "a worker process is still running");
+    if (app) QVERIFY(waitFor([&] { return !app->busy() && !app->masterMold().value("generating").toBool(); }, 10000));
+#endif
   }
 
   void cancellingAWorkerMasterMoldStopsItForRealAndAllowsANewRunAtOnce() {

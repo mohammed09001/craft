@@ -256,6 +256,32 @@ chose. A sweep verdict is not a plan outcome: how many plans would change was no
 
 Owner decision: work on the release check stops here. The production sweep stays; the speed gain of 069-080 is recorded as not achieved.
 
+## Fifth round: safety and resource limits (013, 017, 012)
+
+**One job budget** (`MasterMoldEngineHooks`): cancel token, deadline, `memoryLimitBytes` (private bytes of the job's process), `maxThreads` (release sweeps).
+`jobStopCode` / `throwIfCancelled` check all of them in one place. Outcome on a spent budget: `resource_limit/deadline` or `resource_limit/memory`.
+
+- Memory is checked wherever cancel is, plus reservations before the coverage bitsets and the surface-rebuild lattice. Sweep threads are reduced when the
+  room left is small (150 MiB per thread: an allowance, not a measurement).
+- `std::bad_alloc` now passes through the handlers that turn errors into failed candidates. Before, running out of memory while building was reported as a
+  geometry failure and the search carried on.
+- The application passes the worker a limit of four fifths of the free physical memory, never less than the estimate that let the run start
+  (`memoryLimitMb` in the job; none if free memory cannot be read).
+
+Verification (`LOG\013-ctest.log`, `017-*.txt`, `012-app.txt`):
+- tests: spent budget before and during a plan; `bad_alloc` thrown while building and while verifying; one sweep thread gives the same plan fingerprint;
+  a worker job with an 8 MiB limit returns `resource_limit/memory`;
+- cancel, reset, importing another model, the time limit and destroying the controller each leave no child process (counted with the Windows process list;
+  each case first requires that one exists);
+- 54 CTest entries pass; fixture suite: all 208 records unchanged (`LOG\stall-budget013.json`), process peak 769 MiB. Sum of plan times 853 s against 792 s
+  in the previous run, with no memory limit set in the suite; not repeated, cause not established;
+- duck through the application with the limit active: 16.8 s, worker peak working set 270 MiB (`LOG\017-duck-app.json`).
+
+Limits: one kernel call can overshoot the memory limit, and a kernel allocation failure may surface as a fault or a worker crash rather than `bad_alloc`.
+The thread cap does not cover the kernel adapter's own level-set threads. Allocations bounded by existing caps (adaptive seam leaves, sweep prisms, column
+census) have no reservation of their own. The reduced-thread path under low memory has no dedicated test. "Application closes" was tested by destroying
+the controller, not by closing the window; CPU use after a stop was not sampled (the process is gone).
+
 ## Steps
 
 | ID | Status | Evidence, observation, next action |
@@ -271,12 +297,12 @@ Owner decision: work on the release check stops here. The production sweep stays
 | 009 | PASS | table above. Limited: load not controlled; no cold-cache run; app plus worker not measured |
 | 010 | PASS | ranking above. Limited: transport, viewport and per-sweep costs not measured |
 | 011 | FAIL | ownership traced (detached threads, raw engine pointer, shared-solid fallback) and fixed; kernel thread-safety contract not checked against its documentation |
-| 012 | FAIL | `tst_geometry_worker` shows cancel kills a real master job (no process left), an outside kill is not a success, a destroyed launcher leaves no worker; reset, input change and close with a running job not observed |
-| 013 | FAIL | one deadline derived from the application's timeout; no memory allowance or worker cap in it |
+| 012 | PASS | cancel, reset, input change, timeout and controller destruction leave no worker process (fifth round). Limited: window close and CPU sampling not done |
+| 013 | PASS | one budget: deadline, memory limit, sweep thread cap, cancel; defaults from the app's timeout and free memory (fifth round). Limited: thread cap covers sweeps only |
 | 014 | PASS | joined threads; `LOG\019-sweep-fault-*.txt`; planner stops on a stall. Limited: an engine reference can outlive its owner for a stalled thread until exit |
 | 015 | PASS | shared solid serialised; sweeps stable over the fixture suite. Limited: no dedicated repeated race test |
 | 016 | PASS | cancel and deadline checked in ranking, voxel and ray loops, refinement, surface rebuild and sweeps; tests above. Limited: preflight and single kernel calls are not interruptible (worker kill covers them) |
-| 017 | FAIL | not started (an estimate guard already exists in the controller) |
+| 017 | PASS | low-budget tests give structured resource errors, never a success; `bad_alloc` no longer a geometry failure. Limited: see the fifth round's limits |
 | 018 | FAIL | not started |
 | 019 | PASS | stall then successful plan in the same process; fault guard test; worker failure and no-orphan tests. Limited: no injected kernel crash inside a real job |
 | 020 | FAIL | no resource comparison for the scheduling change |

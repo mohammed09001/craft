@@ -72,6 +72,7 @@ CoverageAnalysis analyzeTwoDirectionCoverage(const std::vector<float>& positions
   out.directions = static_cast<int>(dirs.size());
 
   // blockedMold[d] = mold voxels with no free ray along dirs[d].
+  throwIfCancelled(hooks, static_cast<std::uint64_t>(dirs.size()) * words * sizeof(std::uint64_t) + 4 * static_cast<std::uint64_t>(total));
   std::vector<std::vector<std::uint64_t>> blocked(dirs.size(), std::vector<std::uint64_t>(words, 0));
   for (std::size_t d = 0; d < dirs.size(); ++d) {
     throwIfCancelled(hooks);

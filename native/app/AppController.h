@@ -723,6 +723,7 @@ class AppController : public QObject {
   std::unique_ptr<WorkerProcess> masterWorker_;
   std::unique_ptr<WorkerProcess> moldWorker_;
   int masterRunGeneration_ = 0;
+  int masterMemoryLimitMb_ = 0;  // the running generation's memory limit, 0 when free memory could not be read
   int masterTimeoutMs_ = 180000;  // DEFAULT_MASTER_MOLD_WORKER_TIMEOUT_MS
   bool masterRunning_ = false;
   QString masterTimeoutMessage_;

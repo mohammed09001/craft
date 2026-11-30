@@ -14,6 +14,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <new>
 #include <mutex>
 #include <numeric>
 #include <unordered_map>
@@ -498,7 +499,14 @@ SweepOutcome verifySweepCore(IMeshGeometryEngine& engine, const SolidPtr& moving
       job->finished.notify_all();
     };
     const bool serialSweeps = std::getenv("CRAFT_SWEEP_SERIAL") != nullptr;  // a switch for finding a crash: no worker threads
-    const std::size_t workers = serialSweeps ? 1 : std::min<std::size_t>(job->chunkCount, std::clamp<std::size_t>(std::thread::hardware_concurrency(), 1, 8));
+    std::size_t workers = serialSweeps ? 1 : std::min<std::size_t>(job->chunkCount, std::clamp<std::size_t>(std::thread::hardware_concurrency(), 1, 8));
+    if (hooks.maxThreads > 0) workers = std::min<std::size_t>(workers, static_cast<std::size_t>(hooks.maxThreads));
+    if (hooks.memoryLimitBytes != 0) {  // fewer threads when memory is short; the figure per thread is a rough allowance, not a measurement
+      constexpr std::uint64_t kBytesPerSweepThread = 150ull << 20;
+      const std::uint64_t held = processPrivateBytes();
+      const std::uint64_t room = hooks.memoryLimitBytes > held ? hooks.memoryLimitBytes - held : 0;
+      workers = std::min<std::size_t>(workers, static_cast<std::size_t>(std::max<std::uint64_t>(1, room / kBytesPerSweepThread)));
+    }
     // Joins every thread on the way out, however that happens (also if starting one throws).
     struct Threads {
       std::shared_ptr<ChunkJob> job;
@@ -514,7 +522,7 @@ SweepOutcome verifySweepCore(IMeshGeometryEngine& engine, const SolidPtr& moving
     {
       std::unique_lock<std::mutex> lock(job->mutex);
       while (!job->finished.wait_until(lock, std::min(deadline, std::chrono::steady_clock::now() + std::chrono::milliseconds(50)), [&] { return job->exited >= workers; })) {
-        if (hooks.cancel.isCancelled() || (hooks.deadline && std::chrono::steady_clock::now() >= *hooks.deadline)) job->stop = true;  // the chunks in flight finish (or run into the time limit), no new one starts
+        if (jobStopCode(hooks)) job->stop = true;  // the chunks in flight finish (or run into the time limit), no new one starts
         if (std::chrono::steady_clock::now() < deadline) continue;
         job->stop = true;
         for (std::thread& t : threads.running) t.detach();
@@ -558,6 +566,8 @@ SweepOutcome verifySweepCore(IMeshGeometryEngine& engine, const SolidPtr& moving
     if (isJobStop(error)) throw;
     out.verification = MasterVerification::Unverified;
     out.note = std::string("the sweep could not be evaluated by the kernel: ") + error.what();
+  } catch (const std::bad_alloc&) {
+    throw;
   } catch (const std::exception& error) {
     out.verification = MasterVerification::Unverified;
     out.note = std::string("the sweep could not be evaluated by the kernel: ") + error.what();
@@ -1723,6 +1733,8 @@ BuildResult buildCandidateUnguarded(IMeshGeometryEngine& engine, const MasterSee
   } catch (const CodedError& error) {
     if (isJobStop(error)) throw;
     result.failure = failureOf(MasterOutcomeCode::ConstructionFailure, MasterReleaseStage::None, std::string("geometry kernel failure: ") + error.what(), {}, "kernel");
+  } catch (const std::bad_alloc&) {
+    throw;
   } catch (const std::exception& error) {
     result.failure = failureOf(MasterOutcomeCode::ConstructionFailure, MasterReleaseStage::None, std::string("geometry kernel failure: ") + error.what(), {}, "kernel");
   }
@@ -1913,6 +1925,8 @@ std::optional<MasterSeedSnapshot> mergeOverlappingBodies(IMeshGeometryEngine& en
     const MeshPayload out = engine.meshFromSolid(merged, {}, "master-merge-overlapping-bodies");
     if (out.empty()) return std::nullopt;
     return withMesh(seed, out);
+  } catch (const std::bad_alloc&) {
+    throw;
   } catch (const std::exception&) {
     return std::nullopt;
   }
@@ -1936,6 +1950,8 @@ std::optional<MasterSeedSnapshot> remeshSkin(IMeshGeometryEngine& engine, const 
     Bounds3 grid = b;
     grid.min = {b.min.x - 2 * edge, b.min.y - 2 * edge, b.min.z - 2 * edge};
     grid.max = {b.max.x + 2 * edge, b.max.y + 2 * edge, b.max.z + 2 * edge};
+    const double samples = std::ceil((grid.max.x - grid.min.x) / edge + 1) * std::ceil((grid.max.y - grid.min.y) / edge + 1) * std::ceil((grid.max.z - grid.min.z) / edge + 1);
+    throwIfCancelled(hooks, static_cast<std::uint64_t>(samples * 2 * sizeof(double)));  // the lattice holds about two values per cell
     std::atomic<std::size_t> evaluations{0};
     const auto sdf = [&](const Point3& p) {
       if (((evaluations.fetch_add(1, std::memory_order_relaxed) + 1) & 0x3FF) == 0) throwIfCancelled(hooks);
@@ -1986,6 +2002,8 @@ std::optional<MasterSeedSnapshot> remeshSkin(IMeshGeometryEngine& engine, const 
   } catch (const CodedError& error) {
     if (isJobStop(error)) throw;
     return std::nullopt;
+  } catch (const std::bad_alloc&) {
+    throw;
   } catch (const std::exception&) {
     return std::nullopt;
   }
@@ -2584,16 +2602,22 @@ MasterMoldOutcome planTwoPartMasters(IMeshGeometryEngine& engine, const MasterSe
     stage = s.detail ? s.stage + " (" + *s.detail + ")" : s.stage;
     if (hooks.onStage) hooks.onStage(s);
   };
+  const auto limited = [&](const std::string& what, const char* subcode) {
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+    return makeMasterFailure(failureOf(MasterOutcomeCode::ResourceLimit, MasterReleaseStage::None,
+                                       what + " after " + fmt(ms / 1000) + " s while " + stage +
+                                           ". The search was not finished: this says nothing about whether the product can be molded.",
+                                       {}, subcode),
+                             ms);
+  };
   try {
     return planWithinBudget(engine, seed, profile, tracked);
   } catch (const CodedError& error) {
-    if (error.code() != "deadline") throw;
-    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
-    return makeMasterFailure(failureOf(MasterOutcomeCode::ResourceLimit, MasterReleaseStage::None,
-                                       "the time budget ran out after " + fmt(ms / 1000) + " s while " + stage +
-                                           ". The search was not finished: this says nothing about whether the product can be molded.",
-                                       {}, "deadline"),
-                             ms);
+    if (error.code() == "deadline") return limited("the time budget ran out", "deadline");
+    if (error.code() == "memory") return limited("the memory budget ran out", "memory");
+    throw;
+  } catch (const std::bad_alloc&) {
+    return limited("memory ran out", "memory");
   }
 }
 }  // namespace craft
