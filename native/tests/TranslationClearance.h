@@ -27,8 +27,12 @@ struct TranslationClearance {
   // clear. 0 when clear. A 0.01 mm lip high above a body reports the whole height.
   double depthMm = 0;
   double thicknessMm = 0;  // largest depth x |n_z| (the larger of the two faces'): for surfaces that merely cross by rounding this stays at the rounding
+  // Largest sampled length of MOVING material that has the obstacle ahead of it on one line, x |n_z|: for a skin of the moving body it is the skin's
+  // thickness however far the obstacle is. A sideways overlap along a wall parallel to the motion is NOT measured by it (it reports the wall's height).
+  double columnThicknessMm = 0;
   std::array<double, 3> witness{};  // the point of the largest thickness (mesh frame)
   std::uint64_t pairsTested = 0;
+  std::uint64_t columnsDiscarded = 0;  // sample lines that did not enter and leave the body equally often (they ran into an edge): not measured
 };
 
 /// `direction` is +1 or -1 along z. Two faces whose footprints overlap in a strip no wider than `minWidthMm` (twice its area over its perimeter) only touch:

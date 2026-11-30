@@ -232,6 +232,30 @@ rule: 52 sweeps verified today with films report more than the film limit.
 The production release check is unchanged. A faster one needs a measure of film thickness that does not come from the Boolean overlap (for each line, the
 length of moving material that has obstacle ahead of it), or a replacement for the film rule.
 
+### Column thickness measurement (073, 075), shadow only, not enabled
+
+For sample lines in each interfering overlap: the length of moving material that has the obstacle ahead, times the larger |n_z| of the two faces
+(`TranslationClearance::columnThicknessMm`, test code). Lines that do not enter and leave the body equally often are discarded (9 samples in 7 sweeps; without
+this check three plain-contact releases read 1-4 mm). Compared against the production sweep on 1,076 release sweeps (`LOG\stall-column2.trace`,
+`analyze_column.py`), passing when the figure is within the sweep's film limit (or 1e-5 mm):
+
+| Current verdict | Sweeps | Measurement passes | Measurement refuses |
+|---|---:|---:|---:|
+| verified | 1,073 | 1,059 | 14 |
+| blocked | 2 | 0 | 2 |
+| unverified | 1 | 1 | 0 |
+
+- Of the 14: 13 are adaptive-seam sweeps verified with films, with column figures of 0.2-0.9 mm against the 0.2 mm limit; 1 had no film written off.
+- Time 60 s against 279 s for the sweeps; slowest 1.3 s.
+- Blind spot, pinned by a test: an overlap sideways along a wall parallel to the motion reads as the wall's height. Whether any of the 14 is that blind spot or a
+  real interference the volume rule averages away is **not known**: it needs a third, independent measurement.
+- It is a maximum over samples, where the current rule is a mean per body: stricter by construction, and a sample maximum can miss a thicker spot.
+
+**Not enabled.** Replacing the sweep with this would change the verdict of 15 of 1,076 sweeps (14 new refusals, 1 new pass), i.e. change the film rule the owner
+chose. A sweep verdict is not a plan outcome: how many plans would change was not measured.
+
+Owner decision: work on the release check stops here. The production sweep stays; the speed gain of 069-080 is recorded as not achieved.
+
 ## Steps
 
 | ID | Status | Evidence, observation, next action |

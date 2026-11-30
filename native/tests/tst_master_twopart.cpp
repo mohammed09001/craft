@@ -462,6 +462,11 @@ class TstMasterTwoPart : public QObject {
     const MeshPayload sheet = meshOf(box3(2, 2, 500, 8, 8, 500.01));
     QVERIFY(std::fabs(run(block, sheet, 1).depthMm - 500.01) < 1e-4);  // the kernel stores float32: 500.01 is 500.01001
     QCOMPARE(run(block, sheet, -1).depthMm, 0.0);
+    // A 0.05 mm skin under that sheet: the material in the way is the skin, although it travels 500 mm to get there.
+    const MeshPayload skin = meshOf(box3(0, 0, 0, 10, 10, 0.05));
+    QVERIFY(std::fabs(run(skin, sheet, 1).columnThicknessMm - 0.05) < 1e-6);
+    // The known blind spot: 0.05 mm of sideways overlap along a 10 mm wall reads as the wall's height.
+    QVERIFY(std::fabs(run(block, meshOf(box3(9.95, 0, 20, 12, 10, 22)), 1).columnThicknessMm - 10) < 1e-6);
     // A lip reaching 0.05 mm over the block's top face.
     const MeshPayload lip = meshOf(box3(9.95, 0, 10, 12, 10, 12));
     QVERIFY(std::fabs(run(block, lip, 1).depthMm - 12) < 1e-6);

@@ -107,6 +107,35 @@ TranslationClearance translationClearance(const MeshPayload& moving, const std::
   boxes.reserve(ahead.size());
   for (const Face& f : ahead) boxes.push_back(f.box());
   const BoxTree tree(boxes);
+  // The moving body's whole surface, to measure how much of it a line holds below a height: sum over its faces under that line of (leaving ? + : -) min(z, h).
+  std::vector<Face> surface = trailing;
+  const std::size_t entering = surface.size();
+  collect(moving, dir, 1.0, 0.0, surface);
+  std::vector<AlignedBox> surfaceBoxes;
+  surfaceBoxes.reserve(surface.size());
+  for (const Face& f : surface) surfaceBoxes.push_back(f.box());
+  const BoxTree surfaceTree(surfaceBoxes);
+  const double inf = std::numeric_limits<double>::infinity();
+  const auto materialBelow = [&](double x, double y, double h) {
+    double length = 0;
+    int balance = 0;  // a line through a closed body leaves it as often as it enters
+    surfaceTree.query({{x, y, -inf}, {x, y, inf}}, [&](std::uint32_t j) {
+      const Face& f = surface[j];
+      const double turn = (f.x[1] - f.x[0]) * (f.y[2] - f.y[0]) - (f.y[1] - f.y[0]) * (f.x[2] - f.x[0]);
+      for (std::size_t e = 0; e < 3; ++e) {
+        const std::size_t n = (e + 1) % 3;
+        if (!(turn * ((f.x[n] - f.x[e]) * (y - f.y[e]) - (f.y[n] - f.y[e]) * (x - f.x[e])) > 0)) return true;  // the line misses this face
+      }
+      balance += j < entering ? -1 : 1;
+      length += (j < entering ? -1.0 : 1.0) * std::min(f.zAt(x, y), h);
+      return true;
+    });
+    if (balance != 0) {
+      ++result.columnsDiscarded;
+      return 0.0;
+    }
+    return std::max(0.0, length);
+  };
   for (std::size_t g = 0; g < trailing.size(); ++g) {
     if ((g & 0x3FF) == 0) throwIfCancelled(hooks);
     const Face& s = trailing[g];
@@ -115,10 +144,23 @@ TranslationClearance translationClearance(const MeshPayload& moving, const std::
     tree.query(query, [&](std::uint32_t i) {
       const Face& o = ahead[i];
       const double reach = boxes[i].hi[2] - query.lo[2];  // the most this pair could penetrate
-      if (!(reach > result.thicknessMm) && !(reach > result.depthMm)) return true;
+      if (!(reach > result.thicknessMm) && !(reach > result.depthMm) && !(reach > result.columnThicknessMm)) return true;
       ++result.pairsTested;
       const Polygon poly = footprintOverlap(o, s);
       if (poly.n < 3 || !(widthOf(poly) > minWidthMm)) return true;
+      // Column samples inside the overlap (its middle and points toward each corner), never on an edge, where a line would meet two faces.
+      double cx = 0, cy = 0;
+      for (std::size_t k = 0; k < poly.n; ++k) {
+        cx += poly.p[k][0] / static_cast<double>(poly.n);
+        cy += poly.p[k][1] / static_cast<double>(poly.n);
+      }
+      for (std::size_t k = 0; k <= poly.n; ++k) {
+        const double px = k == poly.n ? cx : 0.9 * poly.p[k][0] + 0.1 * cx, py = k == poly.n ? cy : 0.9 * poly.p[k][1] + 0.1 * cy;
+        const double h = o.zAt(px, py);
+        if (!(h - s.zAt(px, py) > 0)) continue;
+        const double thickness = materialBelow(px, py, h) * std::max(o.nz, s.nz);
+        result.columnThicknessMm = std::max(result.columnThicknessMm, thickness);
+      }
       for (std::size_t k = 0; k < poly.n; ++k) {
         const double px = poly.p[k][0], py = poly.p[k][1];
         const double depth = o.zAt(px, py) - s.zAt(px, py);
