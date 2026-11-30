@@ -20,6 +20,7 @@
 #include "master/MasterPlanning.h"
 #include "master/MasterCoverage.h"
 #include "master/MasterTwoPart.h"
+#include "master/MeshRepair.h"
 #include "master/TriangleIntersection.h"
 
 using namespace craft;
@@ -505,6 +506,82 @@ class TstMasterTwoPart : public QObject {
     }
     qInfo("%d blocked and %d clear motions of random boxes", blocked, clear);
     QVERIFY(blocked > 20 && clear > 200);
+  }
+  void repair_aDuplicatedFaceAndAFewReversedFacesAreRepairedWithoutMovingAPoint() {
+    const MeshPayload clean = box(30, 20, 40);
+    MeshPayload twice = clean, reversed = clean;
+    twice.indices.insert(twice.indices.end(), {clean.indices[0], clean.indices[1], clean.indices[2]});
+    std::swap(reversed.indices[1], reversed.indices[2]);
+    for (const auto& [name, mesh] : {std::pair<std::string, const MeshPayload*>{"twice", &twice}, {"reversed", &reversed}}) {
+      const MasterMoldOutcome o = planTwoPartMasters(*engine_, seedFor(*mesh, name));
+      QVERIFY2(o.success(), describe(o).c_str());
+      QVERIFY(std::any_of(o.plan->warnings.begin(), o.plan->warnings.end(), [](const std::string& w) { return w.find("without moving any point") != std::string::npos; }));
+      verifyIndependently(clean, o);  // against the shape that was meant
+    }
+    // A cavity's inward shell is a body of its own: nothing about it is "reversed".
+    MeshPayload hollow = box(30, 30, 30), inner = box(10, 10, 10);
+    for (std::size_t i = 0; i < inner.indices.size(); i += 3) std::swap(inner.indices[i + 1], inner.indices[i + 2]);
+    const std::uint32_t base = static_cast<std::uint32_t>(hollow.vertexCount());
+    for (std::size_t i = 0; i < inner.vertexCount(); ++i)
+      hollow.positions.insert(hollow.positions.end(), {inner.positions[3 * i] + 10, inner.positions[3 * i + 1] + 10, inner.positions[3 * i + 2] + 10});
+    for (const std::uint32_t i : inner.indices) hollow.indices.push_back(base + i);
+    const std::vector<float> pos(hollow.positions.begin(), hollow.positions.end());
+    QVERIFY(!repairUnambiguousDefects(pos, hollow.indices).has_value());
+  }
+  void repair_refusesWhatWouldNeedAChoice() {
+    const MeshPayload clean = box(30, 20, 40);
+    const std::vector<float> pos(clean.positions.begin(), clean.positions.end());
+    QVERIFY(!repairUnambiguousDefects(pos, clean.indices).has_value());  // nothing to do
+    std::vector<std::uint32_t> half = clean.indices;
+    for (std::size_t t = 0; t < 6; ++t) std::swap(half[3 * t + 1], half[3 * t + 2]);  // half of the faces each way: which is outside?
+    const auto fix = repairUnambiguousDefects(pos, half);
+    std::vector<std::uint32_t> open = clean.indices;
+    open.resize(open.size() - 3);
+    std::swap(open[1], open[2]);
+    QVERIFY(!repairUnambiguousDefects(pos, open).has_value());  // a hole is never closed
+    if (fix) {  // faces of a box have unequal areas: if one side clearly dominates, the result must still be a valid solid
+      const MeshPreflightResult r = runMeshPreflight(pos, fix->indices);
+      QVERIFY(std::none_of(r.issues.begin(), r.issues.end(), [](const MeshPreflightIssue& i) { return i.code == "inconsistent_winding"; }));
+    }
+  }
+  void frame_aModelFarFromTheOriginPlansAsItDoesAtTheOrigin() {
+    int compared = 0;
+    for (const double shift : {10000.0, 100000.0}) {
+      for (MeshPayload mesh : {box(30, 20, 40), torus(25, 8, 48, 24)}) {
+        rotate(mesh, 1, 2, 3, 37);
+        // The coordinates a file at that place would hold (float32), and the same ones brought back by the same whole millimetres.
+        MeshPayload far = mesh, near = mesh;
+        for (std::size_t i = 0; i < mesh.vertexCount(); ++i) {
+          far.positions[3 * i] = static_cast<float>(mesh.positions[3 * i] + shift);
+          near.positions[3 * i] = far.positions[3 * i] - shift;
+        }
+        const MasterMoldOutcome a = planTwoPartMasters(*engine_, seedFor(far, "frame")), b = planTwoPartMasters(*engine_, seedFor(near, "frame"));
+        qInfo("shift %.0f, %zu triangles: %s", shift, mesh.triangleCount(), masterOutcomeCodeName(a.code));
+        QCOMPARE(a.code, b.code);  // where the model is changes nothing about the answer
+        if (!a.success()) continue;
+        ++compared;
+        for (std::size_t k = 0; k < 2; ++k) {
+          QCOMPARE(a.plan->masters[k].mesh.indices.size(), b.plan->masters[k].mesh.indices.size());
+          QVERIFY(std::fabs(a.plan->halves[k].facts.volumeMm3 - b.plan->halves[k].facts.volumeMm3) < 1e-3 * b.plan->halves[k].facts.volumeMm3);
+          QVERIFY(std::fabs(a.plan->halves[k].facts.bounds.min.x - b.plan->halves[k].facts.bounds.min.x - shift) < 0.05);
+          // The print transform still takes the half, where the model is, onto the print bed.
+          const auto& m = a.plan->masters[k].printFromModel;
+          double lowest = 1e30;
+          for (std::size_t v = 0; v < a.plan->halves[k].mesh.vertexCount(); ++v) {
+            const double* p = &a.plan->halves[k].mesh.positions[3 * v];
+            lowest = std::min(lowest, m[2] * p[0] + m[6] * p[1] + m[10] * p[2] + m[14]);
+          }
+          const auto& n = b.plan->masters[k].printFromModel;
+          double expected = 1e30;
+          for (std::size_t v = 0; v < b.plan->halves[k].mesh.vertexCount(); ++v) {
+            const double* p = &b.plan->halves[k].mesh.positions[3 * v];
+            expected = std::min(expected, n[2] * p[0] + n[6] * p[1] + n[10] * p[2] + n[14]);
+          }
+          QVERIFY(std::fabs(lowest - expected) < 0.05);
+        }
+      }
+    }
+    QVERIFY2(compared >= 2, "too few successful pairs to prove anything about the returned frame");
   }
   void preflight_aDenseMeshIsCheckedInBoundedTime() {
     const MeshPayload m = sphere(30, 200, 400);  // ~160k triangles

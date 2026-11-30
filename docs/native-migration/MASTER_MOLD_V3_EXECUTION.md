@@ -282,6 +282,35 @@ The thread cap does not cover the kernel adapter's own level-set threads. Alloca
 census) have no reservation of their own. The reduced-thread path under low memory has no dedicated test. "Application closes" was tested by destroying
 the controller, not by closing the window; CPU use after a stop was not sampled (the process is gone).
 
+## Sixth round: mesh repair (028-031)
+
+**Anatomy** (`LOG\mesh_anatomy.py`): the boat and the duck are each one closed, manifold, consistently wound body. The boat's only defect is crossing surfaces.
+
+**Why the boat's rebuild is refused, and rightly** (temporary diagnostic, `LOG\030-boat-diag2.err`): lattice of 320 cells, deviation 1.834 mm, budget 0.85 mm.
+Of the sampled original points farther than the budget, all lie inside the rebuilt solid; by winding number **1,040 are on the original's true outer
+boundary** (worst 1.816 mm: gaps narrower than the lattice were filled) and 344 are buried overlap. The rebuilt surface itself is everywhere within budget of
+the original. So the refusal is real shape loss, not a measuring artefact.
+
+**What fixing the boat needs (030):** cutting the crossing surfaces of one body against each other exactly (a mesh arrangement with winding-number
+classification). Neither the kernel nor anything in the project does that. It means a substantial new exact-predicate algorithm or a new library, which needs
+the owner's approval.
+
+**Repairs added (029),** `core/master/MeshRepair`, on a private copy, no vertex moved, added or merged: duplicate faces listed once; a minority (under a third by
+area) of a body's faces turned the other way are reversed; revalidated by preflight; the counts and area are a plan warning. Refused as before: holes, edges
+with more than two faces, a body with comparable orientations, an entirely inverted body. A duplicate face previously ended in a confusing construction failure.
+
+**Far from the origin (028):** from 10,000 mm releasable shapes became unverifiable or planless (the kernel stores float32). Models whose centre is beyond
+500 mm are now planned in a frame shifted by whole millimetres (exact subtraction) and the halves, print transforms, flat seam offset and failure region are
+returned to the model frame. Control: box and torus at 10,000 and 100,000 mm give the same outcome code as the same coordinates brought back, with matching
+half volumes, bounds and print placement. The kernel does offer `MeshGL64`; the shared adapter feeds float32 like the reference, and direct Mold uses the same
+adapter, so it was not switched.
+
+Verification: 54 CTest entries pass (`LOG\029-ctest.log`), including the unchanged test that a box missing one triangle is refused; fixture suite: all 208
+records unchanged (`LOG\stall-repair029.json`).
+
+**Owner decision open:** should a hole of exactly one triangle be closed? The directive allows closing small boundaries when the closure is unambiguous; an
+existing test states that closing is a choice and requires refusal. Left as refused.
+
 ## Steps
 
 | ID | Status | Evidence, observation, next action |
@@ -313,7 +342,10 @@ the controller, not by closing the window; CPU use after a stop was not sampled 
 | 025 | PASS | table above and the differential test. Limited: the uniform grid is kept for small triangles; memory not re-measured |
 | 026 | PASS | seven labelled neighbour pairs at 0.01x, 1x and 1000x, plain and tilted, both argument orders; exact oracle on the boat and duck. Limited: no independent re-derivation of the non-neighbour classification |
 | 027 | PASS | `preflight_anIncompleteIntersectionCheckNeverAcceptsAMesh` |
-| 028-031 | FAIL | not started |
+| 028 | FAIL | local frame for far models, with controls (sixth round); `MeshGL64` exists and is not adopted (shared with direct Mold); no scale metamorphic set of its own |
+| 029 | BLOCKED | duplicates and reversed faces repaired with change metrics; closing holes needs the owner's decision; degenerate-face removal and safe welds not added |
+| 030 | BLOCKED | the boat needs a mesh arrangement (new algorithm or library: approval needed); current refusal shown to be correct |
+| 031 | FAIL | lattice size is now reserved against the memory budget and the sampled deviation is labelled; resolution is not chosen from feature size and the early stop is still a heuristic from one model |
 | 032 | FAIL | not started as a campaign; no false accept/reject counts for the new predicate beyond the fixture controls |
 | 033-045 | FAIL | not started |
 | 046 | FAIL | not started |

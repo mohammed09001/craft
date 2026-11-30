@@ -29,6 +29,7 @@
 #include "master/MasterGuard.h"
 #include "master/MasterPlanning.h"
 #include "master/MasterSplit.h"
+#include "master/MeshRepair.h"
 
 namespace craft {
 
@@ -2195,6 +2196,23 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
   };
   MasterSeedSnapshot seed = inputSeed;
   MeshPreflightResult preflight = runMeshPreflight(seed.sourceMesh.positions, seed.sourceMesh.indices);
+  // Defects whose repair changes no point of the shape (a face listed twice, a few faces turned inward) are repaired on this private copy first.
+  if (std::any_of(preflight.issues.begin(), preflight.issues.end(), [](const MeshPreflightIssue& i) { return i.code == "duplicate_face" || i.code == "inconsistent_winding"; })) {
+    if (const auto fix = repairUnambiguousDefects(seed.sourceMesh.positions, seed.sourceMesh.indices)) {
+      MasterSeedSnapshot repaired = seed;
+      repaired.sourceMesh.indices = fix->indices;
+      const MeshPreflightResult again = runMeshPreflight(repaired.sourceMesh.positions, repaired.sourceMesh.indices);
+      const bool clean = std::none_of(again.issues.begin(), again.issues.end(), [](const MeshPreflightIssue& i) {
+        return i.code == "duplicate_face" || i.code == "inconsistent_winding" || (i.severity == "error" && i.code != "self_intersection");
+      });
+      if (clean) {
+        repairNote = "The source mesh was repaired without moving any point: " + std::to_string(fix->duplicatesRemoved) + " duplicate face(s) removed, " + std::to_string(fix->facesReversed) +
+                     " face(s) turned inward (" + fmt(fix->reversedAreaMm2) + " mm^2) reversed.";
+        seed = std::move(repaired);
+        preflight = again;
+      }
+    }
+  }
   if (preflight.status == "invalid-for-master-mold") {
     // Overlapping bodies (and the non-manifold edges where they touch) are the only errors that can be repaired here; every other error (open surface, flipped faces, ...) stays a failure.
     const bool onlySelfIntersection = std::all_of(preflight.issues.begin(), preflight.issues.end(), [](const MeshPreflightIssue& i) { return i.severity != "error" || i.code == "self_intersection" || i.code == "non_manifold_edge"; });
@@ -2207,10 +2225,12 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
         const MeshPreflightResult again = runMeshPreflight(repaired->sourceMesh.positions, repaired->sourceMesh.indices);
         if (again.status == "invalid-for-master-mold") continue;
         if (attempt == 0) {
-          repairNote = "The source mesh was several closed bodies overlapping; they were merged by a Boolean union (exact, nothing was rebuilt).";
+          repairNote += (repairNote.empty() ? "" : " ") + std::string("The source mesh was several closed bodies overlapping; they were merged by a Boolean union (exact, nothing was rebuilt).");
         } else {
           // A rebuilt surface is accepted only if it stays within a fidelity budget of the original in BOTH directions: 0.5 % of the longest side, never less than
-          // 0.2 mm. Otherwise the repair would be changing the model, and the source is refused instead, with the reason.
+          // 0.2 mm. Otherwise the repair would be changing the model, and the source is refused instead, with the reason. The deviation is SAMPLED (not a bound).
+          // Original points far from the rebuilt skin are not all buried overlap: on the measured boat three quarters lay on its true outer surface (gaps
+          // narrower than the lattice filled in), so they count.
           const Bounds3 sb = boundsOfPositions(seed.sourceMesh.positions, seed.sourceMesh.positions.size() / 3);
           const double budget = std::max(0.2, 0.005 * std::max({sb.max.x - sb.min.x, sb.max.y - sb.min.y, sb.max.z - sb.min.z}));
           const double deviation = sampledSurfaceDeviationMm(payloadOf(seed), payloadOf(*repaired));
@@ -2594,8 +2614,56 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
   return makeMasterFailure(std::move(f), elapsed());
 }
 
-MasterMoldOutcome planTwoPartMasters(IMeshGeometryEngine& engine, const MasterSeedSnapshot& seed, const MasterProcessProfile& profile, const MasterMoldEngineHooks& hooks) {
+namespace {
+
+/// A model farther from the origin than any print volume is planned in a frame at its own centre: the kernel holds single-precision coordinates, which at
+/// 10,000 mm are about 1 um apart and made releasable parts unverifiable. The shift is by whole millimetres, so subtracting it is exact.
+constexpr double kLocalFrameBeyondMm = 500;
+
+std::array<double, 3> localFrameOrigin(const MasterSeedSnapshot& seed) {
+  const std::size_t vc = seed.sourceMesh.positions.size() / 3;
+  if (vc == 0) return {0, 0, 0};
+  const Bounds3 b = boundsOfPositions(seed.sourceMesh.positions, vc);
+  std::array<double, 3> c{std::round(0.5 * (b.min.x + b.max.x)), std::round(0.5 * (b.min.y + b.max.y)), std::round(0.5 * (b.min.z + b.max.z))};
+  if (!(std::max({std::fabs(c[0]), std::fabs(c[1]), std::fabs(c[2])}) > kLocalFrameBeyondMm) || !std::isfinite(c[0] + c[1] + c[2])) return {0, 0, 0};
+  return c;
+}
+
+void shiftBounds(Bounds3& b, const std::array<double, 3>& by) {
+  b.min = {b.min.x + by[0], b.min.y + by[1], b.min.z + by[2]};
+  b.max = {b.max.x + by[0], b.max.y + by[1], b.max.z + by[2]};
+}
+
+/// Puts everything that is expressed in the model's frame back where the model is. The masters themselves are in their print frames and do not move.
+void returnToModelFrame(MasterMoldOutcome& outcome, const std::array<double, 3>& c) {
+  if (outcome.failure && outcome.failure->region) shiftBounds(*outcome.failure->region, c);
+  if (!outcome.plan) return;
+  for (VirtualWorkingHalf& half : outcome.plan->halves) {
+    for (std::size_t i = 0; i < half.mesh.positions.size(); ++i) half.mesh.positions[i] += c[i % 3];
+    shiftBounds(half.facts.bounds, c);
+  }
+  for (MasterTool& tool : outcome.plan->masters)  // column-major 4x4: print = A (model - c) + t, so the translation becomes t - A c
+    for (std::size_t r = 0; r < 3; ++r) tool.printFromModel[12 + r] -= tool.printFromModel[r] * c[0] + tool.printFromModel[4 + r] * c[1] + tool.printFromModel[8 + r] * c[2];
+  MasterSeam& seam = outcome.plan->seam;
+  if (seam.kind != "height-field") seam.planeOffsetMm += seam.pullAxis.x * c[0] + seam.pullAxis.y * c[1] + seam.pullAxis.z * c[2];
+  const std::string shift = "(" + fmt(c[0]) + ", " + fmt(c[1]) + ", " + fmt(c[2]) + ")";
+  outcome.plan->searchLog.insert(outcome.plan->searchLog.begin(), "planned in a frame at the model's centre; coordinates in this log and in the notes are the model's minus " + shift + " mm");
+}
+
+}  // namespace
+
+MasterMoldOutcome planTwoPartMasters(IMeshGeometryEngine& engine, const MasterSeedSnapshot& input, const MasterProcessProfile& profile, const MasterMoldEngineHooks& hooks) {
   const auto started = std::chrono::steady_clock::now();
+  const std::array<double, 3> origin = localFrameOrigin(input);
+  const bool shifted = origin != std::array<double, 3>{0, 0, 0};
+  MasterSeedSnapshot local;
+  if (shifted) {
+    local = input;
+    for (std::size_t i = 0; i < local.sourceMesh.positions.size(); ++i) local.sourceMesh.positions[i] = static_cast<float>(static_cast<double>(local.sourceMesh.positions[i]) - origin[i % 3]);
+    shiftBounds(local.sourceBounds, {-origin[0], -origin[1], -origin[2]});
+    shiftBounds(local.sourceMesh.bounds, {-origin[0], -origin[1], -origin[2]});
+  }
+  const MasterSeedSnapshot& seed = shifted ? local : input;
   std::string stage = "analyzing_geometry";
   MasterMoldEngineHooks tracked = hooks;
   tracked.onStage = [&](const MasterMoldProgressStage& s) {
@@ -2611,7 +2679,9 @@ MasterMoldOutcome planTwoPartMasters(IMeshGeometryEngine& engine, const MasterSe
                              ms);
   };
   try {
-    return planWithinBudget(engine, seed, profile, tracked);
+    MasterMoldOutcome outcome = planWithinBudget(engine, seed, profile, tracked);
+    if (shifted) returnToModelFrame(outcome, origin);
+    return outcome;
   } catch (const CodedError& error) {
     if (error.code() == "deadline") return limited("the time budget ran out", "deadline");
     if (error.code() == "memory") return limited("the memory budget ran out", "memory");

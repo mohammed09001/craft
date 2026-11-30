@@ -134,6 +134,8 @@ add_library(craft_mold STATIC
   core/master/MasterTwoPart.h
   core/master/MasterWire.cpp
   core/master/MasterWire.h
+  core/master/MeshRepair.cpp
+  core/master/MeshRepair.h
   core/master/TriangleIntersection.cpp
   core/master/TriangleIntersection.h
   core/mold/CavityGeneration.cpp
