@@ -134,8 +134,8 @@ void AppController::generateMasterMold() {
   masterRunGeneration_ = generation;
   const auto abandoned = std::make_shared<bool>(false);
   masterAbandon_ = abandoned;
-  // The timeout (and a cancel, and a reset) release the UI at once: the engine cannot be interrupted inside a Boolean, which for a large part can run
-  // for minutes, and until it returned the whole application stayed busy. The thread finishes in the background and its result is discarded.
+  // The timeout (and a cancel, and a reset) release the UI at once and kill the worker process: the engine cannot be interrupted inside a Boolean, which
+  // for a large part can run for minutes.
   const int timeoutMs = masterTimeoutMs_;
   QTimer::singleShot(timeoutMs, this, [this, generation, abandoned, timeoutMs] {
     if (masterRunning_ && !*abandoned && masterStore_.generationVersion() == generation) {
@@ -253,8 +253,7 @@ void AppController::generateMasterMold() {
     }
     return;
   }}
-// Gives up the Master Mold run in progress: the UI is released now, the worker thread is left to end on its own (cancelled, so it stops at its next check
-// and otherwise at the end of the Boolean it is in) and its result will be ignored.
+// Gives up the Master Mold run in progress: the UI is released now, the worker process is killed, and anything it already sent is ignored.
 void AppController::abandonMasterRun(const QString& message, bool failTheStore) {
   if (!masterRunning_ || !masterAbandon_) return;
   *masterAbandon_ = true;

@@ -1,11 +1,13 @@
 #pragma once
 
-// Automatic two-part Master Mold planner, planar fast path.
+// Automatic two-part Master Mold planner. The modules behind it: MasterPreparation (repairing the source), MasterAxisSearch (release axes and flat seams),
+// MasterSeamField (curved seams), MasterConstruction (halves, inlet, keys, masters), MasterSweep (release verification), MasterTwoPart (the search that
+// ties them together).
 //
 // Input: the original model, untouched. No Split by Face, mold or cut is needed. Output: a `MasterMoldOutcome` with exactly two printable master
 // tools (A and B) and the two virtual working-mold halves they are inverted from, or a structured failure.
 //
-// Method (opposing translation along one axis u, flat parting plane u.x = c):
+// Method (opposing translation along one axis u; a flat parting plane u.x = c first, a height-field seam z = h(x, y) in u's frame when no plane works):
 //   1. Release axis. For a candidate u, half A (u.x >= c) pulls toward +u and half B toward -u. A flat cut at c is release-compatible exactly when
 //      no surface of the part that faces against u lies above the plane and no surface that faces along u lies below it (an "against" surface
 //      with mold material on its outer side would be run into by the half that has to slide past it). Over the triangles of the part this is a closed
@@ -22,8 +24,9 @@
 //      exactly. That is a continuous swept-volume test, not discrete samples. A face that opposes the motion and reaches the moving body is a witnessed
 //      block; one whose overlap cannot be classed against tolerance is "unverified", never a pass.
 //
-// Honest limits: only translation along one axis with a flat seam; opposite pulls only. A part that needs a curved seam or another direction pair is
-// reported as no feasible plan, which is a bounded-search outcome, not proof that no rigid two-part solution exists.
+// Honest limits: translation along one axis only, the two halves in opposite senses. A part that needs two other directions is reported as no feasible plan,
+// which is a bounded-search outcome, not proof that no rigid two-part solution exists. On refined (thin-column) seams, overlap in films up to twice the
+// thin-column tolerance counts as contact.
 
 #include <array>
 #include <optional>

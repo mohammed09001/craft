@@ -81,9 +81,6 @@ bool transformIsIdentity(const std::array<double, 16>& t) {
 }  // namespace
 
 std::string stableJsonQuote(const std::string& text) { return quote(text); }
-std::string stableJsonNumber(double value) { return num(value); }
-std::string stableHashOfJson(const std::string& json) { return hashStable(json); }
-std::string stableJsonVolume(const std::optional<Point3>& volume) { return volumeJson(volume); }
 
 // --- seed ---------------------------------------------------------------------------------------
 

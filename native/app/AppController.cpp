@@ -160,7 +160,7 @@ void AppController::abandonMoldRun() {
 }
 
 void AppController::cancelCurrentJob() {
-  // A Master Mold run cannot be interrupted inside a Boolean, so cancelling it releases the UI at once and lets the thread end on its own.
+  // A Master Mold run cannot be interrupted inside a Boolean, so cancelling it releases the UI at once and kills its worker process.
   if (masterRunning_) {
     abandonMasterRun(QStringLiteral("Master Mold generation was cancelled."), true);
     return;

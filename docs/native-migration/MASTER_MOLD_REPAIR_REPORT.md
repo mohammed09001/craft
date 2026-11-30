@@ -1,5 +1,9 @@
 # Master Mold repair: report
 
+> **Historical.** This describes the planner as it was when it was written. Some of what it says is no longer true. For the current state see the "Master Mold"
+> section of `ARCHITECTURE.md`, `RISKS.md` and `MASTER_MOLD_V3_EXECUTION.md`.
+
+
 Branch `feature/native-desktop-migration`, worktree `D:\CraftNative\worktrees\native-desktop-migration`, started from commit `5187628`. Nothing in this work is committed: the deletions are staged, everything else is unstaged. All measurements were taken on 2026-11-24 on one machine (Intel Core i7-8550U, 4 cores / 8 threads, 15.9 GiB, Windows 11, MSVC 17, Release, Qt 6.8.3). "Digital validation" below means the checks the software itself runs; nothing in this report has been printed, cast or demolded.
 
 ## 1. What Master Mold is now

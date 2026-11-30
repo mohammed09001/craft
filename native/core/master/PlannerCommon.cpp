@@ -1,0 +1,342 @@
+#include "master/PlannerCommon.h"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <exception>
+#include <functional>
+#include <future>
+#include <limits>
+#include <map>
+#include <memory>
+#include <new>
+#include <mutex>
+#include <numeric>
+#include <unordered_map>
+#include <optional>
+#include <thread>
+#include <tuple>
+#include "geometry/BoxTree.h"
+#include "geometry/GeometryTolerance.h"
+#include "geometry/MeshAnalysis.h"
+#include "geometry/SignedDistance.h"
+#include "master/MasterCoverage.h"
+#include "master/MasterGuard.h"
+#include "master/MasterPlanning.h"
+#include "master/MasterSplit.h"
+#include "master/MeshRepair.h"
+
+namespace craft::planner {
+
+V3 sub(const V3& a, const V3& b) { return {a[0] - b[0], a[1] - b[1], a[2] - b[2]}; }
+V3 cross(const V3& a, const V3& b) { return {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]}; }
+double dot(const V3& a, const V3& b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+double norm(const V3& a) { return std::sqrt(dot(a, a)); }
+V3 scaled(const V3& a, double s) { return {a[0] * s, a[1] * s, a[2] * s}; }
+V3 unit(const V3& a) {
+  const double n = norm(a);
+  return n > 0 ? scaled(a, 1.0 / n) : V3{0, 0, 1};
+}
+V3 toV3(const Point3& p) { return {p.x, p.y, p.z}; }
+Point3 toPoint(const V3& v) { return {v[0], v[1], v[2]}; }
+
+// --- rigid frames ----------------------------------------------------------------------------------------------------------------------------
+
+Frame frameForAxis(const V3& axis) {
+  const V3 u = unit(axis);
+  const V3 helper = std::fabs(u[0]) < 0.9 ? V3{1, 0, 0} : V3{0, 1, 0};
+  const V3 e1 = unit(sub(helper, scaled(u, dot(helper, u))));
+  const V3 e2 = cross(u, e1);
+  return {{e1, e2, u}};
+}
+
+Affine fromFrame(const Frame& f) {
+  Affine a;
+  for (int col = 0; col < 3; ++col)
+    for (int r = 0; r < 3; ++r) a.m[static_cast<std::size_t>(col * 3 + r)] = f.row[r][col];
+  return a;
+}
+
+/// outer o inner (inner applied first).
+Affine compose(const Affine& outer, const Affine& inner) {
+  Affine out;
+  for (int col = 0; col < 3; ++col) {
+    const V3 c{inner.m[static_cast<std::size_t>(col * 3)], inner.m[static_cast<std::size_t>(col * 3 + 1)], inner.m[static_cast<std::size_t>(col * 3 + 2)]};
+    for (int r = 0; r < 3; ++r) out.m[static_cast<std::size_t>(col * 3 + r)] = outer.m[static_cast<std::size_t>(r)] * c[0] + outer.m[static_cast<std::size_t>(3 + r)] * c[1] + outer.m[static_cast<std::size_t>(6 + r)] * c[2];
+  }
+  const V3 t = outer.apply({inner.m[9], inner.m[10], inner.m[11]});
+  out.m[9] = t[0];
+  out.m[10] = t[1];
+  out.m[11] = t[2];
+  return out;
+}
+
+std::array<double, 16> toColumnMajor4(const Affine& a) {
+  return {a.m[0], a.m[1], a.m[2], 0, a.m[3], a.m[4], a.m[5], 0, a.m[6], a.m[7], a.m[8], 0, a.m[9], a.m[10], a.m[11], 1};
+}
+
+// --- triangle data -----------------------------------------------------------------------------------------------------------------------------
+
+TriSet buildTriSet(const std::vector<float>& positions, const std::vector<std::uint32_t>& indices) {
+  TriSet t;
+  const std::size_t tc = indices.size() / 3;
+  t.v.resize(tc * 9);
+  t.n.assign(tc * 3, 0.0);
+  for (std::size_t i = 0; i < tc; ++i) {
+    V3 p[3];
+    for (int k = 0; k < 3; ++k) {
+      const std::size_t vi = indices[3 * i + static_cast<std::size_t>(k)];
+      p[k] = {positions[3 * vi], positions[3 * vi + 1], positions[3 * vi + 2]};
+      for (int a = 0; a < 3; ++a) t.v[i * 9 + static_cast<std::size_t>(3 * k + a)] = p[k][static_cast<std::size_t>(a)];
+    }
+    const V3 c = cross(sub(p[1], p[0]), sub(p[2], p[0]));
+    const double len = norm(c);
+    if (len > 0 && std::isfinite(len)) {
+      t.n[3 * i] = c[0] / len;
+      t.n[3 * i + 1] = c[1] / len;
+      t.n[3 * i + 2] = c[2] / len;
+    }
+  }
+  return t;
+}
+
+/// Resolution of the input itself: STL vertices are float32, so a face plane is known only to about one part in 1.7e7 of its coordinate magnitude, and
+/// rotating into another frame spreads that over a few operations. 2e-7 of the largest coordinate (about 12x the observed spread) is the finest
+/// distance at which two faces can be told apart; it is not a clearance and it never hides an overlap larger than the input's own rounding.
+double inputResolution(const TriSet& t) {
+  double maxAbs = 0;
+  for (const double c : t.v) maxAbs = std::max(maxAbs, std::fabs(c));
+  return 2e-7 * std::max(maxAbs, 1e-3);
+}
+
+double meshArea(const MeshPayload& m) {
+  double area = 0;
+  for (std::size_t i = 0; i < m.triangleCount(); ++i) {
+    V3 p[3];
+    for (int k = 0; k < 3; ++k) {
+      const std::size_t vi = m.indices[3 * i + static_cast<std::size_t>(k)];
+      p[k] = {m.positions[3 * vi], m.positions[3 * vi + 1], m.positions[3 * vi + 2]};
+    }
+    area += 0.5 * norm(cross(sub(p[1], p[0]), sub(p[2], p[0])));
+  }
+  return area;
+}
+
+MeshPayload prismMesh(const V3& a, const V3& b, const V3& c, const V3& shift) {
+  MeshPayload m;
+  const V3 pts[6] = {a, b, c, {a[0] + shift[0], a[1] + shift[1], a[2] + shift[2]}, {b[0] + shift[0], b[1] + shift[1], b[2] + shift[2]},
+                     {c[0] + shift[0], c[1] + shift[1], c[2] + shift[2]}};
+  for (const V3& p : pts) m.positions.insert(m.positions.end(), p.begin(), p.end());
+  m.indices = {0, 1, 2, 3, 5, 4, 0, 3, 4, 0, 4, 1, 1, 4, 5, 1, 5, 2, 2, 5, 3, 2, 3, 0};
+  if (analyzeSolidBody(m).volumeMm3 < 0)
+    for (std::size_t i = 0; i < m.indices.size(); i += 3) std::swap(m.indices[i + 1], m.indices[i + 2]);
+  return m;
+}
+
+MasterFailure failureOf(MasterOutcomeCode code, MasterReleaseStage stage, std::string message, std::vector<std::string> diagnostics, std::string subcode) {
+  MasterFailure f;
+  f.code = code;
+  f.subcode = std::move(subcode);
+  f.stage = stage;
+  f.message = std::move(message);
+  f.diagnostics = std::move(diagnostics);
+  return f;
+}
+
+std::string fmt(double v) {
+  char buf[48];
+  std::snprintf(buf, sizeof buf, "%.6g", v);
+  return buf;
+}
+
+/// Kernel mesh with exact-position duplicates welded and zero-area slivers dropped. A Boolean can leave two vertices at one position where a cutting
+/// circle meets an edge of the other solid; they carry no volume but would show up as degenerate triangles in the printable body.
+MeshPayload cleanMesh(const MeshPayload& in) {
+  MeshPayload out;
+  std::map<std::tuple<double, double, double>, std::uint32_t> ids;
+  std::vector<std::uint32_t> remap(in.vertexCount());
+  for (std::size_t v = 0; v < in.vertexCount(); ++v) {
+    const auto key = std::make_tuple(in.positions[3 * v], in.positions[3 * v + 1], in.positions[3 * v + 2]);
+    const auto it = ids.find(key);
+    if (it != ids.end()) {
+      remap[v] = it->second;
+    } else {
+      remap[v] = static_cast<std::uint32_t>(out.vertexCount());
+      ids.emplace(key, remap[v]);
+      out.positions.insert(out.positions.end(), {in.positions[3 * v], in.positions[3 * v + 1], in.positions[3 * v + 2]});
+    }
+  }
+  for (std::size_t t = 0; t < in.triangleCount(); ++t) {
+    const std::uint32_t a = remap[in.indices[3 * t]], b = remap[in.indices[3 * t + 1]], c = remap[in.indices[3 * t + 2]];
+    if (a != b && b != c && a != c) out.indices.insert(out.indices.end(), {a, b, c});
+  }
+  return out;
+}
+
+MeshPayload exportMesh(IMeshGeometryEngine& engine, const SolidPtr& solid, const char* operation) { return cleanMesh(engine.meshFromSolid(solid, {}, operation)); }
+
+std::string factsText(const MeshPayload& m) {
+  MasterBodyDefects d;
+  const MasterBodyFacts f = analyzeSolidBody(m, &d);
+  return std::to_string(f.componentCount) + " body(ies), watertight " + (f.watertight ? "yes" : "no") + ", manifold " + (f.manifold ? "yes" : "no") + ", volume " + fmt(f.volumeMm3) +
+         " mm^3, " + std::to_string(d.degenerateTriangles) + " degenerate triangle(s), " + std::to_string(d.openEdges) + " open edge(s), " + std::to_string(d.nonManifoldEdges) + " non-manifold edge(s)";
+}
+
+std::string axisText(const V3& u) { return "(" + fmt(u[0]) + ", " + fmt(u[1]) + ", " + fmt(u[2]) + ")"; }
+
+MeshPayload rotatedMesh(const std::vector<float>& positions, const std::vector<std::uint32_t>& indices, const Frame& frame) {
+  MeshPayload m;
+  m.positions.resize(positions.size());
+  for (std::size_t i = 0; i < positions.size() / 3; ++i) {
+    const V3 p = frame.apply({positions[3 * i], positions[3 * i + 1], positions[3 * i + 2]});
+    m.positions[3 * i] = p[0];
+    m.positions[3 * i + 1] = p[1];
+    m.positions[3 * i + 2] = p[2];
+  }
+  m.indices = indices;
+  return m;
+}
+
+MeshPayload mapMesh(const MeshPayload& in, const std::function<V3(const V3&)>& f) {
+  MeshPayload out = in;
+  for (std::size_t i = 0; i < in.positions.size() / 3; ++i) {
+    const V3 p = f({in.positions[3 * i], in.positions[3 * i + 1], in.positions[3 * i + 2]});
+    out.positions[3 * i] = p[0];
+    out.positions[3 * i + 1] = p[1];
+    out.positions[3 * i + 2] = p[2];
+  }
+  return out;
+}
+
+Bounds3 boundsFromCorners(double x0, double y0, double z0, double x1, double y1, double z1) { return {{x0, y0, z0}, {x1, y1, z1}}; }
+
+BodySplit splitBodies(const MeshPayload& m) {
+  std::map<std::tuple<float, float, float>, std::uint32_t> ids;
+  std::vector<std::uint32_t> canon(m.vertexCount());
+  for (std::size_t v = 0; v < m.vertexCount(); ++v) canon[v] = ids.emplace(std::make_tuple(m.positions[3 * v], m.positions[3 * v + 1], m.positions[3 * v + 2]), static_cast<std::uint32_t>(ids.size())).first->second;
+  const std::size_t tc = m.triangleCount();
+  std::vector<std::size_t> parent(tc);
+  std::iota(parent.begin(), parent.end(), 0);
+  const std::function<std::size_t(std::size_t)> find = [&](std::size_t x) { while (parent[x] != x) { parent[x] = parent[parent[x]]; x = parent[x]; } return x; };
+  std::map<std::pair<std::uint32_t, std::uint32_t>, std::size_t> edge;
+  for (std::size_t t = 0; t < tc; ++t)
+    for (int k = 0; k < 3; ++k) {
+      std::uint32_t a = canon[m.indices[3 * t + static_cast<std::size_t>(k)]], b = canon[m.indices[3 * t + static_cast<std::size_t>((k + 1) % 3)]];
+      if (a > b) std::swap(a, b);
+      const auto it = edge.emplace(std::make_pair(a, b), t);
+      if (!it.second) parent[find(t)] = find(it.first->second);
+    }
+  BodySplit s;
+  s.bodyOfTriangle.resize(tc);
+  std::map<std::size_t, std::size_t> numbered;
+  std::vector<Bounds3> box;
+  for (std::size_t t = 0; t < tc; ++t) {
+    const std::size_t root = find(t);
+    auto it = numbered.emplace(root, numbered.size());
+    if (it.second) { s.volume.push_back(0); box.push_back({{kInf, kInf, kInf}, {-kInf, -kInf, -kInf}}); }
+    const std::size_t b = it.first->second;
+    s.bodyOfTriangle[t] = b;
+    V3 p[3];
+    for (int k = 0; k < 3; ++k) {
+      const std::size_t vi = m.indices[3 * t + static_cast<std::size_t>(k)];
+      p[k] = {m.positions[3 * vi], m.positions[3 * vi + 1], m.positions[3 * vi + 2]};
+      for (int a = 0; a < 3; ++a) { box[b].min[a] = std::min(box[b].min[a], p[k][static_cast<std::size_t>(a)]); box[b].max[a] = std::max(box[b].max[a], p[k][static_cast<std::size_t>(a)]); }
+    }
+    s.volume[b] += dot(p[0], cross(p[1], p[2])) / 6.0;
+  }
+  s.bounds = box;
+  for (const Bounds3& b : box) s.diagonal.push_back(std::sqrt((b.max.x - b.min.x) * (b.max.x - b.min.x) + (b.max.y - b.min.y) * (b.max.y - b.min.y) + (b.max.z - b.min.z) * (b.max.z - b.min.z)));
+  return s;
+}
+
+/// Diagnostic: where the edges used by more than two triangles are (welded by exact position): a few midpoints and the bounds of all of them.
+std::string pinchEdges(const MeshPayload& m) {
+  std::map<std::tuple<float, float, float>, std::uint32_t> ids;
+  std::vector<std::uint32_t> canon(m.vertexCount());
+  for (std::size_t v = 0; v < m.vertexCount(); ++v) canon[v] = ids.emplace(std::make_tuple(m.positions[3 * v], m.positions[3 * v + 1], m.positions[3 * v + 2]), static_cast<std::uint32_t>(ids.size())).first->second;
+  std::map<std::pair<std::uint32_t, std::uint32_t>, std::pair<int, std::array<std::size_t, 2>>> uses;
+  for (std::size_t t = 0; t < m.triangleCount(); ++t)
+    for (int k = 0; k < 3; ++k) {
+      const std::size_t i0 = m.indices[3 * t + static_cast<std::size_t>(k)], i1 = m.indices[3 * t + static_cast<std::size_t>((k + 1) % 3)];
+      std::uint32_t a = canon[i0], b = canon[i1];
+      if (a > b) std::swap(a, b);
+      auto& u = uses[{a, b}];
+      u.first++;
+      u.second = {i0, i1};
+    }
+  Bounds3 box = {{kInf, kInf, kInf}, {-kInf, -kInf, -kInf}};
+  std::string s;
+  int shown = 0, count = 0;
+  for (const auto& kv : uses) {
+    if (kv.second.first <= 2) continue;
+    ++count;
+    const std::size_t i0 = kv.second.second[0], i1 = kv.second.second[1];
+    V3 mid;
+    for (std::size_t a = 0; a < 3; ++a) {
+      mid[a] = 0.5 * (m.positions[3 * i0 + a] + m.positions[3 * i1 + a]);
+      box.min[static_cast<int>(a)] = std::min(box.min[static_cast<int>(a)], mid[a]);
+      box.max[static_cast<int>(a)] = std::max(box.max[static_cast<int>(a)], mid[a]);
+    }
+    if (shown < 4 && count % 97 == 1) { s += " (" + fmt(mid[0]) + ", " + fmt(mid[1]) + ", " + fmt(mid[2]) + ")x" + std::to_string(kv.second.first); ++shown; }
+  }
+  return std::to_string(count) + " pinched edge(s) in x " + fmt(box.min.x) + ".." + fmt(box.max.x) + ", y " + fmt(box.min.y) + ".." + fmt(box.max.y) + ", z " + fmt(box.min.z) + ".." + fmt(box.max.z) + "; e.g." + s;
+}
+
+/// Diagnostic: the bodies of a mesh with their volumes, largest first.
+MeshPayload withoutSlivers(const MeshPayload& m, double minVolumeMm3, int& dropped, double& droppedVolumeMm3) {
+  const BodySplit s = splitBodies(m);
+  MeshPayload out;
+  out.positions = m.positions;
+  std::vector<bool> keep(s.volume.size());
+  for (std::size_t b = 0; b < s.volume.size(); ++b) {
+    keep[b] = std::fabs(s.volume[b]) >= minVolumeMm3;
+    if (!keep[b]) { ++dropped; droppedVolumeMm3 += std::fabs(s.volume[b]); }
+  }
+  for (std::size_t t = 0; t < m.triangleCount(); ++t)
+    if (keep[s.bodyOfTriangle[t]]) out.indices.insert(out.indices.end(), {m.indices[3 * t], m.indices[3 * t + 1], m.indices[3 * t + 2]});
+  std::vector<std::uint32_t> remap(m.vertexCount(), 0xFFFFFFFFu);  // only the vertices that are still used
+  MeshPayload packed;
+  for (std::uint32_t& i : out.indices) {
+    if (remap[i] == 0xFFFFFFFFu) {
+      remap[i] = static_cast<std::uint32_t>(packed.vertexCount());
+      packed.positions.insert(packed.positions.end(), {m.positions[3 * i], m.positions[3 * i + 1], m.positions[3 * i + 2]});
+    }
+    i = remap[i];
+  }
+  packed.indices = std::move(out.indices);
+  return packed;
+}
+
+std::string bodyVolumes(const MeshPayload& m) {
+  const BodySplit s = splitBodies(m);
+  std::vector<std::size_t> order(s.volume.size());
+  std::iota(order.begin(), order.end(), std::size_t{0});
+  std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return std::fabs(s.volume[a]) > std::fabs(s.volume[b]); });
+  std::string out = std::to_string(order.size()) + " edge-connected body(ies), largest first (volume mm^3, bounding box):";
+  for (std::size_t k = 0; k < order.size() && k < 8; ++k) {
+    const Bounds3& b = s.bounds[order[k]];
+    out += " " + fmt(s.volume[order[k]]) + " [x " + fmt(b.min.x) + ".." + fmt(b.max.x) + ", y " + fmt(b.min.y) + ".." + fmt(b.max.y) + ", z " + fmt(b.min.z) + ".." + fmt(b.max.z) + "]";
+  }
+  return out;
+}
+
+MasterSeedSnapshot withMesh(const MasterSeedSnapshot& seed, const MeshPayload& out) {
+  MasterSeedSnapshot repaired = seed;
+  repaired.sourceMesh.positions.assign(out.positions.begin(), out.positions.end());
+  repaired.sourceMesh.indices = out.indices;
+  return repaired;
+}
+
+MeshPayload payloadOf(const MasterSeedSnapshot& seed) {
+  MeshPayload payload;
+  payload.positions.assign(seed.sourceMesh.positions.begin(), seed.sourceMesh.positions.end());
+  payload.indices = seed.sourceMesh.indices;
+  return payload;
+}
+
+}  // namespace craft::planner

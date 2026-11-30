@@ -357,6 +357,27 @@ is unfixed and other geometry changes could trigger it elsewhere.
 
 Verification: 60 planner tests and 54 CTest entries pass (`LOG\065-ctest-final.log`). Nothing printed or cast: that draft helps parts separate is not tested.
 
+## Ninth round: cleanup (088-093)
+
+**Split (088).** `MasterTwoPart.cpp` (2,900 lines) was divided by moving its text into `PlannerCommon`, `MasterAxisSearch`, `MasterSweep`, `MasterSeamField`,
+`MasterConstruction`, `MasterPreparation` and a 590-line `MasterTwoPart` (module table in `ARCHITECTURE.md`). `LOG\verify_move.py` against the committed file:
+the only old code lines not found as before are two constants (now `inline`), three forward declarations and default arguments that moved to headers.
+
+**Removed (089),** callers checked: `stableJsonNumber`, `stableHashOfJson`, `stableJsonVolume`, the `CRAFT_SWEEP_SERIAL` switch; stale comments about a
+background thread and a flat-seam-only planner corrected. Kept: `MasterPiecesFlyout.qml` (the two-master panel), `masterOutcomeCodeFromName` and the outcome
+codec (contract API, tested).
+**Owner decision open:** `MasterPieces`, `proposeSplit` and `trapProfileAlong` (a piece planner, about 500 lines with its tests) have no caller outside tests.
+The directive forbids a product-splitting workflow in this task and also says to preserve product-splitting functionality; not deleted without approval.
+**Owner decision: keep it.** 089 therefore stays open.
+
+**Export (091).** New test: a real plan is exported (STL and 3MF), each STL is re-imported, welded and found to be one closed solid with the planned volume
+standing on the bed, with its working half seated in it through the plan's print transform.
+
+**Docs (093).** Current module inventory in `ARCHITECTURE.md`, current risks in `RISKS.md`, the two repair reports marked historical.
+
+Verification: 61 planner tests, 54 CTest entries (`LOG\093-ctest.log`, including the app smoke runs and direct Mold), fixture suite identical to the previous
+run (`LOG\stall-split088.json`).
+
 ## Steps
 
 | ID | Status | Evidence, observation, next action |
@@ -417,7 +438,13 @@ Verification: 60 planner tests and 54 CTest entries pass (`LOG\065-ctest-final.l
 | 079 | PASS | 1,076-sweep differential, one disagreement left open (fourth round) |
 | 080 | FAIL | the new verifier is not proven for the film rule, so it was not enabled; the performance gate is unmet |
 | 081 | PASS | mean and sampled maximum separated and labelled; lost-pin control. Limited: sampled, not bounded; compared with the prepared part, not the source |
-| 082-093 | FAIL | not started |
+| 082-087 | FAIL | not started |
+| 088 | PASS | moved, not rewritten; builds; identical fixture results. Limited: one move, not one build per module |
+| 089 | FAIL | dead helpers and switch removed; the owner keeps the piece planner, which only tests call |
+| 090 | PASS | verified existing: app smoke runs and workflow tests (two masters, no cut state), direct Mold suites pass. Limited: no manual UI session |
+| 091 | PASS | wire and store tests; export round trip above. Limited: the 3MF is checked by the writer's own read-back |
+| 092 | PASS | atomic publish, stale-result and no-orphan tests (fifth round). Limited: UI-thread work (snapshot copy) not profiled |
+| 093 | PASS | module inventory, risks, historical marks. Limited: the piece planner remains without a production caller (089) |
 | 094 | FAIL | deferred items remain open |
 | 095 | FAIL | not started |
 | 096 | FAIL | not started |

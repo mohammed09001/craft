@@ -15,7 +15,12 @@
 #include "MasterFixtureMeshes.h"
 #include "MasterIndependentCheck.h"
 #include "TranslationClearance.h"
+#include <QTemporaryDir>
+
 #include "geometry/BoxTree.h"
+#include "geometry/MeshAnalysis.h"
+#include "stl/Stl.h"
+#include "tooling/MasterToolingExport.h"
 #include "master/MasterContract.h"
 #include "master/MasterPlanning.h"
 #include "master/MasterCoverage.h"
@@ -679,6 +684,47 @@ class TstMasterTwoPart : public QObject {
       QVERIFY(drafted > 100);  // three keys of about 55 mm^2 each
     }
     verifyIndependently(box(30, 20, 40), o);
+  }
+  void export_theFilesOfARealPlanReadBackAsTheSameSolids() {
+    const MasterMoldOutcome o = planTwoPartMasters(*engine_, seedFor(torus(25, 8, 48, 24), "export"));
+    QVERIFY(o.success());
+    const auto plan = std::make_shared<const MasterMoldPlan>(*o.plan);
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    const toolingexport::MasterExportPlan what = toolingexport::planMasterToolingExport({"current", plan, {}}, "ring.stl");
+    toolingexport::MasterExportOptions options;
+    options.modelName = "ring.stl";
+    options.exportedAtUtc = "2026-01-01T00:00:00Z";
+    options.write3mf = true;
+    const toolingexport::MasterExportResult written = toolingexport::writeMasterToolingExport(what, folder.path().toStdWString(), options);
+    QCOMPARE(written.files.size(), std::size_t{2});
+    for (std::size_t i = 0; i < 2; ++i) {
+      const stl::ReadResult read = stl::readFile(written.files[i]);
+      // Weld the file's triangle soup by its exact coordinates and build a solid from nothing but what is in the file.
+      MeshPayload m;
+      std::map<std::tuple<float, float, float>, std::uint32_t> ids;
+      for (std::size_t v = 0; v < read.soup.positions.size() / 3; ++v) {
+        const float x = read.soup.positions[3 * v], y = read.soup.positions[3 * v + 1], z = read.soup.positions[3 * v + 2];
+        const auto [it, added] = ids.emplace(std::make_tuple(x, y, z), static_cast<std::uint32_t>(ids.size()));
+        if (added) m.positions.insert(m.positions.end(), {x, y, z});
+        m.indices.push_back(it->second);
+      }
+      const MasterTool& tool = plan->masters[i];
+      const MasterBodyFacts facts = analyzeSolidBody(m);
+      QVERIFY2(facts.watertight && facts.manifold && facts.componentCount == 1, (tool.name + " does not read back as one closed solid").c_str());
+      QVERIFY(std::fabs(facts.volumeMm3 - tool.facts.volumeMm3) < 1e-5 * tool.facts.volumeMm3);
+      QVERIFY(std::fabs(facts.bounds.min.z) < 1e-5);  // standing on the bed
+      // The half it was inverted from, carried by the plan's print transform, sits in the file's solid without cutting into it.
+      MeshPayload half = plan->halves[i].mesh;
+      const auto& t = tool.printFromModel;
+      for (std::size_t v = 0; v < half.vertexCount(); ++v) {
+        const double p[3] = {half.positions[3 * v], half.positions[3 * v + 1], half.positions[3 * v + 2]};
+        for (std::size_t r = 0; r < 3; ++r) half.positions[3 * v + r] = t[r] * p[0] + t[4 + r] * p[1] + t[8 + r] * p[2] + t[12 + r];
+      }
+      const SolidPtr master = engine_->solidFromMesh(m, 1e-5, "from file"), cast = engine_->solidFromMesh(half, 1e-5, "half");
+      const double clash = engine_->intersect(master, cast)->volume();
+      QVERIFY2(clash < fixtures::filmBound(m), std::to_string(clash).c_str());
+    }
   }
   void preflight_aDenseMeshIsCheckedInBoundedTime() {
     const MeshPayload m = sphere(30, 200, 400);  // ~160k triangles

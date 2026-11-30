@@ -136,6 +136,18 @@ add_library(craft_mold STATIC
   core/master/MasterWire.h
   core/master/MeshRepair.cpp
   core/master/MeshRepair.h
+  core/master/MasterAxisSearch.cpp
+  core/master/MasterAxisSearch.h
+  core/master/MasterConstruction.cpp
+  core/master/MasterConstruction.h
+  core/master/MasterPreparation.cpp
+  core/master/MasterPreparation.h
+  core/master/MasterSeamField.cpp
+  core/master/MasterSeamField.h
+  core/master/MasterSweep.cpp
+  core/master/MasterSweep.h
+  core/master/PlannerCommon.cpp
+  core/master/PlannerCommon.h
   core/master/TriangleIntersection.cpp
   core/master/TriangleIntersection.h
   core/mold/CavityGeneration.cpp

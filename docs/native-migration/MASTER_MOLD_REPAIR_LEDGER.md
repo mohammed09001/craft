@@ -1,5 +1,9 @@
 # Master Mold repair: replacement ledger (engine switch-over)
 
+> **Historical.** This describes the planner as it was when it was written. Some of what it says is no longer true. For the current state see the "Master Mold"
+> section of `ARCHITECTURE.md`, `RISKS.md` and `MASTER_MOLD_V3_EXECUTION.md`.
+
+
 Scope of this stage: the engine, store, wire format, worker result, panel model, export and tests now use the two-master contract (`MasterContract.h`, version 2). The old variable-piece planner is deleted. Not done yet and listed at the end: the adaptive (curved-seam) path, a robust self-intersection preflight, measured memory limits, packaging checks, and the final `MASTER_MOLD_REPAIR_REPORT.md`.
 
 | Old component | Action | Reason | Verification |

@@ -56,11 +56,8 @@ struct MasterSeedSnapshot {
 /// Throws std::invalid_argument on empty, malformed or non-finite geometry.
 MasterSeedSnapshot buildMasterMoldSeedSnapshot(const MasterSeedInput& input);
 
-/// Stable-JSON helpers (insertion order, JS number format) and a hash over a prebuilt JSON text.
+/// A JSON string literal as JavaScript's JSON.stringify writes it.
 std::string stableJsonQuote(const std::string& text);
-std::string stableJsonNumber(double value);
-std::string stableHashOfJson(const std::string& json);
-std::string stableJsonVolume(const std::optional<Point3>& volume);
 
 /// Rehydrates world positions (identity transforms return the snapshot as is).
 MasterSeedSnapshot worldMeshFromSnapshot(const MasterSeedSnapshot& snapshot);
