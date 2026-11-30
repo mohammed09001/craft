@@ -209,6 +209,29 @@ pass; the full fixture suite was not re-run.
 **Open:** the neighbour check (026) costs about 4 s per million triangles on the sphere. An early exit in the predicate gave 3 % and was removed; where the
 time goes has not been profiled.
 
+## Fourth round: a faster release check (069-080) — not achieved
+
+**Continuous check (069, 071, 072).** For a rigid translation, bodies that do not overlap at the start collide exactly when obstacle material lies ahead of
+moving material on some line along the motion; comparing the trailing faces of one with the leading faces of the other over their shared footprint decides it
+without time steps or Booleans. Implemented and now kept as test code (`tests/TranslationClearance.*`). Controls: pocket, rounded walls, thin sheet 500 mm
+away, lip, tapered socket, and 37 blocked / 735 clear motions of random boxes with exact depths.
+
+**Shadow comparison (079), 1,076 release sweeps of the fixture suite** (`LOG\stall-shadow079.trace`, `analyze_shadow.py`): all 833 verified sweeps with no
+contact written off are clear (<= 8e-6 mm); both blocked sweeps are found; one sweep the current check calls unverified over 1e-5 mm^3 is clear (not
+investigated further). Time 44 s against 272 s, slowest 1.1 s against 44.8 s.
+
+**Why it was not promoted.** It reports how far material travels before a line clears, not how thick the interference is, so it cannot apply the owner's film
+rule: 52 sweeps verified today with films report more than the film limit.
+
+**Two ways of using it to cheapen the sweep, both rejected:**
+- run the sweep only when the check finds something: slower (315 s against 272 s), because 270 s of sweep time is in releases that do overlap;
+- sweep only faces with moving material behind them: identical overlap volumes, sweep time 272 -> 250 s, plan time 792 -> 732 s, but
+  `curved-holdout-thin / knife-edge lens, wavy underside #1` went from success to `kernel_stalled` (reproduced 2/2: the different prism grouping hits a
+  looping kernel Boolean). Removed; copy in `LOG\option-exact-reach-filter.patch`.
+
+The production release check is unchanged. A faster one needs a measure of film thickness that does not come from the Boolean overlap (for each line, the
+length of moving material that has obstacle ahead of it), or a replacement for the film rule.
+
 ## Steps
 
 | ID | Status | Evidence, observation, next action |
@@ -249,11 +272,16 @@ time goes has not been profiled.
 | 049-055 | FAIL | not started; **non-opposing release directions are not supported** |
 | 056 | FAIL | structured outcomes exist from earlier work; new subcodes not checked through worker and UI |
 | 057-068 | FAIL | not started |
-| 069 | FAIL | the independent check is discrete-step, not a continuous oracle |
+| 069 | PASS | continuous check with analytic controls, including an obstruction far along the motion and legal contact (fourth round). Limited: not wired into `MasterIndependentCheck`; no initial-overlap detection |
 | 070 | FAIL | thin-rim disagreement reproduced and explained (see 075); per-sweep faces and time traced; unions, intersections and per-sweep memory not counted |
-| 071-074 | FAIL | not started |
+| 071 | PASS | box-tree pruning in the continuous check. Limited: test code, not the production verifier |
+| 072 | FAIL | translation predicate with analytic cases and agreement with the sweep; initial overlap not handled |
+| 073 | FAIL | two bounded designs measured and rejected (fourth round) |
+| 074 | FAIL | not started |
 | 075 | FAIL | separate-body lumps now refused; owner kept the thin-column allowance (above), so lens #5 stays open; fused hook open |
-| 076-080 | FAIL | not started |
+| 076-078 | FAIL | not started |
+| 079 | PASS | 1,076-sweep differential, one disagreement left open (fourth round) |
+| 080 | FAIL | the new verifier is not proven for the film rule, so it was not enabled; the performance gate is unmet |
 | 081 | PASS | mean and sampled maximum separated and labelled; lost-pin control. Limited: sampled, not bounded; compared with the prepared part, not the source |
 | 082-093 | FAIL | not started |
 | 094 | FAIL | deferred items remain open |

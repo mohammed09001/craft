@@ -14,6 +14,7 @@
 #include "ManifoldMeshEngine.h"
 #include "MasterFixtureMeshes.h"
 #include "MasterIndependentCheck.h"
+#include "TranslationClearance.h"
 #include "geometry/BoxTree.h"
 #include "master/MasterContract.h"
 #include "master/MasterPlanning.h"
@@ -444,6 +445,61 @@ class TstMasterTwoPart : public QObject {
     int visits = 0;
     tree.query(boxes[0], [&](std::uint32_t) { ++visits; return false; });
     QCOMPARE(visits, 1);  // a visitor can stop the search
+  }
+  void clearance_analyticMotionsAreClearOrBlockedByTheirKnownAmount() {
+    const auto meshOf = [&](const SolidPtr& s) { return engine_->meshFromSolid(s, {}, "clearance"); };
+    const auto box3 = [&](double x0, double y0, double z0, double x1, double y1, double z1) { return engine_->box({{x0, y0, z0}, {x1, y1, z1}}); };
+    const auto run = [&](const MeshPayload& moving, const MeshPayload& obstacle, double dir) { return translationClearance(moving, {&obstacle}, dir, 1e-5); };
+    // A block seated in a pocket of its own size (contact on the floor and on four zero-draft walls).
+    const MeshPayload block = meshOf(box3(0, 0, 0, 10, 10, 10));
+    const MeshPayload pocket = meshOf(engine_->subtract(box3(-5, -5, -5, 15, 15, 10), box3(0, 0, 0, 10, 10, 11)));
+    QVERIFY(run(block, pocket, 1).thicknessMm < 1e-9);          // lifts straight out
+    QVERIFY(std::fabs(run(block, pocket, -1).depthMm - 15) < 1e-6);  // cannot go down: its top leaves the far side of the 5 mm floor after 15 mm
+    // The same pocket with its walls off by less than the rounding of a model's coordinates: still contact, although the rim is 10 mm above the block's floor.
+    const MeshPayload rounded = meshOf(engine_->subtract(box3(-5, -5, -5, 15, 15, 10), box3(4e-6, 4e-6, 0, 10 - 4e-6, 10 - 4e-6, 11)));
+    QCOMPARE(run(block, rounded, 1).thicknessMm, 0.0);
+    // A thin sheet far above, in the way of an unbounded motion (stepped checks stop short of it or jump over it).
+    const MeshPayload sheet = meshOf(box3(2, 2, 500, 8, 8, 500.01));
+    QVERIFY(std::fabs(run(block, sheet, 1).depthMm - 500.01) < 1e-4);  // the kernel stores float32: 500.01 is 500.01001
+    QCOMPARE(run(block, sheet, -1).depthMm, 0.0);
+    // A lip reaching 0.05 mm over the block's top face.
+    const MeshPayload lip = meshOf(box3(9.95, 0, 10, 12, 10, 12));
+    QVERIFY(std::fabs(run(block, lip, 1).depthMm - 12) < 1e-6);
+    // Beside it, and touching it only along an edge of the footprint: clear in both senses.
+    const MeshPayload beside = meshOf(box3(10, 0, 3, 12, 10, 20));
+    QCOMPARE(run(block, beside, 1).thicknessMm, 0.0);
+    QCOMPARE(run(block, beside, -1).thicknessMm, 0.0);
+    // A tapered plug in its own socket: it lifts out, and cannot be pushed further in.
+    const SolidPtr plug = engine_->intersect(engine_->sphere(10, 64, {0, 0, 0}), box3(-20, -20, -20, 20, 20, 0));  // a bowl-shaped half ball
+    const MeshPayload socket = meshOf(engine_->subtract(box3(-15, -15, -15, 15, 15, 0), plug));
+    QVERIFY(run(meshOf(plug), socket, 1).thicknessMm < 1e-5);
+    QVERIFY(run(meshOf(plug), socket, -1).depthMm > 4);
+  }
+  void clearance_agreesWithTheAnalyticAnswerForBoxesAtRandom() {
+    std::uint64_t state = 0x2545F4914F6CDD1Dull;
+    const auto next = [&] { state ^= state << 13; state ^= state >> 7; state ^= state << 17; return static_cast<double>(state >> 11) / 9007199254740992.0; };
+    int blocked = 0, clear = 0;
+    for (int i = 0; i < 400; ++i) {
+      double a[3], b[3], c[3], d[3];
+      for (int k = 0; k < 3; ++k) {
+        a[k] = std::floor(20 * next()); b[k] = a[k] + 1 + std::floor(8 * next());
+        c[k] = std::floor(20 * next()); d[k] = c[k] + 1 + std::floor(8 * next());
+      }
+      const bool overlap = a[0] < d[0] && c[0] < b[0] && a[1] < d[1] && c[1] < b[1] && a[2] < d[2] && c[2] < b[2];
+      if (overlap) continue;  // the predicate assumes no overlap at the start
+      const bool footprint = a[0] < d[0] && c[0] < b[0] && a[1] < d[1] && c[1] < b[1];
+      const MeshPayload moving = engine_->meshFromSolid(engine_->box({{a[0], a[1], a[2]}, {b[0], b[1], b[2]}}), {}, "a");
+      const MeshPayload fixed = engine_->meshFromSolid(engine_->box({{c[0], c[1], c[2]}, {d[0], d[1], d[2]}}), {}, "b");
+      for (const double dir : {1.0, -1.0}) {
+        const bool expected = footprint && (dir > 0 ? c[2] >= b[2] : d[2] <= a[2]);
+        const TranslationClearance r = translationClearance(moving, {&fixed}, dir, 1e-5);
+        QCOMPARE(r.depthMm > 1e-9, expected);
+        if (expected) QVERIFY(std::fabs(r.depthMm - (dir > 0 ? d[2] - a[2] : b[2] - c[2])) < 1e-9);
+        (expected ? blocked : clear)++;
+      }
+    }
+    qInfo("%d blocked and %d clear motions of random boxes", blocked, clear);
+    QVERIFY(blocked > 20 && clear > 200);
   }
   void preflight_aDenseMeshIsCheckedInBoundedTime() {
     const MeshPayload m = sphere(30, 200, 400);  // ~160k triangles

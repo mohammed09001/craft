@@ -64,7 +64,7 @@ target_compile_definitions(tst_cutplane_drag_equivalence PRIVATE
   CRAFT_REFERENCE_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/reference")
 craft_add_test(tst_master_store SOURCES tst_master_store.cpp LIBS craft_mold craft_mesh_manifold)
 craft_add_test(tst_master_contract SOURCES tst_master_contract.cpp LIBS craft_mold craft_mesh_manifold Qt6::Core)
-craft_add_test(tst_master_twopart SOURCES tst_master_twopart.cpp LIBS craft_mold craft_mesh_manifold Qt6::Core)
+craft_add_test(tst_master_twopart SOURCES tst_master_twopart.cpp TranslationClearance.cpp TranslationClearance.h LIBS craft_mold craft_mesh_manifold Qt6::Core)
 # Heavy geometry (160k-triangle preflight etc.): ~7 min in Debug, well past the 300 s default.
 set_tests_properties(tst_master_twopart PROPERTIES TIMEOUT 900)
 
