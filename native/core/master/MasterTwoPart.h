@@ -36,6 +36,7 @@
 #include "master/MasterContract.h"
 #include "master/MasterEngine.h"
 #include "master/MasterProfile.h"
+#include "master/MasterTolerances.h"
 
 namespace craft {
 
@@ -56,8 +57,6 @@ PlanarAxisEvaluation evaluatePlanarAxis(const std::vector<float>& positions, con
 /// `maxThicknessMm`, AND no edge-connected body of it is on average thicker than that limit or kContactLumpFloorMm, whichever is larger. The second test stops
 /// a lump that stands apart from being averaged away by a large film; it only ever refuses what the first accepts. NOT detected: a hook fused into the same
 /// body as a film. (Sampling for local thickness was tried and removed: films whose two faces coincide in float32 were read as lumps and refused good plans.)
-// Ten micrometres: below what a printed tool resolves. At 1 um a curved seam's own micrometre wedges (3e-6 mm^3 in all) refused a releasable plan.
-inline constexpr double kContactLumpFloorMm = 0.01;
 bool isContactFilm(const MeshPayload& overlap, double volumeMm3, double maxThicknessMm);
 
 /// What a finished master actually holds, measured on its solid: the space inside its bounding box that is not master.
@@ -77,13 +76,18 @@ struct ThinFeatures {
   double thinnestWallMm = 0, narrowestGapMm = 0;
 };
 ThinFeatures findThinFeatures(const MeshPayload& part, double limitMm);
-inline constexpr double kThinFeatureLimitMm = 1.2;  // about three nozzle widths of a filament printer
+
+/// Separate bodies and through holes (total genus) of a closed surface, vertices welded by exact position. A rebuild within a distance budget can still
+/// close a hole narrower than the budget or lose a small body: this says so.
+struct SurfaceTopology {
+  int bodies = 0;
+  int holes = 0;
+};
+SurfaceTopology surfaceTopology(const MeshPayload& mesh);
 
 /// The farthest sampled point of either surface from the other: every vertex and face centre, thinned by an even stride to about `samples` of each per mesh.
 /// A finite sample, so a LOWER estimate of the true maximum: a narrow feature between samples can be missed.
 double sampledSurfaceDeviationMm(const MeshPayload& a, const MeshPayload& b, std::size_t samples = 30000);
-// The reproduction check of every successful plan only reports the figure, so it samples less: 30,000 cost 1.2 s on an 80,000-triangle part.
-inline constexpr std::size_t kFidelitySamples = 5000;
 
 /// `seed` must carry world-space positions (worldMeshFromSnapshot). Throws CodedError("cancelled") when `hooks.cancel` is set.
 MasterMoldOutcome planTwoPartMasters(IMeshGeometryEngine& engine, const MasterSeedSnapshot& seed, const MasterProcessProfile& profile = MasterProcessProfile{},

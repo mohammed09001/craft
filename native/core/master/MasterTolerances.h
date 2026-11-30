@@ -1,0 +1,31 @@
+#pragma once
+
+// The planner's fixed limits that are not user settings, in one place and by what they are. Process settings a user could change (clearances, walls, draft,
+// seam tolerances) are fields of MasterProcessProfile; tolerances that follow the coordinates' size come from geometry/GeometryTolerance and inputResolution.
+
+#include <cstddef>
+
+namespace craft {
+
+// --- numerical contact: statements about rounding, never about what a mold can feel ------------------------------------------------------------
+/// A body of a release overlap may be this thick on average and still be contact, if the whole overlap passes the mean-thickness test. 10 um: below what a
+/// printed tool resolves; at 1 um a curved seam's own micrometre wedges refused a releasable plan.
+inline constexpr double kContactLumpFloorMm = 0.01;
+/// A disconnected body of working mold smaller than this on a refined seam is a speck of the Boolean, not mold anyone could fill: removed, counted, reported.
+inline constexpr double kSeamSpeckMm3 = 1e-3;
+
+// --- allowed shape change when a source must be rebuilt --------------------------------------------------------------------------------------
+/// The rebuilt surface may deviate (sampled, both ways) by this share of the longest side, and never by less than the floor being allowed.
+inline constexpr double kRepairBudgetShareOfLongestSide = 0.005;
+inline constexpr double kRepairBudgetFloorMm = 0.2;
+
+// --- print constraints -----------------------------------------------------------------------------------------------------------------------
+inline constexpr double kThinFeatureLimitMm = 1.2;  // about three nozzle widths of a filament printer
+
+// --- computation -----------------------------------------------------------------------------------------------------------------------------
+/// A model centred farther from the origin than this is planned in a frame at its centre (float32 spacing grows with the coordinates).
+inline constexpr double kLocalFrameBeyondMm = 500;
+/// Samples per surface for the reported reproduction deviation (30,000 cost 1.2 s on an 80,000-triangle part).
+inline constexpr std::size_t kFidelitySamples = 5000;
+
+}  // namespace craft

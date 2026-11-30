@@ -726,6 +726,56 @@ class TstMasterTwoPart : public QObject {
       QVERIFY2(clash < fixtures::filmBound(m), std::to_string(clash).c_str());
     }
   }
+  void topology_bodiesAndThroughHolesAreCounted() {
+    const auto of = [](const MeshPayload& m) { return surfaceTopology(m); };
+    QCOMPARE(of(box(10, 10, 10)).bodies, 1);
+    QCOMPARE(of(box(10, 10, 10)).holes, 0);
+    QCOMPARE(of(torus(20, 5, 36, 18)).holes, 1);
+    QCOMPARE(of(sphere(10, 24, 48)).holes, 0);
+    // A thin hole through a block, and a block with a second small body beside it: both are what a distance budget would not notice.
+    const SolidPtr block = engine_->box({{0, 0, 0}, {20, 20, 10}});
+    const SolidPtr drilled = engine_->subtract(block, engine_->cylinder(0.1, 12, 16, {0, 0, 1}, {10, 10, -1}));
+    QCOMPARE(of(engine_->meshFromSolid(drilled, {}, "drilled")).holes, 1);
+    const SolidPtr two = engine_->unionOf({block, engine_->box({{30, 0, 0}, {30.1, 0.1, 0.1}})});
+    QCOMPARE(of(engine_->meshFromSolid(two, {}, "two")).bodies, 2);
+    // A hole through a thin sheet lies everywhere within the budget of the undrilled sheet's faces: distance alone would accept losing it.
+    const SolidPtr sheet = engine_->box({{0, 0, 0}, {20, 20, 0.3}});
+    const SolidPtr pierced = engine_->subtract(sheet, engine_->cylinder(0.1, 2, 16, {0, 0, 1}, {10, 10, -1}));
+    const MeshPayload whole = engine_->meshFromSolid(sheet, {}, "sheet"), holed = engine_->meshFromSolid(pierced, {}, "pierced");
+    QVERIFY(sampledSurfaceDeviationMm(whole, holed) < kRepairBudgetFloorMm);
+    QCOMPARE(of(whole).holes, 0);
+    QCOMPARE(of(holed).holes, 1);
+  }
+  void tolerances_scaleRotationAndTessellationDoNotChangeTheAnswer() {
+    struct Shape { const char* name; MeshPayload mesh; };
+    for (const double scale : {0.5, 1.0, 3.0})
+      for (const int fine : {1, 2}) {
+        for (Shape s : {Shape{"torus", torus(25, 8, 36 * fine, 18 * fine)}, Shape{"frustum", frustum(20, 8, 35, 36 * fine)}, Shape{"cylinder", cylinder(15, 40, 36 * fine)}}) {
+          for (double& c : s.mesh.positions) c *= scale;
+          rotate(s.mesh, 1, 2, 3, 37);
+          const MasterMoldOutcome o = planTwoPartMasters(*engine_, seedFor(s.mesh, s.name));
+          QVERIFY2(o.success(), (std::string(s.name) + " at scale " + std::to_string(scale) + " x" + std::to_string(fine) + ": " + describe(o)).c_str());
+        }
+      }
+  }
+  void threads_theDirectionScanGivesTheSameAnswerOnAnyNumber() {
+    const MeshPayload dense = sphere(30, 120, 240);  // above the size at which the scan uses helpers
+    std::string first;
+    for (const int threads : {1, 2, 4}) {
+      MasterMoldEngineHooks hooks;
+      hooks.maxThreads = threads;
+      double scanMs = 0;
+      hooks.onStage = [&](const MasterMoldProgressStage& s) {
+        if (s.stage == "searching_release_axes") scanMs = -s.elapsedMs;
+        else if (s.stage == "choosing_seam" && scanMs < 0) scanMs += s.elapsedMs;
+      };
+      const MasterMoldOutcome o = planTwoPartMasters(*engine_, seedFor(dense, "threads"), {}, hooks);
+      QVERIFY(o.success());
+      qInfo("%d thread(s): direction scan %.0f ms", threads, scanMs);
+      if (first.empty()) first = o.plan->fingerprint;
+      QCOMPARE(o.plan->fingerprint, first);
+    }
+  }
   void preflight_aDenseMeshIsCheckedInBoundedTime() {
     const MeshPayload m = sphere(30, 200, 400);  // ~160k triangles
     const std::vector<float> pos(m.positions.begin(), m.positions.end());

@@ -151,15 +151,16 @@ SegmentationOutcome runSegmentationFlow() {
 }
 
 #ifdef Q_OS_WIN
-/// Processes whose parent is this test process and that are still running.
+/// Running geometry-worker processes started by this test process (the app also starts others, such as the analysis worker, which do not count).
 static int childProcesses() {
+  const std::wstring worker = QFileInfo(QStringLiteral(CRAFT_WORKER_EXE)).fileName().toStdWString();
   const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
   if (snapshot == INVALID_HANDLE_VALUE) return -1;
   PROCESSENTRY32W entry{};
   entry.dwSize = sizeof entry;
   int count = 0;
   for (BOOL more = Process32FirstW(snapshot, &entry); more; more = Process32NextW(snapshot, &entry)) {
-    if (entry.th32ParentProcessID != GetCurrentProcessId() || _wcsicmp(entry.szExeFile, L"conhost.exe") == 0) continue;
+    if (entry.th32ParentProcessID != GetCurrentProcessId() || _wcsicmp(entry.szExeFile, worker.c_str()) != 0) continue;
     const HANDLE h = OpenProcess(SYNCHRONIZE, FALSE, entry.th32ProcessID);
     if (!h) continue;
     if (WaitForSingleObject(h, 0) == WAIT_TIMEOUT) ++count;

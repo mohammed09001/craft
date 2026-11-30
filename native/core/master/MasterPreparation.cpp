@@ -15,6 +15,7 @@
 #include <map>
 #include <memory>
 #include <new>
+#include <set>
 #include <mutex>
 #include <numeric>
 #include <unordered_map>
@@ -136,6 +137,42 @@ std::optional<MasterSeedSnapshot> remeshSkin(IMeshGeometryEngine& engine, const 
 namespace craft {
 
 using namespace planner;
+
+SurfaceTopology surfaceTopology(const MeshPayload& mesh) {
+  std::map<std::tuple<double, double, double>, std::uint32_t> ids;
+  std::vector<std::uint32_t> weld(mesh.vertexCount());
+  for (std::size_t v = 0; v < mesh.vertexCount(); ++v)
+    weld[v] = ids.emplace(std::make_tuple(mesh.positions[3 * v], mesh.positions[3 * v + 1], mesh.positions[3 * v + 2]), static_cast<std::uint32_t>(ids.size())).first->second;
+  std::vector<std::uint32_t> parent(ids.size());
+  std::iota(parent.begin(), parent.end(), 0u);
+  const auto root = [&](std::uint32_t x) {
+    while (parent[x] != x) x = parent[x] = parent[parent[x]];
+    return x;
+  };
+  std::vector<char> used(ids.size(), 0);
+  std::set<std::pair<std::uint32_t, std::uint32_t>> edges;
+  long long faces = 0;
+  for (std::size_t t = 0; t < mesh.triangleCount(); ++t) {
+    const std::uint32_t a = weld[mesh.indices[3 * t]], b = weld[mesh.indices[3 * t + 1]], c = weld[mesh.indices[3 * t + 2]];
+    if (a == b || b == c || c == a) continue;
+    ++faces;
+    used[a] = used[b] = used[c] = 1;
+    for (const auto& [u, v] : {std::pair{a, b}, std::pair{b, c}, std::pair{c, a}}) {
+      edges.insert({std::min(u, v), std::max(u, v)});
+      parent[root(u)] = root(v);
+    }
+  }
+  SurfaceTopology out;
+  long long vertices = 0;
+  for (std::uint32_t v = 0; v < ids.size(); ++v) {
+    if (!used[v]) continue;
+    ++vertices;
+    if (root(v) == v) ++out.bodies;
+  }
+  const long long euler = vertices - static_cast<long long>(edges.size()) + faces;
+  out.holes = static_cast<int>((2 * out.bodies - euler) / 2);
+  return out;
+}
 
 ThinFeatures findThinFeatures(const MeshPayload& part, double limitMm) {
   ThinFeatures out;

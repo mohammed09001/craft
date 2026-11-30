@@ -378,6 +378,41 @@ standing on the bed, with its working half seated in it through the plan's print
 Verification: 61 planner tests, 54 CTest entries (`LOG\093-ctest.log`, including the app smoke runs and direct Mold), fixture suite identical to the previous
 run (`LOG\stall-split088.json`).
 
+## Tenth round: fidelity, tolerances, memory, parallel work (082-087)
+
+**Topology (082).** `surfaceTopology` (bodies, through holes). A rebuilt source whose make-up changes now says so in the plan warning: the distance budget
+cannot see a hole through a sheet thinner than the budget (control). Warning only; the exact union path is not reported on.
+
+**Tolerances (083).** `MasterTolerances.h` holds the fixed limits by kind (numerical contact, repair budget, print constraint, computation), values unchanged.
+Metamorphic control: torus, frustum and cylinder at scale 0.5, 1, 3, tilted, at two tessellations, all succeed. Smaller epsilons remain at their use sites.
+
+**Fidelity cost.** The mismatched volume is now A + B - 2 (A and B), one intersection instead of two differences. 500k sphere, alternated builds
+(`LOG\ab-fidelity.ps1`): fidelity stage 26.1 / 26.7 / 27.6 s -> 15.6 / 17.2 / 17.9 s; planner 69-75 s -> 60-73 s. No gain on one 250k run.
+
+**Threads (086).** The direction scan runs on up to 4 threads (the job's cap applies; serial under 20,000 triangles). Same plan fingerprint at 1, 2, 4;
+28k-triangle scan 716 / 564 / 491 ms. CPU seconds were not recorded. The release and overlap Booleans were left serial (the kernel has crashed under
+concurrency before).
+
+**Large meshes (085), against the directive's provisional targets.** Generated spheres, one run each:
+
+| Triangles | Planner time | Target | Worker peak working set | Target |
+|---|---|---|---|---|
+| 49k (through the app) | 5.6 s | < 5 s | 229 MiB | <= 300 MiB |
+| 249k (through the app) | 27.8 s | < 15 s | 338 MiB | <= 750 MiB |
+| 497k (library) | 60-73 s | < 30 s | not measured in the worker | <= 1.2 GiB |
+| 998k (library) | 136 s | < 60 s | not measured in the worker | <= 2 GiB |
+
+**Time targets are missed at every size.** A sphere has nothing to sweep: most of the time is the assembled-overlap intersections (25 s at 500k) and the
+fidelity Booleans. Spheres are an easy shape; the duck (243k) takes about 17 s and finds no plan.
+
+**Caching (084).** None added. Results are reused across jobs by the store's identity; whether repeated work inside a job (per candidate) is worth caching
+was not measured.
+
+**Test fix.** The worker-lifecycle test (012) counted every child process and failed once in a full run on its precondition; the other process was not
+identified. It now counts only the geometry worker executable.
+
+Verification: 64 planner tests, 54 CTest entries (`LOG\087-ctest-2.log`), fixture suite outcomes unchanged (`LOG\stall-tol082.json`).
+
 ## Steps
 
 | ID | Status | Evidence, observation, next action |
@@ -438,7 +473,12 @@ run (`LOG\stall-split088.json`).
 | 079 | PASS | 1,076-sweep differential, one disagreement left open (fourth round) |
 | 080 | FAIL | the new verifier is not proven for the film rule, so it was not enabled; the performance gate is unmet |
 | 081 | PASS | mean and sampled maximum separated and labelled; lost-pin control. Limited: sampled, not bounded; compared with the prepared part, not the source |
-| 082-087 | FAIL | not started |
+| 082 | PASS | topology change reported on rebuild, with controls. Limited: a warning, not a refusal |
+| 083 | PASS | fixed limits centralised; scale, rotation, tessellation controls (translation: sixth round). Limited: not every epsilon |
+| 084 | FAIL | no cache added and per-job repetition not measured |
+| 085 | FAIL | measured only (table above); no layout change; time targets missed |
+| 086 | PASS | direction scan threaded, same result at 1/2/4. Limited: CPU seconds not recorded; Booleans serial |
+| 087 | FAIL | tests, fixtures and app bench pass, but the gate's "no false success" is not met while lens #5 passes |
 | 088 | PASS | moved, not rewritten; builds; identical fixture results. Limited: one move, not one build per module |
 | 089 | FAIL | dead helpers and switch removed; the owner keeps the piece planner, which only tests call |
 | 090 | PASS | verified existing: app smoke runs and workflow tests (two masters, no cut state), direct Mold suites pass. Limited: no manual UI session |

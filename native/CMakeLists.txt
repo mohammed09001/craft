@@ -130,6 +130,7 @@ add_library(craft_mold STATIC
   core/master/MasterPlanning.cpp
   core/master/MasterPlanning.h
   core/master/MasterProfile.h
+  core/master/MasterTolerances.h
   core/master/MasterTwoPart.cpp
   core/master/MasterTwoPart.h
   core/master/MasterWire.cpp

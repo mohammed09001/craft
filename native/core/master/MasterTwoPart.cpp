@@ -129,7 +129,7 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
           // Original points far from the rebuilt skin are not all buried overlap: on the measured boat three quarters lay on its true outer surface (gaps
           // narrower than the lattice filled in), so they count.
           const Bounds3 sb = boundsOfPositions(seed.sourceMesh.positions, seed.sourceMesh.positions.size() / 3);
-          const double budget = std::max(0.2, 0.005 * std::max({sb.max.x - sb.min.x, sb.max.y - sb.min.y, sb.max.z - sb.min.z}));
+          const double budget = std::max(kRepairBudgetFloorMm, kRepairBudgetShareOfLongestSide * std::max({sb.max.x - sb.min.x, sb.max.y - sb.min.y, sb.max.z - sb.min.z}));
           const double deviation = sampledSurfaceDeviationMm(payloadOf(seed), payloadOf(*repaired));
           searchLog.push_back("surface rebuild " + std::to_string(attempt) + " on a lattice of " + fmt(attempt == 1 ? 320.0 : attempt == 2 ? 240.0 : 420.0) + " cells along the longest side deviates " + fmt(deviation) + " mm (budget " + fmt(budget) + " mm), after " + fmt(elapsed() / 1000) + " s");
           if (deviation > budget) {
@@ -144,6 +144,10 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
             continue;
           }
           repairNote = "The source mesh crossed itself and its surface was rebuilt on a lattice; the rebuilt surface is within " + fmt(deviation) + " mm of the original in both directions (sampled, budget " + fmt(budget) + " mm). Details thinner than the lattice were rounded.";
+          const SurfaceTopology before = surfaceTopology(payloadOf(seed)), after = surfaceTopology(payloadOf(*repaired));
+          if (before.bodies != after.bodies || before.holes != after.holes)
+            repairNote += " The rebuild CHANGED the shape's make-up: " + std::to_string(before.bodies) + " bodies and " + std::to_string(before.holes) + " through hole(s) became " +
+                          std::to_string(after.bodies) + " and " + std::to_string(after.holes) + ". Check the masters before printing.";
         }
         seed = std::move(*repaired);
         preflight = again;
@@ -182,11 +186,21 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
   std::vector<AxisCandidate> candidates;
   {
     const std::vector<V3> axes = candidateAxes(tris, seed.sourceMesh.positions);
-    int order = 0;
-    for (const V3& u : axes) {
-      throwIfCancelled(hooks);
-      candidates.push_back({u, evaluateFromScan(scanAxis(tris, u, profile.slidingSine), u, planeTol), order++});
+    candidates.resize(axes.size());
+    // Each axis is judged on its own from the same read-only triangles and written to its own slot, so the answer does not depend on the threads.
+    std::atomic<std::size_t> next{0};
+    const auto judge = [&] {
+      for (std::size_t i = next.fetch_add(1); i < axes.size() && !jobStopCode(hooks); i = next.fetch_add(1))
+        candidates[i] = {axes[i], evaluateFromScan(scanAxis(tris, axes[i], profile.slidingSine), axes[i], planeTol), static_cast<int>(i)};
+    };
+    std::size_t threads = tris.count() < 20000 ? 1 : std::clamp<std::size_t>(std::thread::hardware_concurrency(), 1, 4);
+    if (hooks.maxThreads > 0) threads = std::min<std::size_t>(threads, static_cast<std::size_t>(hooks.maxThreads));
+    {
+      std::vector<std::jthread> helpers;
+      for (std::size_t t = 1; t < threads; ++t) helpers.emplace_back(judge);
+      judge();
     }
+    throwIfCancelled(hooks);
   }
   const auto rank = [](const AxisCandidate& a, const AxisCandidate& b) {
     const double ea = std::max(1e-12, a.e.maxProjectionMm - a.e.minProjectionMm), eb = std::max(1e-12, b.e.maxProjectionMm - b.e.minProjectionMm);
@@ -513,10 +527,8 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
 
 namespace {
 
-/// A model farther from the origin than any print volume is planned in a frame at its own centre: the kernel holds single-precision coordinates, which at
-/// 10,000 mm are about 1 um apart and made releasable parts unverifiable. The shift is by whole millimetres, so subtracting it is exact.
-constexpr double kLocalFrameBeyondMm = 500;
 
+/// Far-off models are planned in a frame at their own centre (kLocalFrameBeyondMm); the shift is by whole millimetres, so subtracting it is exact.
 std::array<double, 3> localFrameOrigin(const MasterSeedSnapshot& seed) {
   const std::size_t vc = seed.sourceMesh.positions.size() / 3;
   if (vc == 0) return {0, 0, 0};

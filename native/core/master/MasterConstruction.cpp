@@ -342,7 +342,7 @@ BuildResult buildCandidateUnguarded(IMeshGeometryEngine& engine, const MasterSee
         const MeshPayload before = exportMesh(engine, *half, "Working half");
         int dropped = 0;
         double droppedVolume = 0;
-        const MeshPayload cleaned = withoutSlivers(before, 1e-3, dropped, droppedVolume);
+        const MeshPayload cleaned = withoutSlivers(before, kSeamSpeckMm3, dropped, droppedVolume);
         if (dropped == 0) continue;
         slivers += dropped;
         sliverVolume += droppedVolume;
@@ -504,8 +504,10 @@ BuildResult buildCandidateUnguarded(IMeshGeometryEngine& engine, const MasterSee
     const SolidPtr regionBox = engine.box(region);
     const SolidPtr recon = engine.intersect(engine.subtract(envBox, engine.unionOf({wa, wb})), regionBox);
     const SolidPtr reference = engine.intersect(engine.unionOf({part, sprue}), regionBox);
-    const SolidPtr reconOnly = engine.subtract(recon, reference), referenceOnly = engine.subtract(reference, recon);
-    const double xorVolume = (reconOnly->isEmpty() ? 0 : reconOnly->volume()) + (referenceOnly->isEmpty() ? 0 : referenceOnly->volume());
+    // The mismatched volume is A + B - 2 (A and B together): one Boolean instead of the two differences, which took 20 s of a 500,000-triangle plan.
+    const SolidPtr both = engine.intersect(recon, reference);
+    const double volumeOfBoth = both->isEmpty() ? 0.0 : both->volume();
+    const double xorVolume = std::max(0.0, (recon->isEmpty() ? 0.0 : recon->volume()) + (reference->isEmpty() ? 0.0 : reference->volume()) - 2 * volumeOfBoth);
     plan.fidelity.toleranceMm = profile.fidelityToleranceMm;
     plan.fidelity.meanDeviationMm = xorVolume / std::max(meshArea(partMesh), 1e-12);
     if (!recon->isEmpty() && !reference->isEmpty())
