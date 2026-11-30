@@ -1,0 +1,130 @@
+# Repair Master Mold V3: final report
+
+Dated 2026-11-30. **Final status: PARTIAL.** This is not a finished solution of the directive.
+
+Step-by-step evidence: `MASTER_MOLD_V3_EXECUTION.md` (the ledger). Logs: `D:\CraftNative\logs\mm-v3\` (written `LOG\`), outside source control.
+Statements below are measurements or observations unless marked **inferred** or **proposal**.
+
+## 1. What was measured
+
+| Item | Value |
+|---|---|
+| Audited commit | `9c3d4f4` (`craftNa` main); identical tree to the starting commit |
+| Starting commit | `7593b5c` on `feature/native-desktop-migration` (remote `mohammed09001/craft`) |
+| Measured final source | `ebbfbfb`, 13 commits on top; 53 files, +4,726 / -2,157 lines. Nothing pushed |
+| Machine | Windows 11 Home 10.0.26100, i7-8550U (4/8), 15.9 GiB, Radeon 530 + Intel UHD 620 |
+| Toolchain | MSVC 14.44, CMake 4.4.3, Ninja 1.13.2, Qt 6.8.3, Manifold v3.5.1 (`MANIFOLD_PAR=OFF`) |
+| Test build | preset `windows-release` (RelWithDebInfo); package preset `windows-package` (Release) |
+| GPU / VRAM | NOT MEASURED |
+| Physical printing or casting | **NOT RUN.** A print kit was prepared (`D:\CraftNative\logs\print-test\`) |
+
+## 2. Acceptance rules
+
+| Rule | Result |
+|---|---|
+| 1. Exactly two printable masters and two virtual halves from the original geometry | Met (contract, wire and planner tests) |
+| 2. Both release stages verified on finished outputs; no unverified success | **Not met.** On thin-column seams, overlap in films up to 0.2 mm is certified (owner decision). One fixture the independent check rejects is reported as success |
+| 3. No source geometry loss hidden by healing | Partly. Repairs are stated on the plan; a rebuilt surface that changes bodies or holes now warns. Fidelity distances are sampled, not bounded |
+| 4. Feasible pass, invalid refused, obstructed never succeed, inconclusive labelled | Partly. No false success on obstructed shapes; 2 of 32 feasible holdout shapes refused as `search_exhausted`; 1 fixture ends in `kernel_stalled` |
+| 5. Non-opposing release directions | **Not met.** Not implemented |
+| 6. Direct Mold and Split by Face functional; builds and tests | Met in the automated suites; no manual UI session |
+| 7. Cancel, reset, timeout and fault contain all work | Met with limits: a looping kernel call lives until its worker process ends |
+| 8. One production engine, replaced code removed | Met, except a piece planner that only tests call, kept by owner decision |
+
+## 3. What changed
+
+**Input.** An unfinished self-intersection check refuses the mesh; overlap beyond a shared vertex or edge is detected; large triangles use a box tree;
+duplicate faces and a minority of reversed faces are repaired without moving a point; far-off models are planned in a local frame.
+
+**Search.** The seam solver no longer allocates a polygon per triangle and vertex; the direction scan uses up to four threads; one job budget (time, memory,
+sweep threads, cancel) ends the plan with a structured resource outcome; running out of memory is no longer reported as a geometry failure.
+
+**Construction.** Inlet positions are pre-filtered by rays; keys have 3 degrees of draft; each master's containment is checked and its minimum wall measured;
+a master that fits the printer only turned is handed over turned; warnings for thin product features and print overhangs.
+
+**Verification and reporting.** Sweep threads are joined and cancellable; a stalled kernel call ends the plan; a separate lump can no longer be averaged into a
+contact film; release checks state what was counted as contact; the "max deviation" that was an average is named so and a sampled maximum reported.
+
+**Structure.** The 2,900-line planner is seven modules (`ARCHITECTURE.md`). Removed: three unused helpers, a debug switch.
+
+**Resource budget as shipped.** Application time limit 180 s, the planner given 175 s; memory limit four fifths of free physical memory and never below the
+start estimate (256 MiB + 3.5 KB per triangle); release sweeps at most 8 threads, direction scan at most 4.
+
+## 4. Performance, original build against final
+
+Three runs each, alternated, whole test process (planning plus, on a success, the test's independent check). Wall seconds. n = 3, so no percentiles are claimed.
+Raw: `LOG\096-perf.csv` (CPU, memory, threads), script `LOG\perf-campaign.ps1`.
+
+| Case | Original | Final | Median change | Peak working set MiB | CPU s (median) |
+|---|---|---|---|---|---|
+| duck, 243k (no plan, both) | 69.6 / 69.2 / 81.4 | 16.8 / 16.2 / 18.2 | -76% | 205 -> 205 | 69.2 -> 17.5 |
+| boat, 128k (refused, both) | 23.5 / 24.7 / 26.6 | 26.8 / 26.6 / 29.3 | +9% | 267 -> 267 | 69.2 -> 70.4 |
+| sphere, 249k | 87.0 / 89.2 / 105.0 | 86.4 / 85.3 / 109.5 | -3% | 1070 -> 1071 | 89.0 -> 87.4 |
+| dense sphere | 6.8 / 6.7 / 8.2 | 6.3 / 6.2 / 7.0 | -7% | 178 -> 178 | 6.8 -> 6.5 |
+| torus | 1.1 / 1.1 / 1.2 | 1.1 / 1.1 / 1.2 | +3% | 28 -> 28 | 1.1 -> 1.1 |
+| wavy plate | 6.6 / 6.7 / 7.6 | 6.0 / 6.0 / 6.9 | -10% | 64 -> 66 | 6.6 -> 6.0 |
+| rotated wavy plate | 8.8 / 9.5 / 9.5 | 8.8 / 10.5 / 12.3 | +11% | 86 -> 88 | 9.4 -> 10.3 |
+| hollow sphere (obstructed) | 6.8 / 9.1 / 7.7 | 3.3 / 3.6 / 3.6 | -54% | 44 -> 44 | 7.7 -> 3.5 |
+
+The third round of runs is slower in both builds (**inferred:** thermal). The boat's extra time is **inferred** to be the added neighbour-overlap check. Rows
+within about 10% are not distinguishable from run-to-run variation. Boolean counts and per-stage times were not tabulated.
+
+**Against the directive's provisional targets** (generated spheres, one run each): 49k 5.6 s (< 5), 249k 27.8 s (< 15), 497k 60-73 s (< 30), 998k 136 s
+(< 60): **missed at every size.** Worker peak working set 229 MiB at 49k and 338 MiB at 249k, within target; larger sizes not measured in the worker.
+
+## 5. Correctness
+
+**Fixture suite, 208 records** (`LOG\009-baseline-fixtures.json`, `LOG\097-fixtures-final.json`): successes 178 -> 177; sum of plan times 907 -> 790 s; process
+peak 769 -> 3,742 MiB (**inferred:** the stuck thread of the stalled case). Two misses:
+- `knife-edge lens, wavy underside #1`: success -> `unresolved_verification/kernel_stalled`, a regression from the new key mesh (reproduced; owner accepted);
+- `thin-rim lens, wavy underside #5`: success that the independent check rejects (0.013 mm^3), present before this work.
+
+**Fresh holdout** (`tests/tst_master_campaign.cpp`, seed = first 16 hex digits of `ebbfbfb...`, planner frozen, run once; `LOG\095-campaign.csv`), 39 shapes:
+
+| Class | Result |
+|---|---|
+| feasible by construction (32) | 30 success passing the independent check; **2 refused**: cup #3, two merged balls #3 (`no_feasible_plan/search_exhausted`) |
+| needs two release directions (3) | 3 refused (`search_exhausted`) |
+| obstructed (4) | 4 `witnessed_obstruction` |
+| false successes | 0 |
+
+The two refusals are real misses of the bounded search and were not fixed. Longest plan 8.1 s. This holdout has no thin-column shapes, so it does not exercise
+the known 0.2 mm allowance, and its self-intersecting family is only two boxes pushed through each other (the case the exact union handles).
+
+**Suites and package** (`LOG\097-*`): 56 of 56 CTest entries pass in one run (the campaign entry skips without its seed). Package build and
+`verify-install.ps1` pass, including Master Mold from the installed layout in its own worker. **MSI installer: NOT RUN.**
+
+**Unexplained:** `tst_master_split` failed once during the work with no captured message and has not recurred.
+
+**Review** (`7593b5c..ebbfbfb`): the one assertion removed from an existing test was replaced by two on the renamed field; one skip added (non-Windows);
+no dependency added; source encoding check clean over 300 files; no temporary code left. The exported print-kit masters are each one closed manifold body by
+a separate script (it does not test self-intersection).
+
+## 6. Open
+
+- **Release in two directions**, and the directive's search, curved-seam and release-verification research steps.
+- **Thin-column contact** (needs a seam builder that does not cut into the product).
+- **Kernel stall** (any geometry change can move it to another part).
+- **Boat** (needs a mesh arrangement: new algorithm or library). **Single-triangle holes** are refused, pending a decision.
+- Vents; draft on containment walls; caching; large-model speed and memory; piece planner removal.
+- Physical validation.
+
+**Proposals, not done:** print and cast the kit before further geometry work; draft the containment walls; investigate why the planner misses the cup and
+merged-balls cases (move them to the regression set when doing so).
+
+## 7. Reproducing
+
+```powershell
+. .\scripts\native\windows-env.ps1
+cd native; cmake --preset windows-release; cmake --build --preset windows-release
+ctest --preset windows-release                       # about 37 minutes
+$env:CRAFT_CAMPAIGN_SEED='ebbfbfbc45e1bc34'; $env:CRAFT_CAMPAIGN_REPORT='campaign.csv'
+..\..\..\build\windows-release\tst_master_campaign.exe
+# package, with outputs kept away from D:\CraftNative\staging (tracked by the release repository):
+$env:CRAFT_STAGING_ROOT='D:\CraftNative\logs\mm-v3\staging'; $env:CRAFT_BUILD_ROOT='D:\CraftNative\logs\mm-v3\pkgbuild'
+.\scripts\native\build-package.ps1 -InstallDir "$env:CRAFT_STAGING_ROOT\Craft-install"
+.\scripts\native\verify-install.ps1 -InstallDir "$env:CRAFT_STAGING_ROOT\Craft-install"
+```
+
+Build artifacts: `LOG\pkgbuild\windows-package\packages\Craft-0.1.0-windows-x64.zip` (71 MB), `LOG\staging\Craft-install`.
+Baseline binaries for comparison: `LOG\bin-baseline\`.

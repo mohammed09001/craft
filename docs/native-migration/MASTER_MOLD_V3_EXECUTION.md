@@ -413,6 +413,17 @@ identified. It now counts only the geometry worker executable.
 
 Verification: 64 planner tests, 54 CTest entries (`LOG\087-ctest-2.log`), fixture suite outcomes unchanged (`LOG\stall-tol082.json`).
 
+## Close-out (094-100)
+
+The owner asked to close out. **Final status: PARTIAL.** Report: `MASTER_MOLD_V3_REPORT.md`. The planner was frozen at `ebbfbfb` for these steps; nothing
+found was fixed. Added: `tests/tst_master_campaign.cpp` (skipped without `CRAFT_CAMPAIGN_SEED`).
+
+- 095: 39 fresh shapes; 32 feasible gave 30 verified successes and 2 refusals, 3 two-direction and 4 obstructed all refused, no false success.
+- 096: eight cases, three alternated runs of the original and final builds (report section 4). Duck -76%, obstructed ball -54%, boat +9%.
+- 097: 56/56 CTest entries in one run; package build and `verify-install.ps1` pass; MSI installer not run.
+- 098: diff reviewed; exported masters checked by a separate script.
+- Note: while analysing, one Python cache file was written into `D:\CraftNative\sdk` (tracked area of the release repository) and removed.
+
 ## Steps
 
 | ID | Status | Evidence, observation, next action |
@@ -485,9 +496,10 @@ Verification: 64 planner tests, 54 CTest entries (`LOG\087-ctest-2.log`), fixtur
 | 091 | PASS | wire and store tests; export round trip above. Limited: the 3MF is checked by the writer's own read-back |
 | 092 | PASS | atomic publish, stale-result and no-orphan tests (fifth round). Limited: UI-thread work (snapshot copy) not profiled |
 | 093 | PASS | module inventory, risks, historical marks. Limited: the piece planner remains without a production caller (089) |
-| 094 | FAIL | deferred items remain open |
-| 095 | FAIL | not started |
-| 096 | FAIL | not started |
-| 097 | FAIL | final build: 54 CTest entries pass on the second run, fixture suite passes apart from the lens #5 holdout. One unexplained intermittent failure of `tst_master_split`; package/installer validation not run |
-| 098-099 | FAIL | not started |
-| 100 | FAIL | status PARTIAL |
+| 094 | PASS | every open entry reviewed and left explicitly open in the table and report section 6. Limited: no further repair attempted (close-out) |
+| 095 | PASS | planner frozen, fresh seeded holdout, every outcome reported. Limited: 39 shapes, no thin-column family |
+| 096 | FAIL | wall, CPU, peak memory and threads over three runs; no Boolean counts, stage table, process-tree or GPU figures; n too small for percentiles |
+| 097 | PASS | 56/56 CTest, package and install verification. Disclosed: campaign entry skips, two reported (not asserted) fixture misses, one earlier unexplained failure, MSI installer not run |
+| 098 | PASS | review in report section 5; physical test NOT RUN |
+| 099 | PASS | `MASTER_MOLD_V3_REPORT.md` |
+| 100 | PASS | delivered with status PARTIAL; gaps and commands in the report |

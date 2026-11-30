@@ -73,6 +73,8 @@ craft_add_test(tst_master_fixtures SOURCES tst_master_fixtures.cpp LIBS craft_mo
 craft_add_test(tst_master_split SOURCES tst_master_split.cpp LIBS craft_mold craft_mesh_manifold Qt6::Core)
 set_tests_properties(tst_master_split PROPERTIES TIMEOUT 1800 ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=1500000")
 set_tests_properties(tst_master_fixtures PROPERTIES TIMEOUT 7200 ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=6000000")
+# Skipped unless CRAFT_CAMPAIGN_SEED is set: a one-off generalization run on a frozen planner.
+craft_add_test(tst_master_campaign SOURCES tst_master_campaign.cpp LIBS craft_mold craft_mesh_manifold Qt6::Core)
 craft_add_test(tst_master_export SOURCES tst_master_export.cpp LIBS craft_export Qt6::Core)
 craft_add_test(tst_long_paths SOURCES tst_long_paths.cpp LIBS craft_export craft_project Qt6::Core)
 craft_add_test(tst_variant_list_model SOURCES tst_variant_list_model.cpp LIBS craft_app_lib Qt6::Core)
