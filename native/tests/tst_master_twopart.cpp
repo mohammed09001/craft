@@ -583,6 +583,49 @@ class TstMasterTwoPart : public QObject {
     }
     QVERIFY2(compared >= 2, "too few successful pairs to prove anything about the returned frame");
   }
+  void print_aMasterThatFitsOnlyTurnedIsHandedOverTurned() {
+    const MeshPayload part = box(70, 20, 30);
+    const MasterMoldOutcome free = planTwoPartMasters(*engine_, seedFor(part, "bed"));
+    QVERIFY(free.success());
+    double width = 0, depth = 0, height = 0;
+    for (const MasterTool& t : free.plan->masters) {
+      width = std::max(width, t.facts.bounds.max.x - t.facts.bounds.min.x);
+      depth = std::max(depth, t.facts.bounds.max.y - t.facts.bounds.min.y);
+      height = std::max(height, t.facts.bounds.max.z - t.facts.bounds.min.z);
+    }
+    QVERIFY2(std::fabs(width - depth) > 5, "the control needs an oblong footprint");
+    MasterSeedSnapshot seed = seedFor(part, "bed");
+    seed.printerBuildVolume = Point3{depth + 0.5, width + 0.5, height + 0.5};  // the bed is oblong the other way
+    const MasterMoldOutcome turned = planTwoPartMasters(*engine_, seed);
+    QVERIFY2(turned.success(), describe(turned).c_str());
+    for (const MasterTool& t : turned.plan->masters) {
+      QVERIFY(t.facts.bounds.max.x - t.facts.bounds.min.x <= seed.printerBuildVolume->x);
+      QVERIFY(t.facts.bounds.max.y - t.facts.bounds.min.y <= seed.printerBuildVolume->y);
+    }
+    QVERIFY(std::any_of(turned.plan->warnings.begin(), turned.plan->warnings.end(), [](const std::string& w) { return w.find("quarter turn") != std::string::npos; }));
+    verifyIndependently(part, turned);  // the print transform still seats each half in its master
+    seed.printerBuildVolume = Point3{std::min(width, depth) - 1, std::max(width, depth) + 10, height + 1};
+    QCOMPARE(planTwoPartMasters(*engine_, seed).failure->subcode, std::string("printer_volume"));
+  }
+  void keys_theHalvesAssembleOnlyOneWay() {
+    const MasterMoldOutcome o = planTwoPartMasters(*engine_, seedFor(box(30, 20, 40), "keys"));
+    QVERIFY(o.success());
+    const SolidPtr a = engine_->solidFromMesh(o.plan->halves[0].mesh, 1e-5, "A"), b = engine_->solidFromMesh(o.plan->halves[1].mesh, 1e-5, "B");
+    QVERIFY(engine_->intersect(a, b)->volume() < 1e-2);
+    // A box: the release axis is a coordinate axis, so half a turn about it through the middle of half A swaps the flange corners.
+    const Point3 u = o.plan->seam.pullAxis;
+    const Bounds3 s = a->bounds();
+    const double c[3] = {0.5 * (s.min.x + s.max.x), 0.5 * (s.min.y + s.max.y), 0.5 * (s.min.z + s.max.z)}, n[3] = {u.x, u.y, u.z};
+    MeshPayload spun = o.plan->halves[0].mesh;
+    for (std::size_t v = 0; v < spun.vertexCount(); ++v) {
+      double d[3], along = 0;
+      for (int k = 0; k < 3; ++k) { d[k] = spun.positions[3 * v + static_cast<std::size_t>(k)] - c[k]; along += d[k] * n[k]; }
+      for (int k = 0; k < 3; ++k) spun.positions[3 * v + static_cast<std::size_t>(k)] = c[k] + 2 * along * n[k] - d[k];
+    }
+    const double clash = engine_->intersect(engine_->solidFromMesh(spun, 1e-5, "A spun"), b)->volume();
+    qInfo("half A turned half way round overlaps half B by %.1f mm^3", clash);
+    QVERIFY(clash > 10);
+  }
   void preflight_aDenseMeshIsCheckedInBoundedTime() {
     const MeshPayload m = sphere(30, 200, 400);  // ~160k triangles
     const std::vector<float> pos(m.positions.begin(), m.positions.end());

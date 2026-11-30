@@ -311,6 +311,29 @@ records unchanged (`LOG\stall-repair029.json`).
 **Owner decision open:** should a hole of exactly one triangle be closed? The directive allows closing small boundaries when the closure is unambiguous; an
 existing test states that closing is a choice and requires refusal. Left as refused.
 
+## Seventh round: inlet, keys, print checks (062-066)
+
+**Inlet (062).** The search built a cylinder and intersected it with the product for every position. Vertical rays over a `BoxTree` of the triangle footprints
+now skip positions whose disc centre or rim lies outside the product; an unsure ray defers to the Boolean, which still decides. Over the development, dense and
+first holdout fixtures (91 searches, temporary counter): 12.8 s -> 0.17 s, worst 650 -> 24 ms, identical answer in all 91. Position order and sizes unchanged
+(radius floor 1.2 mm).
+
+**Keys (063).** Unchanged: three flange corners at half the margin, two pins one side and one the other. The margin check keeps each at least 1 mm from the
+product's footprint and the envelope's edge. They are inside the single-body checks and the release sweeps. New control: half A turned half a turn about the
+release axis clashes with half B (234 mm^3 on a box), so the halves assemble one way.
+
+**Inversion (064).** Existing code, verified: one body per master, fill volume equal to its half, and the independent check seats each half flush in its master
+across the fixture suite.
+
+**Print fit (066).** The printer check compared width with width only. A master that fits turned a quarter about the vertical is now accepted and handed over
+turned (mesh, bounds and print transform; a warning says so). Control: oblong bed, independent check on the turned plan, and refusal when neither way fits.
+
+Verification: 57 planner tests, 54 CTest entries (`LOG\066-ctest.log`), fixture suite all 208 records unchanged (`LOG\stall-inlet062.json`); `feasible-dev`
+p95 4.0 -> 2.6 s, `feasible-holdout` p95 3.9 -> 2.6 s; process peak 773 MiB (771).
+
+Not done: minimum feature thickness is not checked (thin product details become thin master details); no draft is added to keys or walls; support needs are
+not stated; vents are not generated, only warned about; no leak test of the containment; the turned-bed case is not exercised through export.
+
 ## Steps
 
 | ID | Status | Evidence, observation, next action |
@@ -353,7 +376,13 @@ existing test states that closing is a choice and requires refusal. Left as refu
 | 048 | PASS | speed-up table above, identical outcomes. Limited: memory limit not enforced; seam algorithm itself unchanged |
 | 049-055 | FAIL | not started; **non-opposing release directions are not supported** |
 | 056 | FAIL | structured outcomes exist from earlier work; new subcodes not checked through worker and UI |
-| 057-068 | FAIL | not started |
+| 057-061 | FAIL | not started |
+| 062 | PASS | ray prefilter, identical inlets, thin/small/tapered/rotated/organic fixtures including `no_inlet` cases. Limited: sites not ranked by wall thickness |
+| 063 | PASS | keys covered by single-body and release checks; one-way assembly control. Limited: fixed corner sites, zero draft |
+| 064 | PASS | verified existing: one body per master, matching fill volume, independent seating check |
+| 065 | FAIL | fill volume and open top verified; vents not generated, no leak test |
+| 066 | FAIL | closed manifold and printer volume (now with a quarter turn) checked; minimum thickness, draft and support assumptions not |
+| 067-068 | FAIL | not started |
 | 069 | PASS | continuous check with analytic controls, including an obstruction far along the motion and legal contact (fourth round). Limited: not wired into `MasterIndependentCheck`; no initial-overlap detection |
 | 070 | FAIL | thin-rim disagreement reproduced and explained (see 075); per-sweep faces and time traced; unions, intersections and per-sweep memory not counted |
 | 071 | PASS | box-tree pruning in the continuous check. Limited: test code, not the production verifier |

@@ -22,6 +22,7 @@
 #include <thread>
 #include <tuple>
 
+#include "geometry/BoxTree.h"
 #include "geometry/GeometryTolerance.h"
 #include "geometry/MeshAnalysis.h"
 #include "geometry/SignedDistance.h"
@@ -1321,6 +1322,11 @@ PlanarAxisEvaluation evaluatePlanarAxis(const std::vector<float>& positions, con
 
 namespace {
 
+/// Whether a box standing on the print bed fits the build volume, as it is or turned a quarter turn about the vertical.
+bool fitsPrintBed(double width, double depth, double height, const Point3& build) {
+  return height <= build.z && ((width <= build.x && depth <= build.y) || (depth <= build.x && width <= build.y));
+}
+
 double workingWallFor(const MasterProcessProfile& profile, const Bounds3& b) {
   const double extent = std::max({b.max.x - b.min.x, b.max.y - b.min.y, b.max.z - b.min.z});
   return profile.workingWallMm.value_or(std::clamp(0.15 * extent, 10.0, 25.0));
@@ -1331,6 +1337,49 @@ struct Inlet { double x = 0, y = 0, baseZ = 0, radius = 0; };
 
 std::optional<Inlet> findInlet(IMeshGeometryEngine& engine, const SolidPtr& part, const MeshPayload& partMesh, double apexZ, double extent, double sprueR, const MasterMoldEngineHooks& hooks) {
   std::optional<Inlet> inlet;
+  // A cheap test before the Boolean: a disc wholly inside the product has its centre and rim inside it. Vertical rays over a tree of the triangles' footprints
+  // answer that; a ray that grazes an edge proves nothing and lets the Boolean decide. This only ever skips positions the Boolean would refuse.
+  std::vector<AlignedBox> boxes(partMesh.triangleCount());
+  for (std::size_t t = 0; t < boxes.size(); ++t)
+    for (std::size_t k = 0; k < 3; ++k) {
+      const std::size_t v = partMesh.indices[3 * t + k];
+      for (std::size_t a = 0; a < 3; ++a) {
+        const double x = partMesh.positions[3 * v + a];
+        boxes[t].lo[a] = k == 0 ? x : std::min(boxes[t].lo[a], x);
+        boxes[t].hi[a] = k == 0 ? x : std::max(boxes[t].hi[a], x);
+      }
+    }
+  const BoxTree tree(boxes);
+  const auto surelyOutside = [&](double x, double y, double z) {
+    int above = 0;
+    bool unsure = false;
+    tree.query({{x, y, z}, {x, y, kInf}}, [&](std::uint32_t t) {
+      const double* a = &partMesh.positions[3 * partMesh.indices[3 * t]];
+      const double* b = &partMesh.positions[3 * partMesh.indices[3 * t + 1]];
+      const double* c = &partMesh.positions[3 * partMesh.indices[3 * t + 2]];
+      const double turn = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+      const double* corner[3] = {a, b, c};
+      double weight[3];
+      for (int e = 0; e < 3; ++e) {
+        const double *p = corner[(e + 1) % 3], *q = corner[(e + 2) % 3];
+        weight[e] = turn != 0 ? ((q[0] - p[0]) * (y - p[1]) - (q[1] - p[1]) * (x - p[0])) / turn : -1.0;
+      }
+      if (turn == 0 || std::min({weight[0], weight[1], weight[2]}) < -1e-9) return true;  // beside the footprint
+      const double hit = weight[0] * a[2] + weight[1] * b[2] + weight[2] * c[2];
+      if (std::min({weight[0], weight[1], weight[2]}) < 1e-9 || std::fabs(hit - z) < 1e-9 * std::max(1.0, extent)) unsure = true;
+      else if (hit > z) ++above;
+      return true;
+    });
+    return !unsure && above % 2 == 0;
+  };
+  const auto discCouldFit = [&](double x, double y, double z, double r) {
+    if (surelyOutside(x, y, z)) return false;
+    for (int k = 0; k < 8; ++k) {
+      const double angle = kPi / 4 * k + 0.1;
+      if (surelyOutside(x + 0.97 * r * std::cos(angle), y + 0.97 * r * std::sin(angle), z)) return false;
+    }
+    return true;
+  };
     {
       std::vector<std::pair<double, double>> spots;
       const double topBand = apexZ - 1e-6 * extent;
@@ -1369,6 +1418,7 @@ std::optional<Inlet> findInlet(IMeshGeometryEngine& engine, const SolidPtr& part
           for (const auto& [x, y] : spots) {
             throwIfCancelled(hooks);
             const double baseZ = apexZ - depthR * r;
+            if (!discCouldFit(x, y, baseZ - 0.1, r)) continue;
             const SolidPtr slab = engine.cylinder(r, 0.2, 32, {0, 0, 1}, {x, y, baseZ - 0.2});
             const SolidPtr inside = engine.intersect(slab, part);
             if (!inside->isEmpty() && inside->volume() >= 0.999 * slab->volume()) {
@@ -1426,7 +1476,7 @@ BuildResult buildCandidateUnguarded(IMeshGeometryEngine& engine, const MasterSee
       const double width = env.max.x - env.min.x + 2 * mw, depth = env.max.y - env.min.y + 2 * mw;
       const double heightA = baseT + (env.max.z - hLo) + free, heightB = baseT + (hHi - env.min.z) + free;
       for (const auto& [name, height] : {std::pair<const char*, double>{"Master A", heightA}, std::pair<const char*, double>{"Master B", heightB}})
-        if (width > bv.x || depth > bv.y || height > bv.z)
+        if (!fitsPrintBed(width, depth, height, bv))
           return {std::nullopt, failureOf(MasterOutcomeCode::ResourceLimit, MasterReleaseStage::None, std::string(name) + " does not fit the printer build volume (" + fmt(width) + " x " + fmt(depth) + " x " + fmt(height) + " mm against " + fmt(bv.x) + " x " + fmt(bv.y) + " x " + fmt(bv.z) + " mm).", {}, "printer_volume")};
     }
 
@@ -1589,7 +1639,7 @@ BuildResult buildCandidateUnguarded(IMeshGeometryEngine& engine, const MasterSee
                                         tool + ": the fill domain reconstructed from the master (" + fmt(m.fillVolume) + " mm^3) does not match its working half (" + fmt(expected) + " mm^3).")};
       if (seed.printerBuildVolume) {
         const Point3& bv = *seed.printerBuildVolume;
-        if (m.facts.bounds.max.x - m.facts.bounds.min.x > bv.x || m.facts.bounds.max.y - m.facts.bounds.min.y > bv.y || m.facts.bounds.max.z - m.facts.bounds.min.z > bv.z)
+        if (!fitsPrintBed(m.facts.bounds.max.x - m.facts.bounds.min.x, m.facts.bounds.max.y - m.facts.bounds.min.y, m.facts.bounds.max.z - m.facts.bounds.min.z, bv))
           return {std::nullopt, failureOf(MasterOutcomeCode::ResourceLimit, MasterReleaseStage::None, tool + " does not fit the printer build volume.", {}, "printer_volume")};
       }
     }
@@ -1690,6 +1740,23 @@ BuildResult buildCandidateUnguarded(IMeshGeometryEngine& engine, const MasterSee
       half.facts = analyzeSolidBody(half.mesh);
       half.releaseDirection = i == 0 ? up : down;
       plan.materials[static_cast<std::size_t>(i)] = estimateMasterMaterial(id, m.fillVolume, profile.wasteMargin, profile.workingMoldDensityGPerCm3);
+      // A master that fits the printer only with its footprint turned is handed over already turned (a quarter turn about the vertical through its middle,
+      // after the release checks, which a rotation of the whole tool and its half together does not change).
+      if (seed.printerBuildVolume) {
+        const double width = m.facts.bounds.max.x - m.facts.bounds.min.x, depth = m.facts.bounds.max.y - m.facts.bounds.min.y;
+        if (width > seed.printerBuildVolume->x || depth > seed.printerBuildVolume->y) {
+          const double cx = 0.5 * (m.facts.bounds.min.x + m.facts.bounds.max.x), cy = 0.5 * (m.facts.bounds.min.y + m.facts.bounds.max.y);
+          Affine turn;
+          turn.m = {0, 1, 0, -1, 0, 0, 0, 0, 1, cx + cy, cy - cx, 0};
+          for (std::size_t v = 0; v < tool.mesh.vertexCount(); ++v) {
+            const V3 p = turn.apply({tool.mesh.positions[3 * v], tool.mesh.positions[3 * v + 1], tool.mesh.positions[3 * v + 2]});
+            for (std::size_t a = 0; a < 3; ++a) tool.mesh.positions[3 * v + a] = p[a];
+          }
+          tool.facts = analyzeSolidBody(tool.mesh);
+          tool.printFromModel = toColumnMajor4(compose(turn, compose(i == 0 ? tA : tB, fromModel)));
+          plan.warnings.push_back(tool.name + " is turned a quarter turn about the vertical to fit the print bed.");
+        }
+      }
     }
 
     // The fill domain of each master is open to the air and nothing in it faces down: no overhang to trap air while the mold-making material is poured.
