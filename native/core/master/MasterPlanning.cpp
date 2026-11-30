@@ -63,7 +63,7 @@ std::string profileJson(const MasterProcessProfile& p) {
   return "{\"contractVersion\":" + num(kMasterContractVersion) + ",\"profileId\":" + quote(p.profileId) + ",\"workingWallMm\":" + optNum(p.workingWallMm) +
          ",\"sprueRadiusMm\":" + optNum(p.sprueRadiusMm) + ",\"masterWallMm\":" + num(p.masterWallMm) + ",\"masterBaseMm\":" + num(p.masterBaseMm) +
          ",\"freeboardMm\":" + num(p.freeboardMm) + ",\"keyRadiusMm\":" + num(p.keyRadiusMm) + ",\"keyHeightMm\":" + num(p.keyHeightMm) +
-         ",\"keyClearanceMm\":" + num(p.keyClearanceMm) + ",\"slidingSine\":" + num(p.slidingSine) + ",\"blockedVolumeMm3\":" + num(p.blockedVolumeMm3) +
+         ",\"keyClearanceMm\":" + num(p.keyClearanceMm) + ",\"keyDraftDeg\":" + num(p.keyDraftDeg) + ",\"slidingSine\":" + num(p.slidingSine) + ",\"blockedVolumeMm3\":" + num(p.blockedVolumeMm3) +
          ",\"clearVolumeMm3\":" + num(p.clearVolumeMm3) + ",\"wasteMargin\":" + num(p.wasteMargin) + ",\"density\":" + optNum(p.workingMoldDensityGPerCm3) +
          ",\"fidelityToleranceMm\":" + num(p.fidelityToleranceMm) + ",\"maxConstructedCandidates\":" + num(p.maxConstructedCandidates) +
          ",\"maxSweepPrisms\":" + num(p.maxSweepPrisms) + ",\"maxCurvedAxes\":" + num(p.maxCurvedAxes) + ",\"curvedSeamResolutions\":" + curvedResolutionsJson(p) + ",\"coverageResolution\":" + num(p.coverageResolution) + ",\"coverageDirections\":" + num(p.coverageDirections) + "}";

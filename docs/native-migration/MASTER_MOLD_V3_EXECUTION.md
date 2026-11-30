@@ -334,6 +334,29 @@ p95 4.0 -> 2.6 s, `feasible-holdout` p95 3.9 -> 2.6 s; process peak 773 MiB (771
 Not done: minimum feature thickness is not checked (thin product details become thin master details); no draft is added to keys or walls; support needs are
 not stated; vents are not generated, only warned about; no leak test of the containment; the turned-bed case is not exercised through export.
 
+## Eighth round: containment, draft, print warnings (065, 066)
+
+**Containment (065).** Each finished master's empty space (its bounding box minus the master) must be one body, open at the top, with walls at least the
+declared 4 mm and floor at least the declared base under the key pits; otherwise `construction_failure/containment`. `MasterTool::minimumWallMm` is now this
+measured figure. Controls: slot through a wall, enclosed void, lid, and a real plan.
+
+**Draft (066).** Keys and sockets taper by `keyDraftDeg` (3, new profile field, in the wire format and staleness identity) with the same 0.25 mm radial
+clearance at every depth. About 200 mm^2 of drafted surface per master; independent check passes. Containment walls stay vertical.
+
+**Warnings (066).** Product walls or gaps under 1.2 mm (a short ray from sampled face centres, only between faces turned toward each other), and master
+overhang steeper than 45 degrees over 1 mm^2. Warnings only.
+
+**Owner decision:** keep the draft and accept the regression below.
+
+**Regression:** `curved-holdout-thin / knife-edge lens, wavy underside #1`, success -> `unresolved_verification/kernel_stalled` after 67 s (reproduced).
+Successes 178 -> 177 of 208 (`LOG\stall-draft065b.json`); suite process peak 773 -> 3,643 MiB, as seen before after a stalled sweep.
+Isolated by temporary variants: it stalls at draft 0 and with the containment check off; it succeeds only with the old kernel-primitive keys. So the cause is
+the new key mesh changing which prisms the release sweep groups together, which trips the kernel's looping Boolean. The caps were then triangulated as
+minimal fans (kept on its own merits); it still stalls, and no further variants were tried, to avoid tuning a mesh to one fixture. The underlying kernel stall
+is unfixed and other geometry changes could trigger it elsewhere.
+
+Verification: 60 planner tests and 54 CTest entries pass (`LOG\065-ctest-final.log`). Nothing printed or cast: that draft helps parts separate is not tested.
+
 ## Steps
 
 | ID | Status | Evidence, observation, next action |
@@ -380,8 +403,8 @@ not stated; vents are not generated, only warned about; no leak test of the cont
 | 062 | PASS | ray prefilter, identical inlets, thin/small/tapered/rotated/organic fixtures including `no_inlet` cases. Limited: sites not ranked by wall thickness |
 | 063 | PASS | keys covered by single-body and release checks; one-way assembly control. Limited: fixed corner sites, zero draft |
 | 064 | PASS | verified existing: one body per master, matching fill volume, independent seating check |
-| 065 | FAIL | fill volume and open top verified; vents not generated, no leak test |
-| 066 | FAIL | closed manifold and printer volume (now with a quarter turn) checked; minimum thickness, draft and support assumptions not |
+| 065 | FAIL | containment and trapped-pocket check on every master, with controls; vents not generated; volume conservation as before |
+| 066 | FAIL | closed manifold, printer volume, key draft, thickness and support warnings; walls not drafted, thickness and support only warned; one fixture regression (eighth round) |
 | 067-068 | FAIL | not started |
 | 069 | PASS | continuous check with analytic controls, including an obstruction far along the motion and legal contact (fourth round). Limited: not wired into `MasterIndependentCheck`; no initial-overlap detection |
 | 070 | FAIL | thin-rim disagreement reproduced and explained (see 075); per-sweep faces and time traced; unions, intersections and per-sweep memory not counted |

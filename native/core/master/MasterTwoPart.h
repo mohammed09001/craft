@@ -57,6 +57,25 @@ PlanarAxisEvaluation evaluatePlanarAxis(const std::vector<float>& positions, con
 inline constexpr double kContactLumpFloorMm = 0.01;
 bool isContactFilm(const MeshPayload& overlap, double volumeMm3, double maxThicknessMm);
 
+/// What a finished master actually holds, measured on its solid: the space inside its bounding box that is not master.
+struct MasterContainment {
+  int fillBodies = 0;     // separate empty spaces; exactly one is right: a second is a pocket nothing can be poured into
+  bool openAtTop = false;
+  double wallMm = 0;      // least distance from the fill space to the four outer sides (0 or less: it leaks through a wall)
+  double floorMm = 0;     // least distance from the fill space to the print bed
+};
+MasterContainment inspectMasterContainment(IMeshGeometryEngine& engine, const SolidPtr& master);
+
+/// Walls and gaps of the product thinner than `limitMm`, by a short ray from the middle of each face (a sample of at most about 20,000 faces, so a lower
+/// count): inward for a wall (a thin, fragile feature of the printed master), outward for a gap (a thin fin of mold material). Only surfaces roughly facing
+/// each other count, so sharp edges do not read as thin.
+struct ThinFeatures {
+  int walls = 0, gaps = 0;                 // sampled faces that have one
+  double thinnestWallMm = 0, narrowestGapMm = 0;
+};
+ThinFeatures findThinFeatures(const MeshPayload& part, double limitMm);
+inline constexpr double kThinFeatureLimitMm = 1.2;  // about three nozzle widths of a filament printer
+
 /// The farthest sampled point of either surface from the other: every vertex and face centre, thinned by an even stride to about `samples` of each per mesh.
 /// A finite sample, so a LOWER estimate of the true maximum: a narrow feature between samples can be missed.
 double sampledSurfaceDeviationMm(const MeshPayload& a, const MeshPayload& b, std::size_t samples = 30000);

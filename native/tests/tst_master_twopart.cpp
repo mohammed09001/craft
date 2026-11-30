@@ -626,6 +626,60 @@ class TstMasterTwoPart : public QObject {
     qInfo("half A turned half way round overlaps half B by %.1f mm^3", clash);
     QVERIFY(clash > 10);
   }
+  void containment_aBreachedWallOrATrappedPocketIsSeen() {
+    const auto block = [&](double x0, double y0, double z0, double x1, double y1, double z1) { return engine_->box({{x0, y0, z0}, {x1, y1, z1}}); };
+    const SolidPtr tool = block(0, 0, 0, 40, 40, 30);
+    const SolidPtr good = engine_->subtract(tool, block(4, 4, 3, 36, 36, 31));
+    const MasterContainment a = inspectMasterContainment(*engine_, good);
+    QCOMPARE(a.fillBodies, 1);
+    QVERIFY(a.openAtTop);
+    QVERIFY(std::fabs(a.wallMm - 4) < 1e-3 && std::fabs(a.floorMm - 3) < 1e-3);
+    // A slot through one wall: it would leak.
+    QVERIFY(inspectMasterContainment(*engine_, engine_->subtract(good, block(18, -1, 10, 22, 5, 15))).wallMm < 1e-3);
+    // A closed void inside the floor and wall material: nothing can be poured into it.
+    QCOMPARE(inspectMasterContainment(*engine_, engine_->subtract(good, block(1, 1, 1, 2, 2, 2))).fillBodies, 2);
+    // A lid: closed at the top.
+    QVERIFY(!inspectMasterContainment(*engine_, engine_->subtract(tool, block(4, 4, 3, 36, 36, 27))).openAtTop);
+    // And the masters of a real plan: one open space, walls of the declared size.
+    const MasterMoldOutcome o = planTwoPartMasters(*engine_, seedFor(torus(25, 8, 48, 24), "containment"));
+    QVERIFY(o.success());
+    for (const MasterTool& t : o.plan->masters) QVERIFY2(t.minimumWallMm > 2.9 && t.minimumWallMm <= 4.001, std::to_string(t.minimumWallMm).c_str());
+  }
+  void print_thinWallsAndNarrowGapsAreReported() {
+    const auto meshOf = [&](const SolidPtr& s) { return engine_->meshFromSolid(s, {}, "thin"); };
+    const auto block = [&](double x0, double y0, double z0, double x1, double y1, double z1) { return engine_->box({{x0, y0, z0}, {x1, y1, z1}}); };
+    const ThinFeatures plate = findThinFeatures(meshOf(block(0, 0, 0, 20, 20, 0.5)), kThinFeatureLimitMm);
+    QVERIFY(plate.walls > 0 && plate.gaps == 0);
+    QVERIFY(std::fabs(plate.thinnestWallMm - 0.5) < 1e-3);
+    const ThinFeatures slotted = findThinFeatures(meshOf(engine_->subtract(block(0, 0, 0, 20, 20, 20), block(9.8, -1, 5, 10.2, 21, 21))), kThinFeatureLimitMm);
+    QVERIFY(slotted.gaps > 0 && slotted.walls == 0);
+    QVERIFY(std::fabs(slotted.narrowestGapMm - 0.4) < 1e-3);
+    const ThinFeatures solid = findThinFeatures(meshOf(block(0, 0, 0, 20, 20, 20)), kThinFeatureLimitMm);
+    QCOMPARE(solid.walls + solid.gaps, 0);
+    const ThinFeatures wedge = findThinFeatures(frustum(20, 8, 35, 48), kThinFeatureLimitMm);  // sharp edges are not thin walls
+    QCOMPARE(wedge.walls + wedge.gaps, 0);
+  }
+  void keys_taperByTheDraftAngle() {
+    const double draft = std::sin(MasterProcessProfile{}.keyDraftDeg * 3.14159265358979323846 / 180);
+    const MasterMoldOutcome o = planTwoPartMasters(*engine_, seedFor(box(30, 20, 40), "draft"));
+    QVERIFY(o.success());
+    for (const MasterTool& t : o.plan->masters) {
+      double drafted = 0;
+      const MeshPayload& m = t.mesh;
+      for (std::size_t i = 0; i < m.triangleCount(); ++i) {
+        const double* a = &m.positions[3 * m.indices[3 * i]];
+        const double* b = &m.positions[3 * m.indices[3 * i + 1]];
+        const double* c = &m.positions[3 * m.indices[3 * i + 2]];
+        const double u[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]}, v[3] = {c[0] - a[0], c[1] - a[1], c[2] - a[2]};
+        const double n[3] = {u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]};
+        const double len = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+        if (len > 0 && std::fabs(std::fabs(n[2]) / len - draft) < 0.004) drafted += 0.5 * len;
+      }
+      qInfo("%s: %.1f mm^2 of drafted key surface", t.name.c_str(), drafted);
+      QVERIFY(drafted > 100);  // three keys of about 55 mm^2 each
+    }
+    verifyIndependently(box(30, 20, 40), o);
+  }
   void preflight_aDenseMeshIsCheckedInBoundedTime() {
     const MeshPayload m = sphere(30, 200, 400);  // ~160k triangles
     const std::vector<float> pos(m.positions.begin(), m.positions.end());

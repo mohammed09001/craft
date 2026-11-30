@@ -1533,19 +1533,50 @@ BuildResult buildCandidateUnguarded(IMeshGeometryEngine& engine, const MasterSee
     const double ax = inlet->x, ay = inlet->y, sprueRActual = inlet->radius;
     const SolidPtr sprue = engine.cylinder(sprueRActual, env.max.z - inlet->baseZ + 1.0, 32, {0, 0, 1}, {ax, ay, inlet->baseZ});
 
-    // Registration keys in the flange: A carries male keys 1 and 2 and the socket for 3; B carries the complements.
+    // Registration keys in the flange: A carries male keys 1 and 2 and the socket for 3; B carries the complements. Keys and sockets taper toward the tip
+    // by the draft angle, with the same radial clearance at every depth.
     const double inset = wall / 2;
     const V3 keyXY[3] = {{env.min.x + inset, env.min.y + inset, 0}, {env.max.x - inset, env.min.y + inset, 0}, {env.min.x + inset, env.max.y - inset, 0}};
-    const auto cyl = [&](double r, double z0, double z1, const V3& xy) { return engine.cylinder(r, z1 - z0, 32, {0, 0, 1}, {xy[0], xy[1], z0}); };
+    const double taper = std::tan(std::clamp(profile.keyDraftDeg, 0.0, 15.0) * kPi / 180.0);
+    if (!(keyR - (keyH + clr) * taper > 0.5))
+      return {std::nullopt, failureOf(MasterOutcomeCode::ConstructionFailure, MasterReleaseStage::None, "the registration keys are too tall for their draft angle and radius.", {}, "registration_keys")};
+    // A round body about a vertical axis through the (height, radius) rings, lowest first.
+    const auto turned = [&](const std::vector<std::pair<double, double>>& rings, const V3& xy) {
+      constexpr std::uint32_t n = 32;
+      MeshPayload m;
+      std::vector<std::pair<double, double>> distinct;
+      for (const auto& r : rings)
+        if (distinct.empty() || r.first > distinct.back().first + 1e-9) distinct.push_back(r);
+      for (const auto& [z, r] : distinct)
+        for (std::uint32_t i = 0; i < n; ++i) m.positions.insert(m.positions.end(), {xy[0] + r * std::cos(2 * kPi * i / n), xy[1] + r * std::sin(2 * kPi * i / n), z});
+      const std::uint32_t levels = static_cast<std::uint32_t>(distinct.size());
+      for (std::uint32_t i = 1; i + 1 < n; ++i)  // the two caps as fans from a rim point: no more triangles than the shape needs
+        m.indices.insert(m.indices.end(), {0u, i + 1, i, (levels - 1) * n, (levels - 1) * n + i, (levels - 1) * n + i + 1});
+      for (std::uint32_t i = 0; i < n; ++i) {
+        const std::uint32_t j = (i + 1) % n;
+        for (std::uint32_t l = 0; l + 1 < levels; ++l)
+          m.indices.insert(m.indices.end(), {l * n + i, l * n + j, (l + 1) * n + j, l * n + i, (l + 1) * n + j, (l + 1) * n + i});
+      }
+      return engine.solidFromMesh(m, toleranceMm, "Registration key");
+    };
     wa = engine.subtract(wa, sprue);
     // Under each key the seam may slope a little: the key stands from its lowest to its highest point (a flat seam is one value).
     std::pair<double, double> keyZ[3];
     for (int k = 0; k < 3; ++k) keyZ[k] = curved ? heightRange(*cand.field, keyXY[k][0], keyXY[k][1], keyR + clr + 0.5) : std::pair<double, double>{c, c};
-    wa = engine.subtract(wa, cyl(keyR + clr, keyZ[2].first - 0.1, keyZ[2].second + keyH + clr, keyXY[2]));
-    wa = engine.unionOf({wa, cyl(keyR, keyZ[0].first - keyH, keyZ[0].second + 0.5, keyXY[0]), cyl(keyR, keyZ[1].first - keyH, keyZ[1].second + 0.5, keyXY[1])});
-    wb = engine.subtract(wb, cyl(keyR + clr, keyZ[0].first - keyH - clr, keyZ[0].second + 0.1, keyXY[0]));
-    wb = engine.subtract(wb, cyl(keyR + clr, keyZ[1].first - keyH - clr, keyZ[1].second + 0.1, keyXY[1]));
-    wb = engine.unionOf({wb, cyl(keyR, keyZ[2].first - 0.5, keyZ[2].second + keyH, keyXY[2])});
+    const auto pinDown = [&](int k) {  // A's pins 1 and 2 reach down into B
+      return turned({{keyZ[k].first - keyH, keyR - keyH * taper}, {keyZ[k].first, keyR}, {keyZ[k].second + 0.5, keyR}}, keyXY[k]);
+    };
+    const auto socketDown = [&](int k) {
+      return turned({{keyZ[k].first - keyH - clr, keyR + clr - (keyH + clr) * taper}, {keyZ[k].first, keyR + clr}, {keyZ[k].second + 0.1, keyR + clr}}, keyXY[k]);
+    };
+    // B's pin 3 reaches up into A.
+    const SolidPtr socketUp = turned({{keyZ[2].first - 0.1, keyR + clr}, {keyZ[2].second, keyR + clr}, {keyZ[2].second + keyH + clr, keyR + clr - (keyH + clr) * taper}}, keyXY[2]);
+    const SolidPtr pinUp = turned({{keyZ[2].first - 0.5, keyR}, {keyZ[2].second, keyR}, {keyZ[2].second + keyH, keyR - keyH * taper}}, keyXY[2]);
+    wa = engine.subtract(wa, socketUp);
+    wa = engine.unionOf({wa, pinDown(0), pinDown(1)});
+    wb = engine.subtract(wb, socketDown(0));
+    wb = engine.subtract(wb, socketDown(1));
+    wb = engine.unionOf({wb, pinUp});
     if (wa->isEmpty() || wb->isEmpty() || !wa->isValid() || !wb->isValid())
       return {std::nullopt, failureOf(MasterOutcomeCode::ConstructionFailure, MasterReleaseStage::None, "the working-mold Boolean construction produced an empty or invalid half.", {}, "kernel")};
 
@@ -1644,6 +1675,20 @@ BuildResult buildCandidateUnguarded(IMeshGeometryEngine& engine, const MasterSee
       }
     }
 
+    // ---- containment, measured on the finished masters: one open space to pour into, inside walls and floor of at least what was declared ----
+    double measuredWall[2] = {0, 0};
+    for (int i = 0; i < 2; ++i) {
+      throwIfCancelled(hooks);
+      const MasterContainment held = inspectMasterContainment(engine, builds[i]->solid);
+      const std::string tool = masterToolName(static_cast<MasterToolId>(i));
+      if (held.fillBodies != 1 || !held.openAtTop || held.wallMm < mw - 0.01 || held.floorMm < baseT - keyH - clr - 0.01)
+        return {std::nullopt, failureOf(MasterOutcomeCode::ConstructionFailure, MasterReleaseStage::None,
+                                        tool + " would not hold the mold-making material: " + std::to_string(held.fillBodies) + " separate fill space(s), " + (held.openAtTop ? "open" : "closed") +
+                                            " at the top, walls " + fmt(held.wallMm) + " mm, floor " + fmt(held.floorMm) + " mm.",
+                                        {}, "containment")};
+      measuredWall[i] = std::min(held.wallMm, held.floorMm);
+    }
+
     // ---- release verification on the final solids ----
     throwIfCancelled(hooks);
     emit("verifying_release", "sweeping each release motion over the final solids");
@@ -1729,7 +1774,7 @@ BuildResult buildCandidateUnguarded(IMeshGeometryEngine& engine, const MasterSee
       tool.printFromModel = toColumnMajor4(compose(i == 0 ? tA : tB, fromModel));
       tool.pourDirection = {0, 0, 1};
       tool.fillVolumeMm3 = m.fillVolume;
-      tool.minimumWallMm = std::min(mw, baseT - keyH);
+      tool.minimumWallMm = measuredWall[i];
       tool.registrationFeatureIds = i == 0 ? std::vector<std::string>{"A:pit-key-1", "A:pit-key-2", "A:pin-key-3"} : std::vector<std::string>{"B:pin-key-1", "B:pin-key-2", "B:pit-key-3"};
       tool.ventFeatureIds = {i == 0 ? "A:inlet-post" : "B:none"};
       if (i == 1) tool.ventFeatureIds.clear();
@@ -1757,6 +1802,23 @@ BuildResult buildCandidateUnguarded(IMeshGeometryEngine& engine, const MasterSee
           plan.warnings.push_back(tool.name + " is turned a quarter turn about the vertical to fit the print bed.");
         }
       }
+    }
+
+    // Printed base down, a face turned down more than 45 degrees from vertical above the bed needs support.
+    for (int i = 0; i < 2; ++i) {
+      const MeshPayload& m = plan.masters[static_cast<std::size_t>(i)].mesh;
+      double steep = 0;
+      for (std::size_t t = 0; t < m.triangleCount(); ++t) {
+        V3 p[3];
+        for (std::size_t k = 0; k < 3; ++k) {
+          const std::size_t v = m.indices[3 * t + k];
+          p[k] = {m.positions[3 * v], m.positions[3 * v + 1], m.positions[3 * v + 2]};
+        }
+        const V3 cr = cross(sub(p[1], p[0]), sub(p[2], p[0]));
+        const double len = norm(cr);
+        if (len > 0 && cr[2] / len < -0.7072 && std::max({p[0][2], p[1][2], p[2][2]}) > 0.01) steep += 0.5 * len;
+      }
+      if (steep > 1.0) plan.warnings.push_back(plan.masters[static_cast<std::size_t>(i)].name + ": " + fmt(steep) + " mm^2 of overhang steeper than 45 degrees needs print support.");
     }
 
     // The fill domain of each master is open to the air and nothing in it faces down: no overhang to trap air while the mold-making material is poured.
@@ -2079,6 +2141,80 @@ std::optional<MasterSeedSnapshot> remeshSkin(IMeshGeometryEngine& engine, const 
 }  // namespace
 
 
+MasterContainment inspectMasterContainment(IMeshGeometryEngine& engine, const SolidPtr& master) {
+  MasterContainment held;
+  const Bounds3 tool = master->bounds();
+  const SolidPtr empty = engine.subtract(engine.box(tool), master);
+  const SolidPtr* largest = nullptr;
+  const std::vector<SolidPtr> bodies = engine.decompose(empty);
+  for (const SolidPtr& body : bodies) {
+    if (body->volume() < 1e-3) continue;  // a speck of the kernel's rounding, not a space
+    ++held.fillBodies;
+    if (!largest || body->volume() > (*largest)->volume()) largest = &body;
+  }
+  if (!largest) return held;
+  const Bounds3 fill = (*largest)->bounds();
+  held.openAtTop = fill.max.z >= tool.max.z - 1e-3;
+  held.wallMm = std::min({fill.min.x - tool.min.x, tool.max.x - fill.max.x, fill.min.y - tool.min.y, tool.max.y - fill.max.y});
+  held.floorMm = fill.min.z - tool.min.z;
+  return held;
+}
+
+ThinFeatures findThinFeatures(const MeshPayload& part, double limitMm) {
+  ThinFeatures out;
+  const std::size_t count = part.triangleCount();
+  std::vector<AlignedBox> boxes(count);
+  std::vector<V3> normals(count);
+  const auto corner = [&](std::size_t t, std::size_t k) {
+    const std::size_t v = part.indices[3 * t + k];
+    return V3{part.positions[3 * v], part.positions[3 * v + 1], part.positions[3 * v + 2]};
+  };
+  for (std::size_t t = 0; t < count; ++t) {
+    const V3 a = corner(t, 0), b = corner(t, 1), c = corner(t, 2);
+    for (std::size_t d = 0; d < 3; ++d) {
+      boxes[t].lo[d] = std::min({a[d], b[d], c[d]});
+      boxes[t].hi[d] = std::max({a[d], b[d], c[d]});
+    }
+    const V3 n = cross(sub(b, a), sub(c, a));
+    normals[t] = norm(n) > 0 ? unit(n) : V3{0, 0, 0};
+  }
+  const BoxTree tree(boxes);
+  const std::size_t stride = std::max<std::size_t>(1, count / 20000);
+  for (std::size_t t = 0; t < count; t += stride) {
+    if (norm(normals[t]) == 0) continue;
+    V3 from{0, 0, 0};
+    for (std::size_t k = 0; k < 3; ++k)
+      for (std::size_t d = 0; d < 3; ++d) from[d] += corner(t, k)[d] / 3;
+    for (const double sense : {-1.0, 1.0}) {
+      const V3 dir = scaled(normals[t], sense);
+      AlignedBox reach;
+      for (std::size_t d = 0; d < 3; ++d) {
+        reach.lo[d] = std::min(from[d], from[d] + limitMm * dir[d]);
+        reach.hi[d] = std::max(from[d], from[d] + limitMm * dir[d]);
+      }
+      double nearest = limitMm;
+      tree.query(reach, [&](std::uint32_t other) {
+        if (other == t || dot(normals[other], normals[t]) > -0.7) return true;  // only a surface that faces back
+        const V3 a = corner(other, 0), e1 = sub(corner(other, 1), a), e2 = sub(corner(other, 2), a), p = cross(dir, e2);
+        const double det = dot(e1, p);
+        if (det == 0) return true;
+        const V3 s = sub(from, a);
+        const double u = dot(s, p) / det;
+        const V3 q = cross(s, e1);
+        const double v = dot(dir, q) / det, along = dot(e2, q) / det;
+        if (u >= 0 && v >= 0 && u + v <= 1 && along > 1e-3 && along < nearest) nearest = along;
+        return true;
+      });
+      if (nearest >= limitMm) continue;
+      int& found = sense < 0 ? out.walls : out.gaps;
+      double& least = sense < 0 ? out.thinnestWallMm : out.narrowestGapMm;
+      least = found == 0 ? nearest : std::min(least, nearest);
+      ++found;
+    }
+  }
+  return out;
+}
+
 double sampledSurfaceDeviationMm(const MeshPayload& a, const MeshPayload& b, std::size_t samples) {
   const SignedDistanceField fa(a, 1e-7), fb(b, 1e-7);
   double worst = 0;
@@ -2258,6 +2394,13 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
   } logDump{searchLog, traceOut};
   const auto noted = [&](MasterMoldOutcome o) {
     if (o.plan) o.plan->searchLog = searchLog;
+    if (o.plan) {
+      const ThinFeatures thin = findThinFeatures(payloadOf(inputSeed), kThinFeatureLimitMm);
+      if (thin.walls > 0)
+        o.plan->warnings.push_back("The product has walls thinner than " + fmt(kThinFeatureLimitMm) + " mm (as thin as " + fmt(thin.thinnestWallMm) + " mm where sampled): the matching features of the printed masters will be fragile.");
+      if (thin.gaps > 0)
+        o.plan->warnings.push_back("The product has gaps narrower than " + fmt(kThinFeatureLimitMm) + " mm (as narrow as " + fmt(thin.narrowestGapMm) + " mm where sampled): the mold material will have thin fins there that can break.");
+    }
     if (!repairNote.empty() && o.plan) o.plan->warnings.insert(o.plan->warnings.begin(), repairNote);
     return o;
   };

@@ -21,6 +21,7 @@ struct MasterProcessProfile {
   double keyRadiusMm = 2.5;
   double keyHeightMm = 4;
   double keyClearanceMm = 0.25;             // radial and axial clearance between a key and its socket
+  double keyDraftDeg = 3;                   // taper of keys and sockets toward their tips, so the halves lift apart without dragging (they shape nothing of the product)
   double slidingSine = 1e-5;                // |sin(angle)| below which a face counts as parallel to the motion (zero-draft sliding contact)
   double blockedVolumeMm3 = 1e-3;           // swept overlap above this witnesses a block
   double clearVolumeMm3 = 1e-6;             // swept overlap at or below this is numerical noise; in between is "unverified"
