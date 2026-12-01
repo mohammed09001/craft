@@ -132,6 +132,15 @@ class TstMasterTwoPart : public QObject {
     QVERIFY(lens.triangleCount() > 0);
     runAndVerify(lens, "thin-rim lens");
   }
+  void fidelity_theSampledDeviationIsNotTakenFromASheetWhereTheHalvesTouch() {
+    // An ellipsoid-like pebble cut flat through its middle: the halves reproduce it, so no sampled point of either surface may be far from the other.
+    MeshPayload pebble = sphere(1, 40, 80);
+    scale(pebble, 20, 15, 11);
+    const MasterMoldOutcome o = planTwoPartMasters(*engine_, seedFor(pebble, "pebble"));
+    QVERIFY2(o.success(), describe(o).c_str());
+    QVERIFY(o.plan->fidelity.sampledMaxDeviationMm >= 0);
+    QVERIFY2(o.plan->fidelity.sampledMaxDeviationMm < 0.5, std::to_string(o.plan->fidelity.sampledMaxDeviationMm).c_str());
+  }
   void search_aRotatedMushroomIsStillFound() {
     MeshPayload m = lathe({{0, 0}, {5, 0}, {5, 20}, {15, 20}, {15, 28}, {0, 28}}, 48);
     rotate(m, 2, 1, 3, 53);

@@ -580,7 +580,10 @@ BuildResult buildCandidateUnguarded(IMeshGeometryEngine& engine, const MasterSee
     emit("finalizing", "measuring reproduction fidelity");
     const Bounds3 region = boundsFromCorners(pb.min.x - 1, pb.min.y - 1, pb.min.z - 1, pb.max.x + 1, pb.max.y + 1, pb.max.z + 1);
     const SolidPtr regionBox = engine.box(region);
-    const SolidPtr recon = engine.intersect(engine.subtract(envBox, engine.unionOf({wa, wb})), regionBox);
+    // Where the halves only touch, their union can keep a sheet of no volume on the seam, and the sampled distance would report that sheet's far corner as a
+    // reproduction error of millimetres. Half A is pressed into half B by the input's own resolution for this measurement only.
+    const SolidPtr assembled = engine.unionOf({engine.translate(wa, 0, 0, -2 * reachMm), wb});
+    const SolidPtr recon = engine.intersect(engine.subtract(envBox, assembled), regionBox);
     const SolidPtr reference = engine.intersect(engine.unionOf({part, sprue}), regionBox);
     // The mismatched volume is A + B - 2 (A and B together): one Boolean instead of the two differences, which took 20 s of a 500,000-triangle plan.
     const SolidPtr both = engine.intersect(recon, reference);

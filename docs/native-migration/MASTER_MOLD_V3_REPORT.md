@@ -174,6 +174,14 @@ Measured: 55 of 56 CTest entries pass in the full run; `app_smoke_plane_drag` (m
 successes unchanged, lens #5 now passes, one miss left (knife-edge #1, `kernel_stalled`). Both 39-shape sets unchanged. Planning on thin shapes is slower
 (suite plan time 742 to 886 s, one run each, not controlled).
 
+## Addendum 5: the sampled reproduction deviation
+
+The "farthest sampled point" figure shown on a plan could report millimetres for an exact reproduction (6.68 mm on the print-test pebble): the union of two
+touching halves keeps a sheet of no volume on the seam, and its far corner was sampled. Half A is now pressed into half B by the input resolution for that
+measurement only (pebble: 0.000009 mm). The sampled-deviation figures reported earlier in this work should not be relied on. Test:
+`fidelity_theSampledDeviationIsNotTakenFromASheetWhereTheHalvesTouch`. 56/56 CTest; fixture outcomes unchanged. The pebble print kit's master files are
+byte-identical when regenerated; only its manifest carries the old figure.
+
 ## 7. Reproducing
 
 ```powershell
