@@ -141,29 +141,46 @@ class TstMasterTwoPart : public QObject {
     QVERIFY(o.plan->fidelity.sampledMaxDeviationMm >= 0);
     QVERIFY2(o.plan->fidelity.sampledMaxDeviationMm < 0.5, std::to_string(o.plan->fidelity.sampledMaxDeviationMm).c_str());
   }
-  void construction_theCuredHalvesWidenFromTheMasterFloorToTheOpenTop() {
-    const MeshPayload b = box(30, 20, 40);
-    const MasterMoldOutcome o = planTwoPartMasters(*engine_, seedFor(b, "draft"));
-    QVERIFY2(o.success(), describe(o).c_str());
-    verifyIndependently(b, o);
-    for (std::size_t i = 0; i < 2; ++i) {
-      const MeshPayload half = mapped(o.plan->halves[i].mesh, o.plan->masters[i].printFromModel);  // as it sits in its master
-      double zLo = 1e300, zHi = -1e300;
-      for (std::size_t v = 0; v < half.vertexCount(); ++v) {
-        zLo = std::min(zLo, static_cast<double>(half.positions[3 * v + 2]));
-        zHi = std::max(zHi, static_cast<double>(half.positions[3 * v + 2]));
+  /// The taper, in degrees, of the containment's inner wall on each of the four sides of a master: of the largest face there that looks into the mold space.
+  static std::array<double, 4> innerWallTaperDeg(const MasterTool& tool) {
+    const MeshPayload& m = tool.mesh;
+    std::array<double, 4> taper{}, area{};
+    for (std::size_t t = 0; t < m.triangleCount(); ++t) {
+      double p[3][3];
+      for (std::size_t k = 0; k < 3; ++k)
+        for (std::size_t a = 0; a < 3; ++a) p[k][a] = m.positions[3 * m.indices[3 * t + k] + a];
+      const double ux = p[1][0] - p[0][0], uy = p[1][1] - p[0][1], uz = p[1][2] - p[0][2], vx = p[2][0] - p[0][0], vy = p[2][1] - p[0][1], vz = p[2][2] - p[0][2];
+      const double n[3] = {uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx};
+      const double length = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+      if (!(length > 0)) continue;
+      for (std::size_t axis = 0; axis < 2; ++axis) {
+        if (std::fabs(n[axis]) < 0.99 * length) continue;
+        const double lo = axis == 0 ? tool.facts.bounds.min.x : tool.facts.bounds.min.y, hi = axis == 0 ? tool.facts.bounds.max.x : tool.facts.bounds.max.y;
+        const double at = (p[0][axis] + p[1][axis] + p[2][axis]) / 3;
+        const bool low = at < (lo + hi) / 2;
+        const double depth = low ? at - lo : hi - at;  // behind the master's outer face: the containment wall, not that outer face
+        if (depth < 1 || depth > 9 || (n[axis] > 0) != low) continue;
+        const std::size_t side = 2 * axis + (low ? 0 : 1);
+        if (length > area[side]) {
+          area[side] = length;
+          taper[side] = std::asin(std::min(1.0, std::fabs(n[2]) / length)) * 180 / kPi;
+        }
       }
-      const auto widthAt = [&](double z) {
-        double lo = 1e300, hi = -1e300;
-        for (std::size_t v = 0; v < half.vertexCount(); ++v)
-          if (std::fabs(half.positions[3 * v + 2] - z) < 1e-3) {
-            lo = std::min(lo, static_cast<double>(half.positions[3 * v]));
-            hi = std::max(hi, static_cast<double>(half.positions[3 * v]));
-          }
-        return hi - lo;
-      };
-      const double angle = std::atan((widthAt(zHi) - widthAt(zLo)) / 2 / (zHi - zLo)) * 180 / kPi;
-      QVERIFY2(angle >= MasterProcessProfile{}.sideDraftDeg - 0.2, std::to_string(angle).c_str());
+    }
+    for (std::size_t side = 0; side < 4; ++side)
+      if (!(area[side] > 0)) taper[side] = -1;  // no wall found there
+    return taper;
+  }
+  void construction_theContainmentWallsOfAFlatSeamMasterAreDrafted() {
+    const MeshPayload b = box(30, 20, 40);
+    MasterProcessProfile straight;
+    straight.sideDraftDeg = 0;
+    for (const MasterProcessProfile& profile : {MasterProcessProfile{}, straight}) {
+      const MasterMoldOutcome o = planTwoPartMasters(*engine_, seedFor(b, "draft"), profile);
+      QVERIFY2(o.success(), describe(o).c_str());
+      verifyIndependently(b, o);
+      for (const MasterTool& tool : o.plan->masters)
+        for (const double deg : innerWallTaperDeg(tool)) QVERIFY2(std::fabs(deg - profile.sideDraftDeg) < 0.1, (tool.name + " wall " + std::to_string(deg)).c_str());
     }
   }
   void search_aRotatedMushroomIsStillFound() {
