@@ -160,6 +160,20 @@ a length-limited version to every build turned a knife-edge success into `kernel
 Measured with the final design: 56 of 56 CTest entries pass; no changed outcome in the 208-record fixture suite; both 39-shape sets give 32 successes, 7
 refusals, no false success. Timings on this machine varied widely during the runs (boat 26 to 41 s for either the original or the current build).
 
+## Addendum 4: the thin-rim false success
+
+`thin-rim lens, wavy underside #5` was reported as a success while 0.013 mm^3 overlapped once half B was moved. The film rule bounds an overlap's thickness
+(0.2 mm on an adaptive seam, owner decision, unchanged), not its amount. The planner's forgiven volume did not separate this case (0.203 mm^3; a passing case
+forgives 0.212), the moved overlap did (0.0132; next worst of 28 thin shapes 0.0085).
+
+**Fix:** on adaptive seams the halves and the product are also moved apart in six steps and 0.01 mm^3 or more of overlap refuses that candidate
+(`thin_seam_overlap`). The lens then succeeds on another axis and passes. 0.01 mm^3 **is the independent check's own limit**, so for this property that check
+is no longer an independent witness. Test: `release_aThinRimSeamThatCutsTooDeepIsNotCertified`.
+
+Measured: 55 of 56 CTest entries pass in the full run; `app_smoke_plane_drag` (mouse hover) failed there and passed when rerun alone. Fixture suite: 177
+successes unchanged, lens #5 now passes, one miss left (knife-edge #1, `kernel_stalled`). Both 39-shape sets unchanged. Planning on thin shapes is slower
+(suite plan time 742 to 886 s, one run each, not controlled).
+
 ## 7. Reproducing
 
 ```powershell

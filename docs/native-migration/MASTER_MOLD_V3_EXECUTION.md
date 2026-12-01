@@ -439,6 +439,11 @@ Symmetry-ring sweep, gated on the exact trapped-mold measurement. Corrects the e
 Last-resort rebuild with edges along the pull straightened within input resolution, only after a `sweep_interval` failure. 56/56 CTest, fixture outcomes
 unchanged, test added. Step statuses unchanged.
 
+## After close-out: thin-rim false success removed
+
+Moved-apart overlap check (0.01 mm^3) on adaptive seams. Lens #5 now succeeds on another axis and passes the independent check; the 0.2 mm film allowance is
+unchanged. 55/56 CTest in the full run, the one app-hover failure passed alone. Step statuses unchanged.
+
 ## Steps
 
 | ID | Status | Evidence, observation, next action |

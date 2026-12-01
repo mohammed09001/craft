@@ -16,6 +16,10 @@ inline constexpr double kSeamTouchMm = 1e-3;
 /// A disconnected body of working mold smaller than this on a refined seam is a speck of the Boolean, not mold anyone could fill: removed, counted, reported.
 inline constexpr double kSeamSpeckMm3 = 1e-3;
 
+/// The most mold or product that may overlap once a part of a thin-column plan has actually been moved along its release (the film rule bounds how thick an
+/// overlap is, not how much of it there is).
+inline constexpr double kThinSeamMovedOverlapMm3 = 1e-2;
+
 // --- allowed shape change when a source must be rebuilt --------------------------------------------------------------------------------------
 /// The rebuilt surface may deviate (sampled, both ways) by this share of the longest side, and never by less than the floor being allowed.
 inline constexpr double kRepairBudgetShareOfLongestSide = 0.005;

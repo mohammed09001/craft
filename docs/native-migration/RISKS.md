@@ -100,7 +100,8 @@
 
 The earlier R-Master entries above are records of their dates.
 
-- R-MM-Contact: on thin-column (adaptive) seams, overlap in films up to 0.2 mm is reported as verified release (owner decision). Not physically tested.
+- R-MM-Contact: on thin-column (adaptive) seams, overlap in films up to 0.2 mm is reported as verified release (owner decision), provided less than 0.01 mm^3
+  still overlaps once the halves and the product are moved apart. Overlap under that volume is still certified. Not physically tested.
 - R-MM-Kernel: a release sweep can loop inside the kernel (`kernel_stalled`); which parts trigger it changes with small geometry changes. One holdout fixture
   does today. The stuck thread lives until the worker process ends.
 - R-MM-Directions: only opposite release directions along one axis. Parts needing two other directions get "no feasible plan".

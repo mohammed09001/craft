@@ -125,6 +125,13 @@ class TstMasterTwoPart : public QObject {
     QVERIFY(ring.triangleCount() > 0);
     runAndVerify(ring, "tilted ring");
   }
+  void release_aThinRimSeamThatCutsTooDeepIsNotCertified() {
+    // A lens with a 1 mm rim and a wavy underside. The first seam found clears every release sweep as thin films, yet 0.013 mm^3 still overlaps once half B is
+    // moved; it used to be reported as a success. Another release axis gives a seam that holds up.
+    const MeshPayload lens = modelFixture("thin_rim_lens.mesh");
+    QVERIFY(lens.triangleCount() > 0);
+    runAndVerify(lens, "thin-rim lens");
+  }
   void search_aRotatedMushroomIsStillFound() {
     MeshPayload m = lathe({{0, 0}, {5, 0}, {5, 20}, {15, 20}, {15, 28}, {0, 28}}, 48);
     rotate(m, 2, 1, 3, 53);

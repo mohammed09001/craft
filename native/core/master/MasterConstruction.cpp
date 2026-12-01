@@ -554,6 +554,27 @@ BuildResult buildCandidateUnguarded(IMeshGeometryEngine& engine, const MasterSee
     if (auto f = record(MasterReleaseStage::ProductRelease, MasterToolId::A, up, sweepProductUp.get(), "product out of half B")) return {std::nullopt, *f};
     if (auto f = record(MasterReleaseStage::ProductRelease, MasterToolId::B, down, sweepProductDown.get(), "product out of half A")) return {std::nullopt, *f};
 
+    // On an adaptive seam the sweeps forgive films up to the thin-column allowance, wherever and however many. So also move each part along its release and
+    // measure what really overlaps there: a seam that cuts into the product by too much in total is not certified.
+    if (thinFilm > 0) {
+      throwIfCancelled(hooks);
+      emit("verifying_release", "moving the halves and the product apart along the thin seam");
+      const SolidPtr restOfA = engine.unionOf({wb, part}), restOfB = engine.unionOf({wa, part});
+      const auto overlapOf = [&](const SolidPtr& moving, double dz, const SolidPtr& obstacle) {
+        const SolidPtr o = engine.intersect(engine.translate(moving, 0, 0, dz), obstacle);
+        return o->isEmpty() ? 0.0 : o->volume();
+      };
+      for (const double t : {0.05, 0.4, 1.0, 3.0, 10.0, 40.0}) {
+        throwIfCancelled(hooks);
+        const double worst = std::max({overlapOf(wa, t, restOfA), overlapOf(wb, -t, restOfB), overlapOf(part, t, wb)});
+        if (worst >= kThinSeamMovedOverlapMm3)
+          return {std::nullopt, failureOf(MasterOutcomeCode::UnresolvedVerification, MasterReleaseStage::WorkingMoldAssembly,
+                                          "the seam cuts into the product along thin columns: after moving " + fmt(t) + " mm apart " + fmt(worst) + " mm^3 still overlaps (at most " +
+                                              fmt(kThinSeamMovedOverlapMm3) + " mm^3 is certified).",
+                                          {}, "thin_seam_overlap")};
+      }
+    }
+
     // ---- reproduction fidelity: the assembled halves must leave exactly the product plus the inlet ----
     throwIfCancelled(hooks);
     emit("finalizing", "measuring reproduction fidelity");
