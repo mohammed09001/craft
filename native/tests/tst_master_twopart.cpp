@@ -17,6 +17,8 @@
 #include "TranslationClearance.h"
 #include <QTemporaryDir>
 
+#include <fstream>
+
 #include "geometry/BoxTree.h"
 #include "geometry/MeshAnalysis.h"
 #include "stl/Stl.h"
@@ -88,6 +90,20 @@ class TstMasterTwoPart : public QObject {
     // underside (z 20 to 28), well away from the part's centre of mass and middle; across the axis any offset is feasible. Whatever axis and offset the search
     // picks is re-verified independently by runAndVerify.
     runAndVerify(lathe({{0, 0}, {5, 0}, {5, 20}, {15, 20}, {15, 28}, {0, 28}}, 48), "mushroom");
+  }
+  void search_aTiltedFlaredCupIsFoundAlongItsOwnAxisAndItsRimDoesNotPinchTheHalf() {
+    // A flared cup in an arbitrary orientation (vertex and triangle counts, then positions and indices). It separates only within a few degrees of its own axis,
+    // closer than a sampled direction comes, and its curved seam runs onto the flat rim, which left zero-thickness membranes in a working half.
+    std::ifstream in(std::string(CRAFT_MODEL_FIXTURE_DIR) + "/flared_cup_tilted.mesh");
+    std::size_t vertices = 0, triangles = 0;
+    QVERIFY(static_cast<bool>(in >> vertices >> triangles));
+    MeshPayload cup;
+    cup.positions.resize(3 * vertices);
+    cup.indices.resize(3 * triangles);
+    for (auto& value : cup.positions) in >> value;
+    for (std::uint32_t& index : cup.indices) in >> index;
+    QVERIFY(static_cast<bool>(in));
+    runAndVerify(cup, "tilted flared cup");
   }
   void search_aRotatedMushroomIsStillFound() {
     MeshPayload m = lathe({{0, 0}, {5, 0}, {5, 20}, {15, 20}, {15, 28}, {0, 28}}, 48);

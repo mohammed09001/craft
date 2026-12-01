@@ -31,6 +31,7 @@ struct MasterProcessProfile {
   int maxConstructedCandidates = 6;
   double sweepTimeoutMs = 60000;           // one release sweep may take this long before the kernel is taken to be looping and the release is reported not certified
   int maxSweepPrisms = 12000;               // beyond this the sweep is reported unverified instead of being cut short
+  double structuralFaceShare = 0.05;        // a flat direction covering this share of the surface is tried for a curved seam after the sampled axes
   int maxCurvedAxes = 4;                    // release axes tried for a curved seam when no flat seam works
   std::vector<int> curvedSeamResolutions{64, 160};
   double thinColumnMaxGapCells = 6.0;       // a thin column leaves at most about three seam-grid cells of gap (every fixture that succeeded: 2.9 or fewer); more is an undercut

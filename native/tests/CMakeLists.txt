@@ -67,6 +67,7 @@ craft_add_test(tst_master_contract SOURCES tst_master_contract.cpp LIBS craft_mo
 craft_add_test(tst_master_twopart SOURCES tst_master_twopart.cpp TranslationClearance.cpp TranslationClearance.h LIBS craft_mold craft_mesh_manifold craft_export Qt6::Core)
 # Heavy geometry (160k-triangle preflight etc.): ~7 min in Debug, well past the 300 s default.
 set_tests_properties(tst_master_twopart PROPERTIES TIMEOUT 900)
+target_compile_definitions(tst_master_twopart PRIVATE CRAFT_MODEL_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/models")
 
 # Fixture families with a holdout set and measured rates (preparation controls, known-feasible and known-infeasible shapes, dense meshes): minutes, not seconds.
 craft_add_test(tst_master_fixtures SOURCES tst_master_fixtures.cpp LIBS craft_mold craft_mesh_manifold Qt6::Core)

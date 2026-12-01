@@ -424,6 +424,11 @@ found was fixed. Added: `tests/tst_master_campaign.cpp` (skipped without `CRAFT_
 - 098: diff reviewed; exported masters checked by a separate script.
 - Note: while analysing, one Python cache file was written into `D:\CraftNative\sdk` (tracked area of the release repository) and removed.
 
+## After close-out: cup refusal fixed
+
+Structural axes after the sampled ones for a curved seam; faces lying on a curved seam extended through it. 56/56 CTest, fixture outcomes unchanged, cup
+regression test added. Merged-balls refusal diagnosed as a conservative seam solver, left open. Step statuses unchanged. Details: report addendum.
+
 ## Steps
 
 | ID | Status | Evidence, observation, next action |

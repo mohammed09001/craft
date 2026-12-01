@@ -11,6 +11,8 @@ namespace craft {
 /// A body of a release overlap may be this thick on average and still be contact, if the whole overlap passes the mean-thickness test. 10 um: below what a
 /// printed tool resolves; at 1 um a curved seam's own micrometre wedges refused a releasable plan.
 inline constexpr double kContactLumpFloorMm = 0.01;
+/// A face of the product within this of a curved seam's height is on the seam and is extended through it before the halves are cut.
+inline constexpr double kSeamTouchMm = 1e-3;
 /// A disconnected body of working mold smaller than this on a refined seam is a speck of the Boolean, not mold anyone could fill: removed, counted, reported.
 inline constexpr double kSeamSpeckMm3 = 1e-3;
 

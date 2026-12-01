@@ -72,13 +72,10 @@ void addAxis(std::vector<V3>& axes, const V3& raw) {
   axes.push_back(u);
 }
 
-std::vector<V3> candidateAxes(const TriSet& t, const std::vector<float>& positions) {
-  std::vector<V3> axes;
-  addAxis(axes, {0, 0, 1});
-  addAxis(axes, {0, 1, 0});
-  addAxis(axes, {1, 0, 0});
+namespace {
 
-  // Principal axes of the vertex cloud.
+/// Principal axes of the vertex cloud.
+void addPrincipalAxes(std::vector<V3>& axes, const std::vector<float>& positions) {
   const std::size_t vc = positions.size() / 3;
   if (vc > 0) {
     V3 mean{0, 0, 0};
@@ -92,8 +89,11 @@ std::vector<V3> candidateAxes(const TriSet& t, const std::vector<float>& positio
     }
     for (const Point3& p : principalAxesOfCovariance(cov)) addAxis(axes, toV3(p));
   }
+}
 
-  // Dominant face normals (area-weighted, 3 degree cells): flat faces are the natural seam-parallel directions.
+/// Face normals by area (3 degree cells, either sense), largest first, each with its share of the surface.
+std::vector<std::pair<double, V3>> faceDirections(const TriSet& t) {
+  double total = 0;
   std::map<std::tuple<int, int, int>, std::pair<double, V3>> cells;
   for (std::size_t i = 0; i < t.count(); ++i) {
     V3 n{t.n[3 * i], t.n[3 * i + 1], t.n[3 * i + 2]};
@@ -104,12 +104,37 @@ std::vector<V3> candidateAxes(const TriSet& t, const std::vector<float>& positio
     const auto key = std::make_tuple(static_cast<int>(std::lround(n[0] * 30)), static_cast<int>(std::lround(n[1] * 30)), static_cast<int>(std::lround(n[2] * 30)));
     auto& cell = cells[key];
     cell.first += area;
+    total += area;
     for (int k = 0; k < 3; ++k) cell.second[static_cast<std::size_t>(k)] += n[static_cast<std::size_t>(k)] * area;
   }
   std::vector<std::pair<double, V3>> ranked;
   for (const auto& [key, cell] : cells) ranked.push_back(cell);
   std::stable_sort(ranked.begin(), ranked.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
-  for (std::size_t i = 0; i < ranked.size() && i < 8; ++i) addAxis(axes, ranked[i].second);
+  if (total > 0)
+    for (auto& [share, normal] : ranked) share /= total;
+  return ranked;
+}
+
+}  // namespace
+
+std::vector<V3> structuralAxes(const TriSet& t, const std::vector<float>& positions, double minFaceShare) {
+  std::vector<V3> axes;
+  const std::vector<std::pair<double, V3>> faces = faceDirections(t);
+  for (std::size_t i = 0; i < faces.size() && i < 3 && faces[i].first >= minFaceShare; ++i) addAxis(axes, faces[i].second);
+  addPrincipalAxes(axes, positions);
+  return axes;
+}
+
+std::vector<V3> candidateAxes(const TriSet& t, const std::vector<float>& positions) {
+  std::vector<V3> axes;
+  addAxis(axes, {0, 0, 1});
+  addAxis(axes, {0, 1, 0});
+  addAxis(axes, {1, 0, 0});
+  addPrincipalAxes(axes, positions);
+
+  // Dominant face normals: flat faces are the natural seam-parallel directions.
+  const std::vector<std::pair<double, V3>> faces = faceDirections(t);
+  for (std::size_t i = 0; i < faces.size() && i < 8; ++i) addAxis(axes, faces[i].second);
 
   // Fibonacci hemisphere.
   constexpr int kSphere = 320;

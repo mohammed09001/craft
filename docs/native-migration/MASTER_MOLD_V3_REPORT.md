@@ -112,6 +112,22 @@ a separate script (it does not test self-intersection).
 **Proposals, not done:** print and cast the kit before further geometry work; draft the containment walls; investigate why the planner misses the cup and
 merged-balls cases (move them to the regression set when doing so).
 
+## Addendum: the cup refusal, fixed after close-out
+
+Sections 1-6 describe `ebbfbfb`. The two refused holdout shapes were then investigated; both are now regression material, not holdout.
+
+**Cup (fixed).** (1) It separates only within a few degrees of its own axis; curved seams were tried only on sampled axes, the closest 9 degrees off. The
+shape's largest flat directions and principal axes are now tried **after** the sampled ones. (2) Along its axis the seam is pinned onto the rim face, where
+the Boolean left zero-thickness membranes in half B. Such faces are now extended through a curved seam as they already were through a flat one (not on
+adaptive seams). Test: `search_aTiltedFlaredCupIsFoundAlongItsOwnAxisAndItsRimDoesNotPinchTheHalf` (fails without the change).
+
+Measured after: 56 of 56 CTest entries pass; the 208-record fixture suite has no changed outcome (177 successes, the same two misses); the 39 earlier
+shapes give 31 successes, 8 refusals, no false success (only cup #3 changed); duck 17.3 s and boat 26.3 s, one run each, outcomes unchanged.
+
+**Merged balls (open).** On general directions perpendicular to the line of centres the seam solver reports about 2 mm of conflicting column bounds, while
+`rankAxesByTrappedMold` measures 0 mm^3 on five such directions. It succeeds only within about 0.2 degrees of particular directions. **Inferred:** the
+grid-neighbourhood bounds are too conservative on steep surfaces.
+
 ## 7. Reproducing
 
 ```powershell

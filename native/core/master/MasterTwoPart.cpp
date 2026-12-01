@@ -323,6 +323,8 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
       add(unit({p.first.x, p.first.y, p.first.z}));
     }
     for (std::size_t i = 0; i < candidates.size() && static_cast<int>(axesToTry.size()) < profile.maxCurvedAxes + 2; ++i) add(candidates[i].u);
+    // Last, so a body the sampled axes solve is unaffected: the shape's own directions.
+    for (const V3& u : structuralAxes(tris, seed.sourceMesh.positions, profile.structuralFaceShare)) add(u);
   }
   // Pass 0 tries each census axis with the uniform seam grid. Only if none of them yields a plan does pass 1 return to the axes whose column gaps came closest,
   // refine the axis and, where columns are thinner than the grid resolves, the grid itself: that work is costly and changes nothing for a body pass 0 solves.

@@ -234,36 +234,39 @@ BuildResult buildCandidateUnguarded(IMeshGeometryEngine& engine, const MasterSee
           return {std::nullopt, failureOf(MasterOutcomeCode::ResourceLimit, MasterReleaseStage::None, std::string(name) + " does not fit the printer build volume (" + fmt(width) + " x " + fmt(depth) + " x " + fmt(height) + " mm against " + fmt(bv.x) + " x " + fmt(bv.y) + " x " + fmt(bv.z) + " mm).", {}, "printer_volume")};
     }
 
+    // A face of the product that lies ON the seam (the end face of a tapered body, the flat bottom or rim of a cup) is the one case where the Boolean kernel
+    // cannot open the cavity: a half minus a part whose face is tangent to the half's own face leaves a zero-thickness membrane over the footprint (the half
+    // then has an enclosed void or pinched edges, and its master comes out as two bodies). Such faces are therefore extended through the seam, away from the
+    // part, by one wall: the solid that is subtracted then crosses the seam transversally, which the kernel resolves exactly. A part above the seam (faces on it
+    // look down) is extended downward for the upper half, one below it (faces look up) upward for the lower. The seam never passes a face on that side, so the
+    // extension takes no mold from the half it is subtracted from.
+    const auto extendedPart = [&](const std::function<bool(const V3&)>& onSeam, bool lookingDown) {
+      std::vector<SolidPtr> extension;
+      for (std::size_t t = 0; t < pullMesh.triangleCount(); ++t) {
+        V3 p[3];
+        for (int k = 0; k < 3; ++k) {
+          const std::size_t vi = pullMesh.indices[3 * t + static_cast<std::size_t>(k)];
+          p[k] = {pullMesh.positions[3 * vi], pullMesh.positions[3 * vi + 1], pullMesh.positions[3 * vi + 2]};
+        }
+        const double nz = cross(sub(p[1], p[0]), sub(p[2], p[0]))[2];
+        if (nz == 0 || (nz < 0) != lookingDown || !(onSeam(p[0]) || onSeam(p[1]) || onSeam(p[2]))) continue;
+        // Only a face square to the pull can lie on the seam over an area.
+        if (std::max({p[0][2], p[1][2], p[2][2]}) - std::min({p[0][2], p[1][2], p[2][2]}) > reachMm) continue;
+        if (!curved && !(onSeam(p[0]) && onSeam(p[1]) && onSeam(p[2]))) continue;
+        extension.push_back(engine.solidFromMesh(prismMesh(p[0], p[1], p[2], {0, 0, lookingDown ? -wall : wall}), toleranceMm, "Seam extension"));
+      }
+      if (extension.empty()) return part;
+      extension.push_back(part);
+      return engine.unionOf(extension);
+    };
+
     SolidPtr wa, wb;
     if (!curved) {
       const SolidPtr halfBoxA = engine.box(boundsFromCorners(env.min.x, env.min.y, c, env.max.x, env.max.y, env.max.z));
       const SolidPtr halfBoxB = engine.box(boundsFromCorners(env.min.x, env.min.y, env.min.z, env.max.x, env.max.y, c));
-      // A face of the product that lies ON the seam plane (the end face of a tapered body, the flat bottom of a cup) is the one case where the Boolean kernel
-      // cannot open the cavity: a half box minus a part whose end face is tangent to the box's own face leaves a zero-thickness sealed membrane over the
-      // footprint (the half then has an enclosed void, and its master comes out as two bodies). The faces on the plane are therefore extended through it,
-      // away from the part, by one wall: the solid that is subtracted from the half box then crosses the box's face transversally, which the kernel resolves
-      // exactly. A part above the plane (faces on it look down) is extended downward for the upper half box, one below it (faces look up) upward for the lower.
-      std::vector<SolidPtr> downward, upward;
-      for (std::size_t t = 0; t < pullMesh.triangleCount(); ++t) {
-        V3 p[3];
-        bool onPlane = true;
-        for (int k = 0; k < 3; ++k) {
-          const std::size_t vi = pullMesh.indices[3 * t + static_cast<std::size_t>(k)];
-          p[k] = {pullMesh.positions[3 * vi], pullMesh.positions[3 * vi + 1], pullMesh.positions[3 * vi + 2]};
-          onPlane = onPlane && p[k][2] == c;
-        }
-        if (!onPlane) continue;
-        const double nz = cross(sub(p[1], p[0]), sub(p[2], p[0]))[2];
-        if (nz == 0) continue;
-        (nz < 0 ? downward : upward).push_back(engine.solidFromMesh(prismMesh(p[0], p[1], p[2], {0, 0, nz < 0 ? -wall : wall}), toleranceMm, "Seam extension"));
-      }
-      const auto extended = [&](std::vector<SolidPtr>& extension) {
-        if (extension.empty()) return part;
-        extension.push_back(part);
-        return engine.unionOf(extension);
-      };
-      wa = engine.subtract(halfBoxA, extended(downward));
-      wb = engine.subtract(halfBoxB, extended(upward));
+      const auto onPlane = [&](const V3& p) { return p[2] == c; };
+      wa = engine.subtract(halfBoxA, extendedPart(onPlane, true));
+      wb = engine.subtract(halfBoxB, extendedPart(onPlane, false));
     } else {
       // Everything under the height field, one millimetre wider and deeper than the envelope so no face of it lies on a face of the envelope.
       const HeightField& field = *cand.field;
@@ -271,8 +274,14 @@ BuildResult buildCandidateUnguarded(IMeshGeometryEngine& engine, const MasterSee
         return {std::nullopt, failureOf(MasterOutcomeCode::ConstructionFailure, MasterReleaseStage::None, "the seam height field does not cover the working-mold envelope.", {}, "seam_field")};
       const SolidPtr below = engine.solidFromMesh(heightFieldBody(field, env.min.z - 1.0), toleranceMm, "Seam body");
       const SolidPtr underSeam = engine.intersect(below, envBox);
-      wb = engine.subtract(underSeam, part);
-      wa = engine.subtract(engine.subtract(envBox, underSeam), part);
+      // (An adaptive seam may cut slightly into the product, so its faces are not extended.)
+      const auto onField = [&](const V3& p) {
+        if (field.adaptive) return false;
+        const auto [lowest, highest] = heightRange(field, p[0], p[1], 0.0);
+        return p[2] >= lowest - kSeamTouchMm && p[2] <= highest + kSeamTouchMm;
+      };
+      wb = engine.subtract(underSeam, extendedPart(onField, false));
+      wa = engine.subtract(engine.subtract(envBox, underSeam), extendedPart(onField, true));
     }
 
     // Final-cast inlet: a vertical channel from just under the highest level of the part up through the top of half A.

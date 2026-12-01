@@ -45,6 +45,9 @@ struct SeamAxis {
 AxisScan scanAxis(const TriSet& t, const V3& u, double sine);
 PlanarAxisEvaluation evaluateFromScan(const AxisScan& s, const V3& u, double planeTol);
 std::vector<V3> candidateAxes(const TriSet& t, const std::vector<float>& positions);
+/// The directions the shape itself suggests: the normals of its (up to three) largest flat faces covering at least `minFaceShare` of the surface, then its
+/// principal axes. A body of revolution or with a flat base often has a seam only within a few degrees of one of these, closer than a sampled direction comes.
+std::vector<V3> structuralAxes(const TriSet& t, const std::vector<float>& positions, double minFaceShare);
 AxisCandidate refineAxis(const TriSet& t, AxisCandidate best, double sine, double planeTol);
 std::vector<SeamAxis> rankFlatSeams(const TriSet& tris, const std::vector<AxisCandidate>& feasible, const V3& centroid, std::size_t maxAxes, const MasterMoldEngineHooks& hooks);
 
