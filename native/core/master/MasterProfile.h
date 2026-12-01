@@ -18,6 +18,7 @@ struct MasterProcessProfile {
   double masterWallMm = 4;                  // containment wall around the fill domain
   double masterBaseMm = 4;                  // minimum base thickness under the floor (raised to cover the key pits)
   double freeboardMm = 5;                   // open headspace above the fill level, inside the walls
+  double sideDraftDeg = 2;                  // taper of the working mold's outer sides, narrowest at the parting face, so a cured half draws out of its master (0: straight)
   double keyRadiusMm = 2.5;
   double keyHeightMm = 4;
   double keyClearanceMm = 0.25;             // radial and axial clearance between a key and its socket

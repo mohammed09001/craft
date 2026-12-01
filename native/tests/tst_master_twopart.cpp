@@ -141,6 +141,31 @@ class TstMasterTwoPart : public QObject {
     QVERIFY(o.plan->fidelity.sampledMaxDeviationMm >= 0);
     QVERIFY2(o.plan->fidelity.sampledMaxDeviationMm < 0.5, std::to_string(o.plan->fidelity.sampledMaxDeviationMm).c_str());
   }
+  void construction_theCuredHalvesWidenFromTheMasterFloorToTheOpenTop() {
+    const MeshPayload b = box(30, 20, 40);
+    const MasterMoldOutcome o = planTwoPartMasters(*engine_, seedFor(b, "draft"));
+    QVERIFY2(o.success(), describe(o).c_str());
+    verifyIndependently(b, o);
+    for (std::size_t i = 0; i < 2; ++i) {
+      const MeshPayload half = mapped(o.plan->halves[i].mesh, o.plan->masters[i].printFromModel);  // as it sits in its master
+      double zLo = 1e300, zHi = -1e300;
+      for (std::size_t v = 0; v < half.vertexCount(); ++v) {
+        zLo = std::min(zLo, static_cast<double>(half.positions[3 * v + 2]));
+        zHi = std::max(zHi, static_cast<double>(half.positions[3 * v + 2]));
+      }
+      const auto widthAt = [&](double z) {
+        double lo = 1e300, hi = -1e300;
+        for (std::size_t v = 0; v < half.vertexCount(); ++v)
+          if (std::fabs(half.positions[3 * v + 2] - z) < 1e-3) {
+            lo = std::min(lo, static_cast<double>(half.positions[3 * v]));
+            hi = std::max(hi, static_cast<double>(half.positions[3 * v]));
+          }
+        return hi - lo;
+      };
+      const double angle = std::atan((widthAt(zHi) - widthAt(zLo)) / 2 / (zHi - zLo)) * 180 / kPi;
+      QVERIFY2(angle >= MasterProcessProfile{}.sideDraftDeg - 0.2, std::to_string(angle).c_str());
+    }
+  }
   void search_aRotatedMushroomIsStillFound() {
     MeshPayload m = lathe({{0, 0}, {5, 0}, {5, 20}, {15, 20}, {15, 28}, {0, 28}}, 48);
     rotate(m, 2, 1, 3, 53);

@@ -182,6 +182,19 @@ measurement only (pebble: 0.000009 mm). The sampled-deviation figures reported e
 `fidelity_theSampledDeviationIsNotTakenFromASheetWhereTheHalvesTouch`. 56/56 CTest; fixture outcomes unchanged. The pebble print kit's master files are
 byte-identical when regenerated; only its manifest carries the old figure.
 
+## Addendum 6: drafted outer sides, flat seams only
+
+The working mold block's outer sides now taper (`sideDraftDeg = 2`), narrowest at the parting face, on **flat** seams. Master outer size is unchanged; the
+inset is limited so each registration key keeps its room, so a tall part can get less than the declared angle. Curved seams stay straight and say so.
+Test: `construction_theCuredHalvesWidenFromTheMasterFloorToTheOpenTop` (a box).
+
+A first version also drafted curved seams. It passed 56/56 CTest and the fixture suite but gave **two false successes** in a 39-shape set (a cup half
+overlapping the product; a wavy-plate half overlapping its master by 6.8 mm^3), so it was removed. **This shows the planner's own checks can accept real
+overlap that the independent check finds** (R-MM-Verify).
+
+Measured with the final version: 56/56 CTest; fixture outcomes unchanged; both 39-shape sets 32 successes, 7 refusals, no false success. Not physically
+tested. Masters differ from earlier ones for every flat-seam plan, including the print-test pebble kit.
+
 ## 7. Reproducing
 
 ```powershell

@@ -308,10 +308,34 @@ BuildResult buildCandidateUnguarded(IMeshGeometryEngine& engine, const MasterSee
       return engine.unionOf(extension);
     };
 
+    // The mold block's outer sides are drafted: each half is narrowest at the parting face, which stands on its master's floor, and widens toward the open top, so
+    // the cured half draws out. Both halves are drawn in by the same amount at the seam (the taller one gets the declared angle, the other more), never so far
+    // that a registration key loses its room; the envelope itself, and with it the masters' outer size, is unchanged.
+    // Flat seams only: drafting a curved seam's block was tried and produced halves that overlapped the product or their master while every planner check passed.
+    const double keyRoom = 2 * (keyR + clr) + 2;
+    const double sideInset = curved ? 0.0 : std::min(std::tan(std::clamp(profile.sideDraftDeg, 0.0, 10.0) * kPi / 180.0) * std::max(env.max.z - hLo, hHi - env.min.z), std::max(0.0, wall - keyRoom));
+    // A block over the envelope's footprint through the (height, inset) rings, lowest first.
+    const auto drafted = [&](const std::vector<std::pair<double, double>>& rings) {
+      MeshPayload m;
+      std::vector<std::pair<double, double>> distinct;
+      for (const auto& r : rings)
+        if (distinct.empty() || r.first > distinct.back().first + 1e-9) distinct.push_back(r);
+      for (const auto& [z, in] : distinct)
+        m.positions.insert(m.positions.end(), {env.min.x + in, env.min.y + in, z, env.max.x - in, env.min.y + in, z, env.max.x - in, env.max.y - in, z, env.min.x + in, env.max.y - in, z});
+      const std::uint32_t top = static_cast<std::uint32_t>(distinct.size() - 1) * 4;
+      m.indices = {0, 2, 1, 0, 3, 2, top, top + 1, top + 2, top, top + 2, top + 3};
+      for (std::uint32_t l = 0; l + 1 < distinct.size(); ++l)
+        for (std::uint32_t i = 0; i < 4; ++i) {
+          const std::uint32_t a = l * 4 + i, b = l * 4 + (i + 1) % 4;
+          m.indices.insert(m.indices.end(), {a, b, b + 4, a, b + 4, a + 4});
+        }
+      return engine.solidFromMesh(m, toleranceMm, "Drafted mold block");
+    };
+
     SolidPtr wa, wb;
     if (!curved) {
-      const SolidPtr halfBoxA = engine.box(boundsFromCorners(env.min.x, env.min.y, c, env.max.x, env.max.y, env.max.z));
-      const SolidPtr halfBoxB = engine.box(boundsFromCorners(env.min.x, env.min.y, env.min.z, env.max.x, env.max.y, c));
+      const SolidPtr halfBoxA = sideInset > 0 ? drafted({{c, sideInset}, {env.max.z, 0}}) : engine.box(boundsFromCorners(env.min.x, env.min.y, c, env.max.x, env.max.y, env.max.z));
+      const SolidPtr halfBoxB = sideInset > 0 ? drafted({{env.min.z, 0}, {c, sideInset}}) : engine.box(boundsFromCorners(env.min.x, env.min.y, env.min.z, env.max.x, env.max.y, c));
       const auto onPlane = [&](const V3& p) { return p[2] == c; };
       wa = engine.subtract(halfBoxA, extendedPart(onPlane, true));
       wb = engine.subtract(halfBoxB, extendedPart(onPlane, false));
@@ -345,7 +369,7 @@ BuildResult buildCandidateUnguarded(IMeshGeometryEngine& engine, const MasterSee
 
     // Registration keys in the flange: A carries male keys 1 and 2 and the socket for 3; B carries the complements. Keys and sockets taper toward the tip
     // by the draft angle, with the same radial clearance at every depth.
-    const double inset = wall / 2;
+    const double inset = (wall + sideInset) / 2;  // the middle of the flange as it is at the parting face
     const V3 keyXY[3] = {{env.min.x + inset, env.min.y + inset, 0}, {env.max.x - inset, env.min.y + inset, 0}, {env.min.x + inset, env.max.y - inset, 0}};
     const double taper = std::tan(std::clamp(profile.keyDraftDeg, 0.0, 15.0) * kPi / 180.0);
     if (!(keyR - (keyH + clr) * taper > 0.5))
@@ -686,6 +710,8 @@ BuildResult buildCandidateUnguarded(IMeshGeometryEngine& engine, const MasterSee
         "Release is verified for translation along one axis per half; other release motions were not searched.",
         "Air entrapment is assessed geometrically (no fluid simulation); working-mold vents beyond the inlet are not generated.",
         "The working-mold material, the master print material and the final cast material are three separate roles; none is assumed flexible."};
+    if (curved && profile.sideDraftDeg > 0)
+      plan.residualUncertainty.push_back("The mold block's outer sides are straight (no draft) on a curved parting surface.");
     if (matingContact > 0)
       plan.residualUncertainty.push_back(fmt(matingContact) + " mm^3 of overlap between the assembled halves and the product was counted as contact (films up to " + fmt(std::max(2 * toleranceMm, thinFilm)) + " mm).");
     if (plan.fidelity.sampledMaxDeviationMm >= 0)

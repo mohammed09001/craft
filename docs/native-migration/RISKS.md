@@ -100,6 +100,8 @@
 
 The earlier R-Master entries above are records of their dates.
 
+- R-MM-Verify: a plan can pass every planner release check and still fail the independent check (seen 2026-12-01 with drafted curved seams, since removed).
+  The planner does not itself test cast half against master volume overlap with the independent check's bound.
 - R-MM-Contact: on thin-column (adaptive) seams, overlap in films up to 0.2 mm is reported as verified release (owner decision), provided less than 0.01 mm^3
   still overlaps once the halves and the product are moved apart. Overlap under that volume is still certified. Not physically tested.
 - R-MM-Kernel: a release sweep can loop inside the kernel (`kernel_stalled`); which parts trigger it changes with small geometry changes. One holdout fixture
