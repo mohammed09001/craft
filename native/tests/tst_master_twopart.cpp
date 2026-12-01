@@ -91,19 +91,32 @@ class TstMasterTwoPart : public QObject {
     // picks is re-verified independently by runAndVerify.
     runAndVerify(lathe({{0, 0}, {5, 0}, {5, 20}, {15, 20}, {15, 28}, {0, 28}}, 48), "mushroom");
   }
-  void search_aTiltedFlaredCupIsFoundAlongItsOwnAxisAndItsRimDoesNotPinchTheHalf() {
-    // A flared cup in an arbitrary orientation (vertex and triangle counts, then positions and indices). It separates only within a few degrees of its own axis,
-    // closer than a sampled direction comes, and its curved seam runs onto the flat rim, which left zero-thickness membranes in a working half.
-    std::ifstream in(std::string(CRAFT_MODEL_FIXTURE_DIR) + "/flared_cup_tilted.mesh");
+  /// A model stored as vertex and triangle counts, then positions and indices.
+  static MeshPayload modelFixture(const char* name) {
+    std::ifstream in(std::string(CRAFT_MODEL_FIXTURE_DIR) + "/" + name);
     std::size_t vertices = 0, triangles = 0;
-    QVERIFY(static_cast<bool>(in >> vertices >> triangles));
-    MeshPayload cup;
-    cup.positions.resize(3 * vertices);
-    cup.indices.resize(3 * triangles);
-    for (auto& value : cup.positions) in >> value;
-    for (std::uint32_t& index : cup.indices) in >> index;
-    QVERIFY(static_cast<bool>(in));
+    in >> vertices >> triangles;
+    MeshPayload mesh;
+    mesh.positions.resize(3 * vertices);
+    mesh.indices.resize(3 * triangles);
+    for (auto& value : mesh.positions) in >> value;
+    for (std::uint32_t& index : mesh.indices) in >> index;
+    if (!in) mesh = {};
+    return mesh;
+  }
+  void search_aTiltedFlaredCupIsFoundAlongItsOwnAxisAndItsRimDoesNotPinchTheHalf() {
+    // A flared cup in an arbitrary orientation. It separates only within a few degrees of its own axis, closer than a sampled direction comes, and its curved
+    // seam runs onto the flat rim, which left zero-thickness membranes in a working half.
+    const MeshPayload cup = modelFixture("flared_cup_tilted.mesh");
+    QVERIFY(cup.triangleCount() > 0);
     runAndVerify(cup, "tilted flared cup");
+  }
+  void search_twoMergedBallsAreFoundByTheSweepSquareToTheirAxis() {
+    // Two overlapping faceted balls in an arbitrary orientation. Nothing is trapped on any direction square to the line of centres, but a height-field seam
+    // exists only near particular ones.
+    const MeshPayload balls = modelFixture("merged_balls_tilted.mesh");
+    QVERIFY(balls.triangleCount() > 0);
+    runAndVerify(balls, "two merged balls");
   }
   void search_aRotatedMushroomIsStillFound() {
     MeshPayload m = lathe({{0, 0}, {5, 0}, {5, 20}, {15, 20}, {15, 28}, {0, 28}}, 48);

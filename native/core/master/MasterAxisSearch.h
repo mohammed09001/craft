@@ -48,6 +48,9 @@ std::vector<V3> candidateAxes(const TriSet& t, const std::vector<float>& positio
 /// The directions the shape itself suggests: the normals of its (up to three) largest flat faces covering at least `minFaceShare` of the surface, then its
 /// principal axes. A body of revolution or with a flat base often has a seam only within a few degrees of one of these, closer than a sampled direction comes.
 std::vector<V3> structuralAxes(const TriSet& t, const std::vector<float>& positions, double minFaceShare);
+/// For a body nearly symmetric about one axis (the other two principal variances within `tolerance` of each other, the third apart from them): two unit
+/// directions spanning the plane square to that axis. Nothing otherwise.
+std::optional<std::pair<V3, V3>> symmetryRing(const std::vector<float>& positions, double tolerance);
 AxisCandidate refineAxis(const TriSet& t, AxisCandidate best, double sine, double planeTol);
 std::vector<SeamAxis> rankFlatSeams(const TriSet& tris, const std::vector<AxisCandidate>& feasible, const V3& centroid, std::size_t maxAxes, const MasterMoldEngineHooks& hooks);
 

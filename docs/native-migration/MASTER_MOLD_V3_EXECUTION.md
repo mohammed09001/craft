@@ -429,6 +429,11 @@ found was fixed. Added: `tests/tst_master_campaign.cpp` (skipped without `CRAFT_
 Structural axes after the sampled ones for a curved seam; faces lying on a curved seam extended through it. 56/56 CTest, fixture outcomes unchanged, cup
 regression test added. Merged-balls refusal diagnosed as a conservative seam solver, left open. Step statuses unchanged. Details: report addendum.
 
+## After close-out: merged balls fixed
+
+Symmetry-ring sweep, gated on the exact trapped-mold measurement. Corrects the earlier inferred cause (grid conservatism): finer grids do not help.
+56/56 CTest, fixture outcomes unchanged, test added. Step statuses unchanged.
+
 ## Steps
 
 | ID | Status | Evidence, observation, next action |

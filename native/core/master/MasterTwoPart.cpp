@@ -469,6 +469,85 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
   }
   }
 
+  // A body nearly symmetric about one axis with no mold trapped square to it, and still no plan: on a faceted surface of that kind a height-field seam can exist
+  // only very close to particular directions square to the axis (elsewhere the silhouette climbs too steeply along the pull for it, at any grid), which neither
+  // the sampled axes nor a pattern search from them reach. Sweep that ring at the coarse grid, then close in on the best two places.
+  if (curvedConstructed == 0 && elapsed() < profile.refinementStartLimitMs) {
+    const auto ring = symmetryRing(seed.sourceMesh.positions, profile.symmetricVarianceTolerance);
+    const auto onRing = [&](double deg) {
+      const double c = std::cos(deg * kPi / 180.0), s = std::sin(deg * kPi / 180.0);
+      return unit({c * ring->first[0] + s * ring->second[0], c * ring->first[1] + s * ring->second[1], c * ring->first[2] + s * ring->second[2]});
+    };
+    // Only where the real surface says a seam exists all round: no mold trapped along any of six directions of the ring (the census can understate it).
+    bool ringIsFree = false;
+    if (ring) {
+      std::vector<Point3> probes;
+      for (int k = 0; k < 6; ++k) {
+        const V3 u = onRing(30.0 * k);
+        probes.push_back({u[0], u[1], u[2]});
+      }
+      const std::vector<AxisTrap> traps = rankAxesByTrappedMold(seed.sourceMesh.positions, seed.sourceMesh.indices, probes, profile.exactAxisColumns, hooks);
+      ringIsFree = traps.size() == probes.size() && std::all_of(traps.begin(), traps.end(), [&](const AxisTrap& t) { return t.trappedFraction <= profile.provablyFreeFraction; });
+    }
+    if (ringIsFree) {
+      emit("choosing_seam", "sweeping the directions square to the body's axis of symmetry");
+      const auto axisAt = [&](double deg) {
+        V3 u = onRing(deg);
+        const AxisScan scan = scanAxis(tris, u, profile.slidingSine);
+        if (dot(centroid, u) - scan.minProj < scan.maxProj - dot(centroid, u)) u = scaled(u, -1);  // the taller half on the inlet side
+        return u;
+      };
+      const auto fieldAt = [&](const V3& u, int cells) {
+        const PullTriangles pt = pullTriangles(seed.sourceMesh.positions, seed.sourceMesh.indices, frameForAxis(u));
+        const double margin = workingWallFor(profile, pt.bounds) + 2.0;
+        const Bounds3 domain = boundsFromCorners(pt.bounds.min.x - margin, pt.bounds.min.y - margin, 0, pt.bounds.max.x + margin, pt.bounds.max.y + margin, 0);
+        return solveHeightField(pt, domain, cells, profile.slidingSine, planeTol, hooks);
+      };
+      const int coarse = profile.curvedSeamResolutions.front();
+      const auto gapAt = [&](double deg) {
+        throwIfCancelled(hooks);
+        const HeightFieldAttempt a = fieldAt(axisAt(deg), coarse);
+        return a.field ? 0.0 : a.worstGapMm;
+      };
+      std::vector<std::pair<double, double>> swept;  // (gap, degrees)
+      for (double deg = 0; deg < 180.0 - 1e-9; deg += profile.symmetryRingStepDeg) swept.emplace_back(gapAt(deg), deg);
+      std::stable_sort(swept.begin(), swept.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+      std::vector<double> starts;
+      for (const auto& [gap, deg] : swept) {
+        if (starts.size() >= 2) break;
+        if (std::all_of(starts.begin(), starts.end(), [&](double s) { return std::fabs(std::remainder(deg - s, 180.0)) > 15.0; })) starts.push_back(deg);
+      }
+      for (double deg : starts) {
+        double gap = gapAt(deg);
+        for (double step = profile.symmetryRingStepDeg / 2; gap > 0 && step > profile.symmetryRingFinestDeg; step /= 2)
+          for (const double next : {deg - step, deg + step}) {
+            const double g = gapAt(next);
+            if (g < gap) {
+              gap = g;
+              deg = next;
+              break;
+            }
+          }
+        const V3 axis = axisAt(deg);
+        const HeightFieldAttempt attempt = fieldAt(axis, coarse);
+        searchLog.push_back("curved seam, symmetry sweep: along " + axisText(axis) + (attempt.field ? " a height-field seam exists" : " no seam, worst gap " + fmt(attempt.worstGapMm) + " mm"));
+        if (!attempt.field) continue;
+        ++curvedConstructed;
+        emit("choosing_seam", "building the halves around a curved seam");
+        BuildResult built = buildCandidate(engine, seed, profile, {axis, 0, 0, attempt.field}, policy.booleanToleranceMm, planeTol, hooks, emit);
+        if (built.plan) {
+          emit("finalizing", "publishing both masters");
+          return noted(makeMasterOutcome(std::move(*built.plan), elapsed()));
+        }
+        if (built.failure && built.failure->subcode == "kernel_stalled") return makeMasterFailure(std::move(*built.failure), elapsed());
+        if (built.failure) {
+          curvedDiagnostics.push_back("axis " + axisText(axis) + ": " + built.failure->message);
+          lastFailure = built.failure;
+        }
+      }
+    }
+  }
+
   // The exact evidence, once nothing else worked: the mold trapped along each of many axes measured on the real surface (a few seconds; skipped late in the budget).
   // It does not change the outcome code. The voxel census below leaks diagonally through thin walls (on the duck it said 5 mm^3 where this finds 216 mm^3 at best), so
   // this figure is the one to believe about whether any axis could work at all.

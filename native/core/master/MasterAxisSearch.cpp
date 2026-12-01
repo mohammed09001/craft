@@ -74,21 +74,26 @@ void addAxis(std::vector<V3>& axes, const V3& raw) {
 
 namespace {
 
-/// Principal axes of the vertex cloud.
-void addPrincipalAxes(std::vector<V3>& axes, const std::vector<float>& positions) {
+/// Covariance of the vertex cloud.
+std::array<double, 9> vertexCovariance(const std::vector<float>& positions) {
+  std::array<double, 9> cov{};
   const std::size_t vc = positions.size() / 3;
   if (vc > 0) {
     V3 mean{0, 0, 0};
     for (std::size_t i = 0; i < vc; ++i)
       for (int a = 0; a < 3; ++a) mean[static_cast<std::size_t>(a)] += positions[3 * i + static_cast<std::size_t>(a)] / static_cast<double>(vc);
-    std::array<double, 9> cov{};
     for (std::size_t i = 0; i < vc; ++i) {
       const V3 d{positions[3 * i] - mean[0], positions[3 * i + 1] - mean[1], positions[3 * i + 2] - mean[2]};
       for (int r = 0; r < 3; ++r)
         for (int c = 0; c < 3; ++c) cov[static_cast<std::size_t>(r * 3 + c)] += d[static_cast<std::size_t>(r)] * d[static_cast<std::size_t>(c)] / static_cast<double>(vc);
     }
-    for (const Point3& p : principalAxesOfCovariance(cov)) addAxis(axes, toV3(p));
   }
+  return cov;
+}
+
+void addPrincipalAxes(std::vector<V3>& axes, const std::vector<float>& positions) {
+  if (positions.size() < 3) return;
+  for (const Point3& p : principalAxesOfCovariance(vertexCovariance(positions))) addAxis(axes, toV3(p));
 }
 
 /// Face normals by area (3 degree cells, either sense), largest first, each with its share of the surface.
@@ -123,6 +128,26 @@ std::vector<V3> structuralAxes(const TriSet& t, const std::vector<float>& positi
   for (std::size_t i = 0; i < faces.size() && i < 3 && faces[i].first >= minFaceShare; ++i) addAxis(axes, faces[i].second);
   addPrincipalAxes(axes, positions);
   return axes;
+}
+
+std::optional<std::pair<V3, V3>> symmetryRing(const std::vector<float>& positions, double tolerance) {
+  if (positions.size() < 3) return std::nullopt;
+  const std::array<double, 9> cov = vertexCovariance(positions);
+  const auto axes = principalAxesOfCovariance(cov);
+  std::array<V3, 3> u;
+  std::array<double, 3> variance{};
+  for (std::size_t k = 0; k < 3; ++k) {
+    u[k] = unit(toV3(axes[k]));
+    for (std::size_t r = 0; r < 3; ++r)
+      for (std::size_t c = 0; c < 3; ++c) variance[k] += u[k][r] * cov[3 * r + c] * u[k][c];
+  }
+  for (std::size_t odd = 0; odd < 3; ++odd) {
+    const std::size_t a = (odd + 1) % 3, b = (odd + 2) % 3;
+    const double pair = std::max(variance[a], variance[b]);
+    if (pair > 0 && std::fabs(variance[a] - variance[b]) <= tolerance * pair && std::fabs(variance[odd] - 0.5 * (variance[a] + variance[b])) > tolerance * pair)
+      return std::make_pair(u[a], u[b]);
+  }
+  return std::nullopt;
 }
 
 std::vector<V3> candidateAxes(const TriSet& t, const std::vector<float>& positions) {

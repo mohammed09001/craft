@@ -128,6 +128,23 @@ shapes give 31 successes, 8 refusals, no false success (only cup #3 changed); du
 `rankAxesByTrappedMold` measures 0 mm^3 on five such directions. It succeeds only within about 0.2 degrees of particular directions. **Inferred:** the
 grid-neighbourhood bounds are too conservative on steep surfaces.
 
+## Addendum 2: merged balls
+
+**Correction to addendum 1:** the inference that grid-neighbourhood bounds were too conservative was wrong. Along a general direction the reported gap falls
+only from 1.91 to 1.58 mm as cells shrink from 0.8 to 0.025 mm, so a finer grid does not help. **Inferred:** the seam would have to be nearly vertical there.
+A height-field seam does exist very close to particular directions square to the line of centres. The solver itself is unchanged.
+
+**Fix:** for a body nearly symmetric about one axis, when nothing else produced a seam and six directions square to that axis all measure no trapped mold,
+that ring is swept every 3 degrees and the best two places narrowed in. Test: `search_twoMergedBallsAreFoundByTheSweepSquareToTheirAxis`. It does not help
+shapes without such symmetry. A first version without the exact measurement as a gate nearly doubled the duck's time (31.5 s); with it the duck takes 17.9 s.
+
+Measured after: 56 of 56 CTest entries pass; no changed outcome in the 208-record fixture suite; the 39 earlier shapes give 32 successes, 7 refusals, no
+false success (all 32 feasible shapes now succeed; having been used for fixes they are no longer a holdout).
+
+**Fresh holdout after both fixes** (same generator, seed `07449162326dbdbd` from the hash of the uncommitted balls change, run once): 39 shapes, 31 successes
+passing the independent check, 8 refusals, 0 false successes. Of 32 feasible shapes 31 succeed; **ring #3** is refused
+(`unresolved_verification/sweep_interval`), not investigated. The 3 two-direction and 4 obstructed shapes are refused.
+
 ## 7. Reproducing
 
 ```powershell

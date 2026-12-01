@@ -31,6 +31,9 @@ struct MasterProcessProfile {
   int maxConstructedCandidates = 6;
   double sweepTimeoutMs = 60000;           // one release sweep may take this long before the kernel is taken to be looping and the release is reported not certified
   int maxSweepPrisms = 12000;               // beyond this the sweep is reported unverified instead of being cut short
+  double symmetricVarianceTolerance = 0.05; // two principal variances this close make a body nearly symmetric about the third axis
+  double symmetryRingStepDeg = 3.0;         // spacing of the directions tried square to that axis when nothing else gave a seam
+  double symmetryRingFinestDeg = 2e-4;      // the sweep closes in until its step is this small
   double structuralFaceShare = 0.05;        // a flat direction covering this share of the surface is tried for a curved seam after the sampled axes
   int maxCurvedAxes = 4;                    // release axes tried for a curved seam when no flat seam works
   std::vector<int> curvedSeamResolutions{64, 160};
