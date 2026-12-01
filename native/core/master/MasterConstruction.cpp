@@ -664,6 +664,42 @@ BuildResult buildCandidateUnguarded(IMeshGeometryEngine& engine, const MasterSee
       }
     }
 
+    // ---- the plan's own meshes, read back: everything above was judged on the kernel's solids, but what is printed and used are these. Seen without this: a
+    // half overlapping the product, and a cast half overlapping its master by 7 mm^3, on plans every check above had passed. ----
+    // Curved seams only (owner decision): that is where both were seen, and comparing coincident surfaces cost half the planning time of a large flat-seam plan.
+    if (curved) {
+      throwIfCancelled(hooks);
+      emit("verifying_release", "reading the exported halves and masters back");
+      const auto volumeOfOverlap = [&](const SolidPtr& a, const SolidPtr& b) {
+        const SolidPtr o = engine.intersect(a, b);
+        return o->isEmpty() ? 0.0 : o->volume();
+      };
+      const auto refuse = [&](MasterReleaseStage stage, const std::string& what) {
+        return BuildResult{std::nullopt, failureOf(MasterOutcomeCode::UnresolvedVerification, stage, what, {}, "exported_overlap")};
+      };
+      const SolidPtr product = engine.solidFromMesh(mapMesh(partMesh, toModel), toleranceMm, "Product read back");
+      SolidPtr readBack[2];
+      for (std::size_t i = 0; i < 2; ++i) {
+        const MasterTool& tool = plan.masters[i];
+        const VirtualWorkingHalf& half = plan.halves[i];
+        readBack[i] = engine.solidFromMesh(half.mesh, toleranceMm, "Working half read back");
+        if (const double v = volumeOfOverlap(readBack[i], product); v >= kExportedHalfOverlapMm3)
+          return refuse(MasterReleaseStage::WorkingMoldAssembly, half.name + " as exported overlaps the product by " + fmt(v) + " mm^3.");
+        const std::array<double, 16>& t = tool.printFromModel;  // column-major
+        const MeshPayload inPrint = mapMesh(half.mesh, [&](const V3& p) {
+          return V3{t[0] * p[0] + t[4] * p[1] + t[8] * p[2] + t[12], t[1] * p[0] + t[5] * p[1] + t[9] * p[2] + t[13], t[2] * p[0] + t[6] * p[1] + t[10] * p[2] + t[14]};
+        });
+        double largest = 0;
+        for (const double coordinate : tool.mesh.positions) largest = std::max(largest, std::fabs(coordinate));
+        const double allowed = kExportedCastOverlapFloorMm3 + 4 * 1.2e-7 * largest * meshArea(tool.mesh);
+        const double v = volumeOfOverlap(engine.solidFromMesh(tool.mesh, toleranceMm, "Master read back"), engine.solidFromMesh(inPrint, toleranceMm, "Cast half read back"));
+        if (v >= allowed)
+          return refuse(MasterReleaseStage::MasterToWorkingMold, "the cast " + half.name + " overlaps " + tool.name + " as exported by " + fmt(v) + " mm^3 (at most " + fmt(allowed) + ").");
+      }
+      if (const double v = volumeOfOverlap(readBack[0], readBack[1]); v >= kExportedHalfOverlapMm3)
+        return refuse(MasterReleaseStage::WorkingMoldAssembly, "the two working halves as exported overlap by " + fmt(v) + " mm^3.");
+    }
+
     // Printed base down, a face turned down more than 45 degrees from vertical above the bed needs support.
     for (int i = 0; i < 2; ++i) {
       const MeshPayload& m = plan.masters[static_cast<std::size_t>(i)].mesh;

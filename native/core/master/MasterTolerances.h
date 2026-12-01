@@ -20,6 +20,13 @@ inline constexpr double kSeamSpeckMm3 = 1e-3;
 /// overlap is, not how much of it there is).
 inline constexpr double kThinSeamMovedOverlapMm3 = 1e-2;
 
+// --- the meshes a plan hands out, read back ----------------------------------------------------------------------------------------------------
+/// A cast half may overlap its master, both read back from the exported meshes, by this much plus what float32 rounding can leave on a shared surface
+/// (the float32 spacing at the largest coordinate times the master's area).
+inline constexpr double kExportedCastOverlapFloorMm3 = 1e-2;
+/// The exported halves may overlap each other or the product by less than this.
+inline constexpr double kExportedHalfOverlapMm3 = 5e-2;
+
 // --- allowed shape change when a source must be rebuilt --------------------------------------------------------------------------------------
 /// The rebuilt surface may deviate (sampled, both ways) by this share of the longest side, and never by less than the floor being allowed.
 inline constexpr double kRepairBudgetShareOfLongestSide = 0.005;

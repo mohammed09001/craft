@@ -196,6 +196,16 @@ overlap that the independent check finds** (R-MM-Verify).
 Measured with the final version: 56/56 CTest; fixture outcomes unchanged; both 39-shape sets 32 successes, 7 refusals, no false success. Not physically
 tested. Masters differ from earlier ones for every flat-seam plan, including the print-test pebble kit.
 
+## Addendum 7: the exported meshes are read back
+
+**Owner decision: curved seams only**; flat-seam plans are not read back. Before such a plan is reported as a success, its exported halves and masters are re-read and compared: each half against the product, each cast half against its
+master, the halves against each other (`exported_overlap`). With the removed curved-seam draft temporarily restored, this refused both false successes of
+addendum 6. The limits are the independent check's own, so that check is no longer independent for these comparisons. No automated test forces a refusal.
+
+Measured: 56/56 CTest; fixture outcomes unchanged; both 39-shape sets 32 successes, no false success. **Cost:** the check took 1.9 of 3.7 s (print-test pebble),
+31.9 of 57.7 s (250k sphere), 1.6 of 4.5 s (wavy plate), 10.4 of 41.9 s (thin-rim lens); fixture suite plan time 911 to 1302 s. Those figures are with the check on every
+plan, which was not kept; with the decision above, flat-seam plans (pebble, sphere) pay nothing.
+
 ## 7. Reproducing
 
 ```powershell
