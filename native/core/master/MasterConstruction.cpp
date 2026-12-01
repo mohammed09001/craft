@@ -188,6 +188,53 @@ std::optional<Inlet> findInlet(IMeshGeometryEngine& engine, const SolidPtr& part
   return inlet;
 }
 
+/// A short edge that runs along the pull to within the input's own float32 resolution is made to run exactly along it: both ends get one x, y. On such an edge
+/// rounding alone (of the stored coordinates, and again inside the kernel) can tilt a face past the sliding limit, and where that tilt opposes the motion (the
+/// vertical facets of a ring far from the origin) the release check meets an overlap film thinner than the input can express, yet thicker than its contact
+/// limit. An edge longer than `2 reach / slidingSine` cannot be tipped past the limit by that much and is left alone: straightening a large face even this
+/// little would only change the product. No vertex moves by more than `reachMm`: a connected run of such edges that could not be straightened within that is
+/// left as it is. Returns the number of vertices moved.
+int straightenPullParallelEdges(MeshPayload& m, double reachMm, double slidingSine) {
+  const std::size_t n = m.vertexCount();
+  std::vector<std::uint32_t> parent(n);
+  std::iota(parent.begin(), parent.end(), 0u);
+  const auto find = [&](std::uint32_t v) {
+    while (parent[v] != v) v = parent[v] = parent[parent[v]];
+    return v;
+  };
+  const double longest = 2 * reachMm / slidingSine;
+  for (std::size_t t = 0; t < m.triangleCount(); ++t)
+    for (int k = 0; k < 3; ++k) {
+      const std::uint32_t a = m.indices[3 * t + static_cast<std::size_t>(k)], b = m.indices[3 * t + static_cast<std::size_t>((k + 1) % 3)];
+      const double dx = m.positions[3 * a] - m.positions[3 * b], dy = m.positions[3 * a + 1] - m.positions[3 * b + 1], dz = m.positions[3 * a + 2] - m.positions[3 * b + 2];
+      // And long against the resolution, so that its direction means something.
+      if (std::hypot(dx, dy) <= 2 * reachMm && std::fabs(dz) >= 100 * reachMm && std::fabs(dz) <= longest) parent[find(a)] = find(b);
+    }
+  struct Run { double x = 0, y = 0; int count = 0; bool fits = true; };
+  std::vector<Run> runs(n);
+  for (std::uint32_t v = 0; v < n; ++v) {
+    Run& r = runs[find(v)];
+    r.x += m.positions[3 * v];
+    r.y += m.positions[3 * v + 1];
+    ++r.count;
+  }
+  for (Run& r : runs)
+    if (r.count > 0) { r.x /= r.count; r.y /= r.count; }
+  for (std::uint32_t v = 0; v < n; ++v) {
+    Run& r = runs[find(v)];
+    if (std::hypot(m.positions[3 * v] - r.x, m.positions[3 * v + 1] - r.y) > reachMm) r.fits = false;
+  }
+  int moved = 0;
+  for (std::uint32_t v = 0; v < n; ++v) {
+    const Run& r = runs[find(v)];
+    if (r.count < 2 || !r.fits || (m.positions[3 * v] == r.x && m.positions[3 * v + 1] == r.y)) continue;
+    m.positions[3 * v] = r.x;
+    m.positions[3 * v + 1] = r.y;
+    ++moved;
+  }
+  return moved;
+}
+
 /// Builds, inverts and verifies one candidate. Never throws except for cancellation.
 BuildResult buildCandidateUnguarded(IMeshGeometryEngine& engine, const MasterSeedSnapshot& seed, const MasterProcessProfile& profile, const Candidate& cand, double toleranceMm, double reachMm,
                                     const MasterMoldEngineHooks& hooks, const std::function<void(const char*, const std::string&)>& emit) {
@@ -195,6 +242,7 @@ BuildResult buildCandidateUnguarded(IMeshGeometryEngine& engine, const MasterSee
   try {
     const Frame frame = frameForAxis(cand.axis);
     MeshPayload pullMesh = rotatedMesh(seed.sourceMesh.positions, seed.sourceMesh.indices, frame);
+    const int straightened = cand.straighten ? straightenPullParallelEdges(pullMesh, reachMm, profile.slidingSine) : 0;
     // A face that lies on the seam only to within the input's own float32 resolution is put exactly on it, so the Boolean construction meets coplanar faces
     // instead of microscopic slivers that would leave pin-holes in the halves. This moves a vertex by at most `reachMm` (the input resolution).
     int snapped = 0;
@@ -604,6 +652,8 @@ BuildResult buildCandidateUnguarded(IMeshGeometryEngine& engine, const MasterSee
     const std::vector<V3> maxima = localCeilingMaxima(partMesh, {ax, ay, 0}, sprueRActual);
     if (!maxima.empty())
       plan.warnings.push_back(std::to_string(maxima.size()) + " local high point(s) of the product cavity are not served by the inlet; air could be trapped there during the final cast (add a vent).");
+    if (straightened > 0)
+      plan.residualUncertainty.push_back(std::to_string(straightened) + " vertex(es) of edges parallel to the pull within " + fmt(reachMm) + " mm (the input's own float32 resolution) were placed exactly parallel.");
     if (snapped > 0) plan.warnings.push_back(std::to_string(snapped) + " vertex(es) within " + fmt(reachMm) + " mm of the seam (the input's own float32 resolution) were placed exactly on it.");
     if (sliding > 0)
       plan.warnings.push_back(fmt(sliding) + " mm^2 of faces are parallel to the release motion (zero draft). They slide without interference in the digital model, but friction, adhesion and shrinkage can bind them in practice.");

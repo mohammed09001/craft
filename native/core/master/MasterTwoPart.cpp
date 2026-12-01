@@ -259,6 +259,12 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
 
   emit("choosing_seam", "choosing the seam");
   std::optional<MasterFailure> lastFailure;
+  std::optional<Candidate> unconfirmed;  // the first attempt whose release ended in an overlap too small to call a block: retried straightened if nothing else works
+  const auto build = [&](const Candidate& c) {
+    BuildResult r = buildCandidate(engine, seed, profile, c, policy.booleanToleranceMm, planeTol, hooks, emit);
+    if (!unconfirmed && r.failure && r.failure->subcode == "sweep_interval") unconfirmed = c;
+    return r;
+  };
   int constructed = 0;
   for (const Pick& pick : order) {
     if (constructed >= profile.maxConstructedCandidates) break;
@@ -273,7 +279,7 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
       const double nlo = -hi, nhi = -lo, nmn = -mx, nmx = -mn;
       lo = nlo; hi = nhi; mn = nmn; mx = nmx;
     }
-    BuildResult built = buildCandidate(engine, seed, profile, {axis, seam, std::max(0.0, hi - lo)}, policy.booleanToleranceMm, planeTol, hooks, emit);
+    BuildResult built = build({axis, seam, std::max(0.0, hi - lo)});
     searchLog.push_back("built candidate " + std::to_string(constructed) + ": axis " + axisText(axis) + ", offset " + fmt(seam) + " mm, score " + fmt(cand.offsets[pick.rank].score) + " -> " +
                         (built.plan ? std::string("success") : built.failure ? std::string(masterOutcomeCodeName(built.failure->code)) + (built.failure->subcode.empty() ? "" : "/" + built.failure->subcode) + ": " + built.failure->message.substr(0, 110) : std::string("no result")));
     if (built.plan) {
@@ -454,7 +460,7 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
     }
     ++curvedConstructed;
     emit("choosing_seam", "building the halves around a curved seam");
-    BuildResult built = buildCandidate(engine, seed, profile, {axis, 0, 0, attempt.field}, policy.booleanToleranceMm, planeTol, hooks, emit);
+    BuildResult built = build({axis, 0, 0, attempt.field});
     if (built.plan) {
       emit("finalizing", "publishing both masters");
       return noted(makeMasterOutcome(std::move(*built.plan), elapsed()));
@@ -534,7 +540,7 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
         if (!attempt.field) continue;
         ++curvedConstructed;
         emit("choosing_seam", "building the halves around a curved seam");
-        BuildResult built = buildCandidate(engine, seed, profile, {axis, 0, 0, attempt.field}, policy.booleanToleranceMm, planeTol, hooks, emit);
+        BuildResult built = build({axis, 0, 0, attempt.field});
         if (built.plan) {
           emit("finalizing", "publishing both masters");
           return noted(makeMasterOutcome(std::move(*built.plan), elapsed()));
@@ -546,6 +552,23 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
         }
       }
     }
+  }
+
+  // Last resort, so that nothing which succeeds without it is touched: one attempt failed only on an overlap film, and on a model far from the origin rounding
+  // alone can tilt a short face that should be parallel to the pull into leaving one. Build that attempt again with such edges put exactly parallel (no vertex
+  // moves by more than the input's resolution); it is verified like any other.
+  if (unconfirmed && elapsed() < profile.refinementStartLimitMs) {
+    Candidate again = *unconfirmed;
+    again.straighten = true;
+    emit("choosing_seam", "rebuilding with faces parallel to the pull put exactly parallel");
+    BuildResult built = build(again);
+    searchLog.push_back("rebuilt along " + axisText(again.axis) + " with short edges along the pull straightened -> " +
+                        (built.plan ? std::string("success") : built.failure ? std::string(masterOutcomeCodeName(built.failure->code)) + "/" + built.failure->subcode : std::string("no result")));
+    if (built.plan) {
+      emit("finalizing", "publishing both masters");
+      return noted(makeMasterOutcome(std::move(*built.plan), elapsed()));
+    }
+    if (built.failure && built.failure->subcode == "kernel_stalled") return makeMasterFailure(std::move(*built.failure), elapsed());
   }
 
   // The exact evidence, once nothing else worked: the mold trapped along each of many axes measured on the real surface (a few seconds; skipped late in the budget).

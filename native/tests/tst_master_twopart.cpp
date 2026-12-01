@@ -118,6 +118,13 @@ class TstMasterTwoPart : public QObject {
     QVERIFY(balls.triangleCount() > 0);
     runAndVerify(balls, "two merged balls");
   }
+  void search_aRingWhoseVerticalWallIsTiltedByRoundingAloneIsReleased() {
+    // A faceted ring with an odd number of tube segments, in an arbitrary orientation: its inner wall is parallel to the ring's axis, but the stored coordinates
+    // leave it tilted by about 1e-5 rad against the motion, an overlap film thinner than the coordinates can express.
+    const MeshPayload ring = modelFixture("ring_tilted.mesh");
+    QVERIFY(ring.triangleCount() > 0);
+    runAndVerify(ring, "tilted ring");
+  }
   void search_aRotatedMushroomIsStillFound() {
     MeshPayload m = lathe({{0, 0}, {5, 0}, {5, 20}, {15, 20}, {15, 28}, {0, 28}}, 48);
     rotate(m, 2, 1, 3, 53);

@@ -19,6 +19,7 @@ struct Candidate {
   double widthMm;
   std::shared_ptr<const HeightField> field;  // curved seam: h(x, y) in the frame of `axis`; null for a flat seam
   std::optional<V3> pairB;                   // two release directions: half B leaves along this model-frame direction after half A left along `axis`
+  bool straighten = false;                   // put short edges along the pull exactly parallel first (the last resort for a film left by rounding)
 };
 
 struct BuildResult {

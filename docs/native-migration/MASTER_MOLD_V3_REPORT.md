@@ -145,6 +145,21 @@ false success (all 32 feasible shapes now succeed; having been used for fixes th
 passing the independent check, 8 refusals, 0 false successes. Of 32 feasible shapes 31 succeed; **ring #3** is refused
 (`unresolved_verification/sweep_interval`), not investigated. The 3 two-direction and 4 obstructed shapes are refused.
 
+## Addendum 3: the refused ring
+
+Refused identically before addenda 1 and 2. Its flat seam is found and built; release fails on a 1.3e-6 mm^3 film of mean thickness 2e-6 mm, over a contact
+limit of 1e-6 mm while the input's coordinates resolve 1.8e-5 mm. The ring's inner wall is parallel to the pull, but rounding tilts it about 1.2e-5 rad.
+
+**Fix, as a last resort only:** when everything else has failed and an attempt ended in `sweep_interval`, it is rebuilt with short edges along the pull put
+exactly parallel (no vertex moves more than the input resolution) and verified as usual. No threshold changed. Test:
+`search_aRingWhoseVerticalWallIsTiltedByRoundingAloneIsReleased`.
+
+Two earlier designs were rejected by the suites: straightening every such edge made a box succeed that the independent check rejects (0.017 mm^3); applying
+a length-limited version to every build turned a knife-edge success into `kernel_stalled`.
+
+Measured with the final design: 56 of 56 CTest entries pass; no changed outcome in the 208-record fixture suite; both 39-shape sets give 32 successes, 7
+refusals, no false success. Timings on this machine varied widely during the runs (boat 26 to 41 s for either the original or the current build).
+
 ## 7. Reproducing
 
 ```powershell

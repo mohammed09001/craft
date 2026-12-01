@@ -434,6 +434,11 @@ regression test added. Merged-balls refusal diagnosed as a conservative seam sol
 Symmetry-ring sweep, gated on the exact trapped-mold measurement. Corrects the earlier inferred cause (grid conservatism): finer grids do not help.
 56/56 CTest, fixture outcomes unchanged, test added. Step statuses unchanged.
 
+## After close-out: refused ring fixed
+
+Last-resort rebuild with edges along the pull straightened within input resolution, only after a `sweep_interval` failure. 56/56 CTest, fixture outcomes
+unchanged, test added. Step statuses unchanged.
+
 ## Steps
 
 | ID | Status | Evidence, observation, next action |
