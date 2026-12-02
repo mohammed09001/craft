@@ -847,6 +847,81 @@ std::string sameDirectionEdges(const MeshPayload& m) {
   return out.empty() ? std::string("none") : out;
 }
 
+/// The flat top of a piece, as the triangles a Boolean left. Where the faces on two sides of a diagonal meet, it can leave a sliver between them: three vertices
+/// that are on one line to a fraction of a micrometre. A column stood on such a triangle is thinner than the kernel's tolerance, so it is dropped, and the head
+/// space then has a crack of that width: a wall of the mold a few hundred nanometres thick that runs the height of the head. The sliver p-q-r (long edge p->q, r
+/// within `height` of it and between its ends) and the triangle q-p-d across that edge are replaced by q-r-d and r-p-d, with r put on the line: the neighbours then
+/// share exactly the same walls and the columns join without a gap. A sliver on the outline of the face, with nothing across its long edge, is dropped and its
+/// vertex put on the line. The surface changes by less than `height`. `snapped` counts the slivers removed.
+std::vector<std::array<V3, 3>> withSliversSnapped(const std::vector<std::array<V3, 3>>& in, double height, int& snapped) {
+  snapped = 0;
+  std::map<V3, int> ids;
+  std::vector<V3> pts;
+  std::vector<std::array<int, 3>> tris;
+  for (const auto& tri : in) {
+    std::array<int, 3> t{};
+    for (int k = 0; k < 3; ++k) {
+      const auto found = ids.find(tri[k]);
+      if (found == ids.end()) {
+        ids[tri[k]] = static_cast<int>(pts.size());
+        t[k] = static_cast<int>(pts.size());
+        pts.push_back(tri[k]);
+      } else {
+        t[k] = found->second;
+      }
+    }
+    tris.push_back(t);
+  }
+  for (int guard = 0; guard <= static_cast<int>(in.size()); ++guard) {
+    std::map<std::pair<int, int>, std::vector<std::size_t>> edges;
+    for (std::size_t t = 0; t < tris.size(); ++t)
+      for (int k = 0; k < 3; ++k) edges[{tris[t][k], tris[t][(k + 1) % 3]}].push_back(t);
+    bool changed = false;
+    for (std::size_t t = 0; t < tris.size() && !changed; ++t) {
+      int longest = 0;
+      double longestLength = 0;
+      for (int k = 0; k < 3; ++k) {
+        const double length = norm(sub(pts[tris[t][(k + 1) % 3]], pts[tris[t][k]]));
+        if (length > longestLength) longestLength = length, longest = k;
+      }
+      const int p = tris[t][longest], q = tris[t][(longest + 1) % 3], r = tris[t][(longest + 2) % 3];
+      if (!(longestLength > 0)) continue;
+      const V3 pq = sub(pts[q], pts[p]), pr = sub(pts[r], pts[p]);
+      if (norm(cross(pq, pr)) / longestLength >= height) continue;
+      const double along = dot(pr, pq) / (longestLength * longestLength);
+      if (!(along > 0 && along < 1)) continue;
+      const auto across = edges.find({q, p});
+      if (across == edges.end() && edges[{p, q}].size() == 1) {
+        // On the outline of the face: nothing lies across the long edge. The sliver goes, and r is put on the line so that the outline is straight there.
+        pts[r] = {pts[p][0] + along * pq[0], pts[p][1] + along * pq[1], pts[p][2] + along * pq[2]};
+        tris.erase(tris.begin() + static_cast<std::ptrdiff_t>(t));
+        ++snapped;
+        changed = true;
+        continue;
+      }
+      if (across == edges.end() || across->second.size() != 1 || edges[{p, q}].size() != 1) continue;
+      const std::size_t m = across->second.front();
+      int d = -1;
+      for (int k = 0; k < 3; ++k)
+        if (tris[m][k] != p && tris[m][k] != q) d = tris[m][k];
+      if (d < 0 || d == r) continue;
+      pts[r] = {pts[p][0] + along * pq[0], pts[p][1] + along * pq[1], pts[p][2] + along * pq[2]};
+      tris[t] = {q, r, d};
+      tris[m] = {r, p, d};
+      ++snapped;
+      changed = true;
+    }
+    if (!changed) break;
+    if (guard == static_cast<int>(in.size())) {  // it does not settle (a fan of triangles on one line): leave the face as it was
+      snapped = 0;
+      return in;
+    }
+  }
+  std::vector<std::array<V3, 3>> out;
+  for (const auto& t : tris) out.push_back({pts[t[0]], pts[t[1]], pts[t[2]]});
+  return out;
+}
+
 /// Of the edges used by more than two triangles, how many hold two triangles lying on top of each other and facing opposite ways (a fin of no thickness), and how the
 /// edge's triangles are shared out: for the failure message of a piece that touches itself.
 std::string finReport(const MeshPayload& m) {
@@ -993,17 +1068,16 @@ BuildResult buildThreePieceUnguarded(IMeshGeometryEngine& engine, const MasterSe
       // box over the bounding rectangle does for a piece whose top fills the rectangle, but B's top is a rotated square and the core's a disc, and the box's edges
       // then touch the piece's corners.)
       std::vector<SolidPtr> columns;
+      double headAreaMm2 = 0, headHeightUsed = 0;
       // The faces the headspace stands on: first those exactly at the top and facing up; if there are none (a core's cap, tilted by the rounding of its fitted pull),
       // those within 10 micrometres of it that are level to a hundredth of a degree, with a head that stands a little proud of the tool's top so that no lid of no
       // thickness is left over the opening.
       for (const bool loose : {false, true}) {
         if (!columns.empty()) break;
-        double lowestTop = kInf;
-        for (std::size_t i = 0; i < m.pourHalfMesh.vertexCount(); ++i)
-          if (m.pourHalfMesh.positions[3 * i + 2] >= m.fillTop - 0.01) lowestTop = std::min(lowestTop, m.pourHalfMesh.positions[3 * i + 2]);
         const double headHeight = free + (loose ? 0.1 : 0.0);
+        std::vector<std::array<V3, 3>> topTriangles;
         for (std::size_t t = 0; t < m.pourHalfMesh.triangleCount(); ++t) {
-          V3 q[3];
+          std::array<V3, 3> q;
           bool top = true;
           for (std::size_t k = 0; k < 3; ++k) {
             const std::size_t vi = m.pourHalfMesh.indices[3 * t + k];
@@ -1011,14 +1085,21 @@ BuildResult buildThreePieceUnguarded(IMeshGeometryEngine& engine, const MasterSe
             top = top && q[k][2] >= (loose ? m.fillTop - 0.01 : m.fillTop - 1e-9 * std::max(1.0, std::fabs(m.fillTop)));
           }
           const V3 faceNormal = unit(cross(sub(q[1], q[0]), sub(q[2], q[0])));
-          if (top && (loose ? faceNormal[2] > 0.9999 : faceNormal[2] > 0)) columns.push_back(engine.solidFromMesh(prismMesh(q[0], q[1], q[2], {0, 0, headHeight}), toleranceMm, "Headspace"));
+          if (top && (loose ? faceNormal[2] > 0.9999 : faceNormal[2] > 0)) topTriangles.push_back(q);
         }
-        (void)lowestTop;
+        int snapped = 0;
+        const std::vector<std::array<V3, 3>> snappedTop = withSliversSnapped(topTriangles, 2e-6, snapped);
+        for (const auto& q : snappedTop) {
+          const double footprint = 0.5 * ((q[1][0] - q[0][0]) * (q[2][1] - q[0][1]) - (q[2][0] - q[0][0]) * (q[1][1] - q[0][1]));
+          if (!(footprint > 0)) continue;  // a triangle folded flat by the snapping has no column to stand
+          headAreaMm2 += footprint;
+          columns.push_back(engine.solidFromMesh(prismMesh(q[0], q[1], q[2], {0, 0, headHeight}), toleranceMm, "Headspace"));
+          headHeightUsed = headHeight;
+        }
       }
       if (columns.empty()) return {std::nullopt, failureOf(MasterOutcomeCode::ConstructionFailure, MasterReleaseStage::None, std::string(name) + ": the piece has no flat top face to stand the headspace on.", {}, "no_top_face")};
       const SolidPtr head = engine.unionOf(columns);
-      const SolidPtr insideTool = engine.intersect(head, engine.box(tool));
-      m.headVolume = insideTool->isEmpty() ? 0.0 : insideTool->volume();
+      m.headVolume = headAreaMm2 * headHeightUsed;  // the columns above the piece's top face: each one's footprint times its height
       m.solid = engine.subtract(engine.subtract(engine.box(tool), m.pourHalf), head);  // one after the other: no union of two bodies with coplanar sides
       m.mesh = exportMesh(engine, m.solid, name.c_str());
       m.facts = analyzeSolidBody(m.mesh);

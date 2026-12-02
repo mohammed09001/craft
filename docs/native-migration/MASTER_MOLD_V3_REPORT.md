@@ -329,6 +329,28 @@ the head space from the master one body at a time instead of as a union; standin
 **So:** the needles come from how the shadow Booleans cut B's contact surface, and no cleanup of the finished mesh at a safe tolerance removes them. A construction
 of B that does not difference shadows (for example extruding only the product's lowest visible faces down to the floor, which needs a visibility test per face) is
 what is left to try. The diagnostics that reported this (edges used twice the same way, planes holding the triangles) are in the saved patch, not in the source.
+## Addendum 15: Master B of the rotated block fixed; the side core's master is next
+
+**Cause (found by dumping the bad edges of the finished master, not by guessing):** the head space of a master is built from columns stood on the triangles of the
+piece's top face. A Boolean leaves slivers in that face: three vertices on one line to 0.4 micrometre (height 4e-7 mm, length 10 mm). The kernel's merge tolerance
+is 5e-7 mm, so the column over a sliver was dropped and the head space had a crack of that width: a wall of the mold 0.4 micrometre thick over the whole height of the
+head, which the closed-manifold check reads as two edges used twice the same way. (Addendum 14's conclusion, that the needles come from the shadow Booleans and
+could not be removed, was right about the cause and wrong about the remedy: they cannot be removed from the piece, but they can be taken out of the *top face* the
+head stands on.)
+
+**Change:** before the columns are made, a sliver in the top-face triangles is snapped: where a triangle lies across the face's outline (nothing across its long edge) it
+is dropped and its vertex put on the line; where a neighbour lies across it, the sliver and that neighbour are re-cut around the vertex (q-r-d and r-p-d). Slivers
+are those within 2 micrometres of a line; the change to the head is below that, the loop stops if it does not settle, and the head volume is now the sum of the columns'
+footprints times their height instead of a Boolean.
+
+**Measured:** Master B (17 slivers snapped) and Master A now build and pass the closed-manifold check for the rotated block; the plan fails at **Master C**, the side
+core's tool. The core's cap is level (1 - cos = 4e-16) but in two heights a micrometre apart (413 and 520 triangles); levelling the vertices within 5 micrometres of the
+top gave a non-manifold piece, so that was not kept, nor was a leveling of the print frame (the cap needs none). 56/56 CTest, both 39-shape sets unchanged (32 verified
+successes, 7 refusals, 0 false), 208 fixtures unchanged (177 successes, only knife-edge #1 failing). A rotated block is still refused as `needs_side_core`; the test now
+asserts that the failure is no longer at Master B.
+
+**Not done:** the core's two-level cap (a micrometre step from cutting the core out of shadows of a rotated part). Building the three-piece split in an exactly
+axis-aligned frame, or rebuilding the core's cap as one plane, is what is left.
 ## 7. Reproducing
 
 ```powershell

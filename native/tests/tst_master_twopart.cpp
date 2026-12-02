@@ -232,7 +232,7 @@ class TstMasterTwoPart : public QObject {
   }
   void construction_aRotatedBlockGetsPastTheSplitIntoCleanPieces() {
     // The pieces are the direct overlaps of the two shadows, on the double-precision engine, so that the core no longer carries the fins of no thickness that its
-    // remainder form always had. A rotated block still does not get a mold (a printed master B keeps two bad edges), but the failure now comes at that master, never
+    // remainder form always had. A rotated block still does not get a mold (the side core's master C fails), but the failure now comes at a master, never
     // at a piece: its message names a Master and not a Working half.
     MeshPayload turned = blockWithBlindHolesOnAdjacentFaces();
     rotate(turned, 0.3, -0.5, 0.8, 37);
@@ -244,6 +244,8 @@ class TstMasterTwoPart : public QObject {
     QVERIFY2(o.failure.has_value(), describe(o).c_str());
     const std::string& text = o.failure->message;
     QVERIFY2(text.find("could not be built") == std::string::npos || text.find("Working half") == std::string::npos, text.c_str());
+    // The printed tool of half B now builds (the slivers in the top face its head space stands on are snapped): what stops the rotated block is the side core's master.
+    QVERIFY2(text.find("Master B is not") == std::string::npos, text.c_str());
   }
   void export_aThreePieceMoldWritesEveryMaster() {
     const MasterMoldOutcome o = planTwoPartMasters(*engine_, seedFor(blockWithBlindHolesOnAdjacentFaces(), "export three"));
