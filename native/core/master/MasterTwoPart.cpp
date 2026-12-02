@@ -1,4 +1,5 @@
 #include "master/MasterTwoPart.h"
+#include "master/MasterSideCore.h"
 
 #include <algorithm>
 #include <atomic>
@@ -615,6 +616,53 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
                                        "neither a flat parting plane along any of " + std::to_string(axesEvaluated) + " candidate release axes nor a curved parting surface along the " + std::to_string(curvedAxes) +
                                            " most promising lets both halves be pulled apart along one axis. This is a limit of the bounded search (opposing translation, a seam that is a height field), not proof that no rigid two-part solution exists.",
                                        diagnostics, witnessed ? "census_trapped" : "search_exhausted");
+    // Nothing is trapped for the best pair of directions yet no two halves worked: the pair may need a third piece, a side core. Try that split for the pair, in
+    // either order, on products small enough to shadow cheaply; say whether it holds (nothing is built from it).
+    if (!witnessed && coverage.ran && coverage.best.trappedMm3 <= 0.0001 * coverage.moldVolumeMm3 && seed.sourceMesh.indices.size() / 3 <= 4000 && elapsed() < profile.refinementStartLimitMs &&
+        std::fabs(coverage.best.first.x * coverage.best.second.x + coverage.best.first.y * coverage.best.second.y + coverage.best.first.z * coverage.best.second.z) < 0.99) {
+      emit("choosing_seam", "testing a three-piece split with a side core");
+      const double moldMargin = workingWallFor(profile, pullTriangles(seed.sourceMesh.positions, seed.sourceMesh.indices, frameForAxis({0, 0, 1})).bounds);
+      SideCoreSplit split;
+      std::string tried;
+      // The directions to pair: the census pair, then the product's own flat-face directions and principal axes (holes are mostly drilled square to a flat face
+      // and a plug leaves only along its exact axis, which a sampled census direction rarely is). Each u (A) with each v (the core), either sense of v.
+      std::vector<Point3> candidates;
+      for (const V3& d : structuralAxes(tris, seed.sourceMesh.positions, profile.structuralFaceShare)) candidates.push_back({d[0], d[1], d[2]});
+      candidates.push_back(coverage.best.first);
+      candidates.push_back(coverage.best.second);
+      const auto parallel = [](const Point3& x, const Point3& y) { return std::fabs(x.x * y.x + x.y * y.y + x.z * y.z) > 0.99; };
+      std::vector<Point3> distinct;
+      for (const Point3& c : candidates) {
+        const double len = std::sqrt(c.x * c.x + c.y * c.y + c.z * c.z);
+        const Point3 unitC{c.x / len, c.y / len, c.z / len};
+        if (std::none_of(distinct.begin(), distinct.end(), [&](const Point3& d) { return parallel(d, unitC); }) && distinct.size() < 6) distinct.push_back(unitC);
+      }
+      int attempts = 0;
+      const double sideCoreStart = elapsed();
+      bool halfAFails = false;  // A does not depend on the core's direction: once it fails along a u, no v helps
+      for (std::size_t i = 0; i < distinct.size() && !split.valid; ++i) {
+        halfAFails = false;
+        for (std::size_t j = 0; j < distinct.size() && !split.valid && !halfAFails; ++j) {
+          if (i == j || parallel(distinct[i], distinct[j])) continue;
+          for (const double sense : {1.0, -1.0}) {
+            if (split.valid || halfAFails || attempts >= 24 || elapsed() - sideCoreStart > 60000) break;
+            ++attempts;
+            split = analyzeSideCore(engine, seed.sourceMesh.positions, seed.sourceMesh.indices, moldMargin, policy.booleanToleranceMm, distinct[i], {sense * distinct[j].x, sense * distinct[j].y, sense * distinct[j].z}, hooks);
+            if (!split.valid && tried.size() < 700) tried += (tried.empty() ? "" : " | ") + split.note;
+            halfAFails = !split.valid && split.note.rfind("half A does not leave", 0) == 0;
+          }
+        }
+      }
+      if (!split.valid) tried = std::to_string(attempts) + " direction pair(s) tried: " + tried;
+      if (split.valid) {
+        none.subcode = "needs_side_core";
+        none.message = "this product cannot be released by two cast halves, but a three-piece mold can: " + split.note + " Two halves poured in their own masters cannot do it (the piece that releases sideways would have to reach the mold's edge and block the other half), and this planner builds only two masters, so nothing was built. " + none.message;
+        searchLog.push_back("side core: " + split.note);
+      } else {
+        none.diagnostics.push_back("side core: a three-piece split along the census directions did not hold: " + tried);
+        searchLog.push_back("side core: not valid: " + tried);
+      }
+    }
     if (witnessed) {
       none.message = "mold is trapped for every pair of release directions sampled by the census: a witnessed obstruction under translation release (evidence at the census resolution, which leans toward 'free'; not a proof for every motion). " + none.message;
       if (std::isfinite(coverage.trappedBounds.min.x)) none.region = coverage.trappedBounds;

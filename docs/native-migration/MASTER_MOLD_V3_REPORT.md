@@ -218,6 +218,37 @@ for a vent is 2 mm across and can break. Not physically tested; no fluid simulat
 Measured: 55/56 CTest in the full run, the remaining one (the fixture suite) passing in a rerun under the stall watchdog (an earlier run of it ended in a
 9.7-hour `Timeout`, **inferred** to be the machine sleeping); 208 fixtures, 177 successes, same single miss; both 39-shape sets 32 successes, no false
 success; the drafted pebble kit's STL files are byte-identical. Planning time on the fixture suite 1269 to 1414 s (uncontrolled).
+## Addendum 9: two-direction release, a geometry spike (no code kept)
+
+Question: can the existing architecture (two halves, each poured in its own master, A pulled along u then B along v) handle a block with one blind hole
+opening on +x and another on +y? Construction tried on that block (u = +x, v = +y): A is the mold whose +u ray meets no product; B is the rest, extended along
++v to the envelope so that it can be poured open at the top; A is what is left.
+
+Measured: A and B fill the mold space exactly (131,562.7 mm^3; overlap 0.003). B is pourable (sweeping it along +v adds nothing) and slides off along +v with
+A gone. **A fails:** sweeping it along +u adds 1,270 mm^3 (so it is not pourable) and moving it 5 mm along +u overlaps B and the product by 790 mm^3.
+
+**Inferred cause:** making B pourable pushes a channel of B out to the envelope along +v, through the mold that wraps the block; the part of A behind that
+channel is then blocked when A moves along +u. A pocket that is enclosed along u and open along v needs its own piece (a side core), which is a third part.
+The census figure "two directions: nothing trapped" is necessary for such a split, not sufficient for two pourable halves. Not tried: other direction pairs,
+shapes where the channel does not meet A, a core as a third piece (the piece planner in `MasterPieces` is separate and unused by the app).
+## Addendum 10: a three-piece split, stage one (diagnosis only)
+
+Addendum 9's block needs a third piece. Construction (`MasterSideCore`): A = the mold whose +u ray meets no product; B = the mold hidden from +u whose -u ray meets
+none; core = what is seen along neither, released along v between A and B. **Nothing is built from it:** the plan format, the masters, the keys, the export and
+the app all assume exactly two halves and two masters (the directive's acceptance rule 1), so stage two would change that contract and needs the owner's say.
+
+What the planner now does: when it has refused a product whose census finds nothing trapped for some pair of directions, on products of up to 4,000 triangles it
+tries that split for pairs of the census directions and the product's flat-face directions (either sense of the core's), each direction first fitted to the faces
+that run along it (a plug leaves only along its exact axis; a census direction is up to about 12 degrees off). If a pair holds, the refusal has subcode
+`needs_side_core` and names the pull directions and piece volumes. Otherwise it is the old `search_exhausted`. Capped at 24 attempts or 60 s.
+
+Checks used: the pieces add up to the mold; each piece, moved along its release in steps of 0.05, 1, 5, 20 mm and half the mold's size, overlaps the others by
+less than 0.01 mm^3 (**obstacles tested one by one: the union of touching bodies gave 0.64 mm^3 where each gave 0.0002**); each core's faces that look along its pull
+lie on one plane. Not checked: that B and the core can be poured in masters, keys, registration, more than one core direction, a core that does not hold its
+shape. Sweeping a body along a direction with prisms of its faces needs faces parallel to the sweep left out (flat prisms gave nonsense).
+
+Measured: 56/56 CTest; 208 fixtures unchanged; two 39-shape sets: 5 of 6 'blind holes on adjacent faces' blocks (some rotated) are refused as `needs_side_core`,
+one stays `search_exhausted` after 97 s (cap since lowered from 90 s to 60 s, not rerun). **Cost:** those refusals take 12 to 97 s, previously about 3 s.
 ## 7. Reproducing
 
 ```powershell

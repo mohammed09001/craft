@@ -1,0 +1,217 @@
+#include "master/MasterSideCore.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+
+#include "master/MasterGuard.h"
+#include "master/MasterPlanning.h"
+#include "master/PlannerCommon.h"
+
+namespace craft {
+
+using namespace planner;
+
+namespace {
+
+/// The most mold or product that may overlap after a piece has moved along its release.
+constexpr double kMovedOverlapMm3 = 1e-2;
+
+std::string num(double v) {
+  char buf[48];
+  std::snprintf(buf, sizeof buf, "%.3g", v);
+  return buf;
+}
+
+std::string dirText(const Point3& d) {
+  char buf[80];
+  std::snprintf(buf, sizeof buf, "(%.3f, %.3f, %.3f)", d.x, d.y, d.z);
+  return buf;
+}
+
+double volumeOf(const SolidPtr& s) { return s->isEmpty() ? 0.0 : s->volume(); }
+
+/// What a moving piece overlaps: each obstacle on its own, added. The union of obstacles that only touch (the pieces and the product share faces) is where the
+/// kernel went wrong: 0.64 mm^3 for obstacles that overlapped the piece by 0.0002 mm^3 one by one.
+double overlapWithEach(IMeshGeometryEngine& engine, const SolidPtr& moving, const std::vector<SolidPtr>& obstacles) {
+  double total = 0;
+  for (const SolidPtr& o : obstacles) total += std::max(0.0, volumeOf(engine.intersect(moving, o)));
+  return total;
+}
+
+/// A direction near a pull axis, made exact: the faces that run nearly along it are walls of the pocket or boss that the piece slides along, so their normals
+/// are all square to the true axis. Fits the direction to those normals (the weakest direction of their area-weighted covariance), a few times over.
+/// A plug in a straight hole leaves freely only along its exact axis; a tilt of 0.1 degrees already collides.
+Point3 alignedToParallelWalls(const std::vector<float>& positions, const std::vector<std::uint32_t>& indices, Point3 d) {
+  // The census direction can be 12 degrees off, so the window starts wide and narrows as the direction firms up.
+  const double degrees[] = {25, 18, 12, 8, 5, 3, 2, 2};
+  for (const double degreesNow : degrees) {
+    const double window = std::sin(degreesNow * kPi / 180.0);
+    std::array<double, 9> cov{};
+    double weight = 0;
+    for (std::size_t t = 0; t + 2 < indices.size(); t += 3) {
+      V3 q[3];
+      for (std::size_t k = 0; k < 3; ++k) q[k] = {positions[3 * indices[t + k]], positions[3 * indices[t + k] + 1], positions[3 * indices[t + k] + 2]};
+      const V3 n = cross(sub(q[1], q[0]), sub(q[2], q[0]));
+      const double len = norm(n);
+      if (!(len > 1e-12) || std::fabs(n[0] * d.x + n[1] * d.y + n[2] * d.z) > window * len) continue;
+      const double area = 0.5 * len;
+      for (std::size_t r = 0; r < 3; ++r)
+        for (std::size_t c = 0; c < 3; ++c) cov[3 * r + c] += area * (n[r] / len) * (n[c] / len);
+      weight += area;
+    }
+    if (!(weight > 0)) return d;
+    const std::vector<Point3> axes = principalAxesOfCovariance(cov);
+    double bestVariance = kInf;
+    Point3 best = d;
+    for (const Point3& axis : axes) {
+      if (std::fabs(axis.x * d.x + axis.y * d.y + axis.z * d.z) < 0.9) continue;  // not the direction being refined
+      double variance = 0;
+      const double a[3] = {axis.x, axis.y, axis.z};
+      for (std::size_t r = 0; r < 3; ++r)
+        for (std::size_t c = 0; c < 3; ++c) variance += a[r] * cov[3 * r + c] * a[c];
+      if (variance < bestVariance) {
+        bestVariance = variance;
+        best = axis;
+      }
+    }
+    const double sign = best.x * d.x + best.y * d.y + best.z * d.z < 0 ? -1.0 : 1.0;
+    d = {sign * best.x, sign * best.y, sign * best.z};
+  }
+  const double len = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
+  return {d.x / len, d.y / len, d.z / len};
+}
+
+}  // namespace
+
+SideCoreSplit analyzeSideCore(IMeshGeometryEngine& engine, const std::vector<float>& positions, const std::vector<std::uint32_t>& indices, double margin, double toleranceMm,
+                              const Point3& censusU, const Point3& censusV, const MasterMoldEngineHooks& hooks) {
+  SideCoreSplit out;
+  out.tried = true;
+  const Point3 u = alignedToParallelWalls(positions, indices, censusU), v = alignedToParallelWalls(positions, indices, censusV);
+  out.a = u;
+  out.core = v;
+  out.b = {-u.x, -u.y, -u.z};
+  try {
+    MeshPayload source;
+    source.positions.assign(positions.begin(), positions.end());
+    source.indices = indices;
+    const SolidPtr part = engine.solidFromMesh(source, toleranceMm, "Product");
+    const Bounds3 pb = part->bounds();
+    const SolidPtr env = engine.box(boundsFromCorners(pb.min.x - margin, pb.min.y - margin, pb.min.z - margin, pb.max.x + margin, pb.max.y + margin, pb.max.z + margin));
+    const double reach = 2 * std::sqrt((pb.max.x - pb.min.x + 2 * margin) * (pb.max.x - pb.min.x + 2 * margin) + (pb.max.y - pb.min.y + 2 * margin) * (pb.max.y - pb.min.y + 2 * margin) +
+                                      (pb.max.z - pb.min.z + 2 * margin) * (pb.max.z - pb.min.z + 2 * margin));
+
+    // The product swept along d: every point with product ahead of it along d, and the product itself. Faces parallel to d add nothing and are skipped (a prism
+    // of one is flat).
+    const MeshPayload partMesh = exportMesh(engine, part, "Product");
+    const auto swept = [&](const V3& d) {
+      std::vector<SolidPtr> prisms{part};
+      for (std::size_t t = 0; t < partMesh.triangleCount(); ++t) {
+        if ((t & 0x1FF) == 0) throwIfCancelled(hooks);
+        V3 q[3];
+        for (std::size_t k = 0; k < 3; ++k) {
+          const std::size_t vi = partMesh.indices[3 * t + k];
+          q[k] = {partMesh.positions[3 * vi], partMesh.positions[3 * vi + 1], partMesh.positions[3 * vi + 2]};
+        }
+        const V3 n = cross(sub(q[1], q[0]), sub(q[2], q[0]));
+        const double len = norm(n);
+        if (!(len > 1e-12) || std::fabs(dot(n, d)) < 1e-6 * len) continue;
+        prisms.push_back(engine.solidFromMesh(prismMesh(q[0], q[1], q[2], {d[0] * reach, d[1] * reach, d[2] * reach}), toleranceMm, "Shadow prism"));
+      }
+      return engine.unionOf(prisms);
+    };
+    const V3 up{u.x, u.y, u.z}, side{v.x, v.y, v.z}, down{-u.x, -u.y, -u.z};
+    const SolidPtr mold = engine.subtract(env, part);
+    const SolidPtr facing = swept(down);   // product on the +u side of these points
+    const SolidPtr behind = swept(up);     // product on the -u side of these points
+    const SolidPtr a = engine.subtract(mold, facing);
+    const SolidPtr hidden = engine.subtract(engine.intersect(env, facing), part);
+    const SolidPtr b = engine.subtract(hidden, behind);
+    const SolidPtr core = engine.subtract(hidden, b);
+    out.moldMm3 = volumeOf(mold);
+    out.aMm3 = volumeOf(a);
+    out.bMm3 = volumeOf(b);
+    out.coreMm3 = volumeOf(core);
+    if (std::fabs(out.aMm3 + out.bMm3 + out.coreMm3 - out.moldMm3) > 1e-4 * out.moldMm3) {
+      out.note = "the three pieces do not add up to the mold (" + num(out.aMm3 + out.bMm3 + out.coreMm3) + " of " + num(out.moldMm3) + " mm^3).";
+      return out;
+    }
+    if (out.coreMm3 <= 1e-4 * out.moldMm3) {
+      out.note = "nothing is hidden from both +u and -u, so no side core is needed for these directions.";
+      return out;
+    }
+    std::vector<SolidPtr> cores;
+    for (const SolidPtr& piece : engine.decompose(core))
+      if (volumeOf(piece) >= 1e-3 + 1e-5 * out.moldMm3) cores.push_back(piece);
+    out.cores = static_cast<int>(cores.size());
+    if (cores.empty()) {
+      out.note = "the part hidden from both directions is smaller than the kernel's resolution.";
+      return out;
+    }
+    // Release in order: A along +u from everything, then each core along +v from B and the product, then B along -u from the product. Finite steps up to the
+    // mold's own size.
+    const double steps[] = {0.05, 1.0, 5.0, 20.0, 0.5 * reach};
+    for (const double t : steps) {
+      throwIfCancelled(hooks);
+      const SolidPtr aMoved = engine.translate(a, up[0] * t, up[1] * t, up[2] * t);
+      if (const double ov = overlapWithEach(engine, aMoved, {b, core, part}); ov >= kMovedOverlapMm3) {
+        out.note = "half A does not leave along " + dirText(u) + ": " + num(ov) + " mm^3 overlap after " + num(t) + " mm (with B " + num(volumeOf(engine.intersect(aMoved, b))) + ", the core " +
+                   num(volumeOf(engine.intersect(aMoved, core))) + ", the product " + num(volumeOf(engine.intersect(aMoved, part))) + ").";
+        return out;
+      }
+      for (std::size_t c = 0; c < cores.size(); ++c) {
+        const SolidPtr cMoved = engine.translate(cores[c], side[0] * t, side[1] * t, side[2] * t);
+        std::vector<SolidPtr> rest{b, part};
+        for (std::size_t o = 0; o < cores.size(); ++o)
+          if (o != c) rest.push_back(cores[o]);
+        if (const double ov = overlapWithEach(engine, cMoved, rest); ov >= kMovedOverlapMm3) {
+          out.note = "side core " + std::to_string(c + 1) + " does not leave along " + dirText(v) + ": " + num(ov) + " mm^3 overlap after " + num(t) + " mm.";
+          return out;
+        }
+      }
+      const SolidPtr bMoved = engine.translate(b, down[0] * t, down[1] * t, down[2] * t);
+      if (const double ov = volumeOf(engine.intersect(bMoved, part)); ov >= kMovedOverlapMm3) {
+        out.note = "half B does not leave along " + dirText(out.b) + ": " + num(ov) + " mm^3 overlap after " + num(t) + " mm.";
+        return out;
+      }
+    }
+    // Each core must be poured open at the top: every face of it that looks along +v lies on one plane, its own highest.
+    for (std::size_t c = 0; c < cores.size(); ++c) {
+      const MeshPayload m = exportMesh(engine, cores[c], "Side core");
+      double top = -kInf;
+      for (std::size_t i = 0; i < m.vertexCount(); ++i) top = std::max(top, side[0] * m.positions[3 * i] + side[1] * m.positions[3 * i + 1] + side[2] * m.positions[3 * i + 2]);
+      for (std::size_t t = 0; t < m.triangleCount(); ++t) {
+        V3 q[3];
+        double along = 0;
+        for (std::size_t k = 0; k < 3; ++k) {
+          const std::size_t vi = m.indices[3 * t + k];
+          q[k] = {m.positions[3 * vi], m.positions[3 * vi + 1], m.positions[3 * vi + 2]};
+          along = std::max(along, side[0] * q[k][0] + side[1] * q[k][1] + side[2] * q[k][2]);
+        }
+        const V3 n = cross(sub(q[1], q[0]), sub(q[2], q[0]));
+        const double len = norm(n);
+        if (len > 1e-12 && dot(n, side) > 1e-3 * len && along < top - 1e-3) {
+          out.note = "side core " + std::to_string(c + 1) + " has a face looking along " + dirText(v) + " below its top, so it could not be poured open at the top as one piece.";
+          return out;
+        }
+      }
+    }
+    out.valid = true;
+    out.note = "A along " + dirText(u) + " (" + num(out.aMm3) + " mm^3), then " + std::to_string(out.cores) + " side core(s) along " + dirText(v) + " (" + num(out.coreMm3) + " mm^3), then B along " +
+               dirText(out.b) + " (" + num(out.bMm3) + " mm^3); the pieces fill the mold, left each other free in finite steps up to " + num(0.5 * reach) +
+               " mm, and each core is flat-topped along its pull.";
+    return out;
+  } catch (const CodedError& error) {
+    if (isJobStop(error)) throw;
+    out.note = std::string("the geometry kernel could not evaluate the split: ") + error.what();
+    return out;
+  } catch (const std::bad_alloc&) {
+    throw;
+  } catch (const std::exception& error) {
+    out.note = std::string("the geometry kernel could not evaluate the split: ") + error.what();
+    return out;
+  }
+}
+
+}  // namespace craft

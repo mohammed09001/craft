@@ -198,6 +198,22 @@ class TstMasterTwoPart : public QObject {
     QVERIFY2(with.plan->masters[0].ventFeatureIds.size() >= 2, all.c_str());  // the inlet post and at least one vent post
     QCOMPARE(without.plan->masters[0].ventFeatureIds.size(), std::size_t{1});
   }
+  MeshPayload blockWithBlindHolesOnAdjacentFaces() {
+    SolidPtr part = engine_->box({{-15, -15, -15}, {15, 15, 15}});
+    part = engine_->subtract(part, engine_->cylinder(4, 14, 32, {1, 0, 0}, {4, -5, 0}));  // opens on +x
+    part = engine_->subtract(part, engine_->cylinder(4, 14, 32, {0, 1, 0}, {-5, 4, 0}));  // opens on +y
+    return engine_->meshFromSolid(part, {}, "block with two blind holes");
+  }
+  void refusal_aBlockWithBlindHolesOnTwoFacesNeedsASideCore() {
+    MeshPayload turned = blockWithBlindHolesOnAdjacentFaces();
+    rotate(turned, 0.3, -0.5, 0.8, 37);
+    for (const MeshPayload& block : {blockWithBlindHolesOnAdjacentFaces(), turned}) {
+      const MasterMoldOutcome o = planTwoPartMasters(*engine_, seedFor(block, "side core"));
+      QVERIFY2(!o.success(), "two halves cannot release this block");
+      QVERIFY2(o.failure.has_value() && o.failure->subcode == "needs_side_core", describe(o).c_str());
+      QVERIFY(o.failure->message.find("three-piece") != std::string::npos);
+    }
+  }
   void search_aRotatedMushroomIsStillFound() {
     MeshPayload m = lathe({{0, 0}, {5, 0}, {5, 20}, {15, 20}, {15, 28}, {0, 28}}, 48);
     rotate(m, 2, 1, 3, 53);
