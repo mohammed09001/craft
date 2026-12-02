@@ -183,6 +183,21 @@ class TstMasterTwoPart : public QObject {
         for (const double deg : innerWallTaperDeg(tool)) QVERIFY2(std::fabs(deg - profile.sideDraftDeg) < 0.1, (tool.name + " wall " + std::to_string(deg)).c_str());
     }
   }
+  void construction_aSecondPeakOfTheCavityGetsAnAirVent() {
+    // A bar with a dome at each end, the domes different heights: whichever the inlet takes, the other is a high point of its own.
+    const MeshPayload body = engine_->meshFromSolid(
+        engine_->unionOf({engine_->box({{-20, -12, 0}, {20, 12, 6}}), engine_->sphere(7, 48, {-11, -4, 6}), engine_->sphere(5, 48, {11, 4, 6})}), {}, "twin domes");
+    MasterProcessProfile none;
+    none.maxVents = 0;
+    const MasterMoldOutcome with = planTwoPartMasters(*engine_, seedFor(body, "vents")), without = planTwoPartMasters(*engine_, seedFor(body, "vents"), none);
+    QVERIFY2(with.success() && without.success(), describe(with).c_str());
+    verifyIndependently(body, with);
+    qInfo("vents: %s", with.plan->seam.description.c_str());
+    std::string all;
+    for (const std::string& w : with.plan->warnings) all += w + " | ";
+    QVERIFY2(with.plan->masters[0].ventFeatureIds.size() >= 2, all.c_str());  // the inlet post and at least one vent post
+    QCOMPARE(without.plan->masters[0].ventFeatureIds.size(), std::size_t{1});
+  }
   void search_aRotatedMushroomIsStillFound() {
     MeshPayload m = lathe({{0, 0}, {5, 0}, {5, 20}, {15, 20}, {15, 28}, {0, 28}}, 48);
     rotate(m, 2, 1, 3, 53);

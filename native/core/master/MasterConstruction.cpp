@@ -367,6 +367,41 @@ BuildResult buildCandidateUnguarded(IMeshGeometryEngine& engine, const MasterSee
     const double ax = inlet->x, ay = inlet->y, sprueRActual = inlet->radius;
     const SolidPtr sprue = engine.cylinder(sprueRActual, env.max.z - inlet->baseZ + 1.0, 32, {0, 0, 1}, {ax, ay, inlet->baseZ});
 
+    // Air vents: a narrow channel through half A over each other high point of the cavity, highest first. As for the inlet, the base disc lies wholly inside the
+    // product, so everything under the channel is product or channel and it can hold no hook; and nothing of the product may lie above the point, so the
+    // channel runs through mold only. A point too sharp or narrow for the disc is left unvented and reported.
+    std::vector<V3> highPoints = localCeilingMaxima(partMesh, {ax, ay, 0}, sprueRActual);
+    std::stable_sort(highPoints.begin(), highPoints.end(), [](const V3& a, const V3& b) { return a[2] > b[2]; });
+    std::vector<SolidPtr> vents;
+    std::vector<V3> vented;
+    int unvented = 0;
+    // None on an adaptive (thin-column) seam: those halves are fragile for the kernel, and one more subtraction left a knife-edge lens looping in a release sweep.
+    const double ventR = curved && cand.field->adaptive ? 0.0 : profile.ventRadiusMm;
+    for (const V3& top : highPoints) {
+      if (!(ventR > 0) || static_cast<int>(vents.size()) >= profile.maxVents) {
+        ++unvented;
+        continue;
+      }
+      throwIfCancelled(hooks);
+      if (std::hypot(top[0] - ax, top[1] - ay) <= sprueRActual + ventR + 1.0) continue;  // the inlet is within a millimetre: it serves this point
+      if (std::any_of(vented.begin(), vented.end(), [&](const V3& v) { return std::hypot(top[0] - v[0], top[1] - v[1]) <= 4 * ventR; })) continue;  // served by that vent
+      bool placed = false;
+      const SolidPtr above = engine.cylinder(ventR, env.max.z - top[2] + 1.0, 16, {0, 0, 1}, {top[0], top[1], top[2] + 1e-3});
+      if (engine.intersect(above, part)->isEmpty()) {
+        for (const double depth : {0.5, 1.0, 2.0, 4.0}) {
+          const double baseZ = top[2] - depth * ventR;
+          const SolidPtr slab = engine.cylinder(ventR, 0.2, 16, {0, 0, 1}, {top[0], top[1], baseZ});
+          const SolidPtr inside = engine.intersect(slab, part);
+          if (inside->isEmpty() || inside->volume() < 0.999 * slab->volume()) continue;
+          vents.push_back(engine.cylinder(ventR, env.max.z - baseZ + 1.0, 16, {0, 0, 1}, {top[0], top[1], baseZ}));
+          vented.push_back(top);
+          placed = true;
+          break;
+        }
+      }
+      if (!placed) ++unvented;
+    }
+
     // Registration keys in the flange: A carries male keys 1 and 2 and the socket for 3; B carries the complements. Keys and sockets taper toward the tip
     // by the draft angle, with the same radial clearance at every depth.
     const double inset = (wall + sideInset) / 2;  // the middle of the flange as it is at the parting face
@@ -394,6 +429,7 @@ BuildResult buildCandidateUnguarded(IMeshGeometryEngine& engine, const MasterSee
       return engine.solidFromMesh(m, toleranceMm, "Registration key");
     };
     wa = engine.subtract(wa, sprue);
+    for (const SolidPtr& vent : vents) wa = engine.subtract(wa, vent);
     // Under each key the seam may slope a little: the key stands from its lowest to its highest point (a flat seam is one value).
     std::pair<double, double> keyZ[3];
     for (int k = 0; k < 3; ++k) keyZ[k] = curved ? heightRange(*cand.field, keyXY[k][0], keyXY[k][1], keyR + clr + 0.5) : std::pair<double, double>{c, c};
@@ -608,7 +644,9 @@ BuildResult buildCandidateUnguarded(IMeshGeometryEngine& engine, const MasterSee
     // reproduction error of millimetres. Half A is pressed into half B by the input's own resolution for this measurement only.
     const SolidPtr assembled = engine.unionOf({engine.translate(wa, 0, 0, -2 * reachMm), wb});
     const SolidPtr recon = engine.intersect(engine.subtract(envBox, assembled), regionBox);
-    const SolidPtr reference = engine.intersect(engine.unionOf({part, sprue}), regionBox);
+    std::vector<SolidPtr> expected{part, sprue};
+    expected.insert(expected.end(), vents.begin(), vents.end());
+    const SolidPtr reference = engine.intersect(engine.unionOf(expected), regionBox);
     // The mismatched volume is A + B - 2 (A and B together): one Boolean instead of the two differences, which took 20 s of a 500,000-triangle plan.
     const SolidPtr both = engine.intersect(recon, reference);
     const double volumeOfBoth = both->isEmpty() ? 0.0 : both->volume();
@@ -638,6 +676,8 @@ BuildResult buildCandidateUnguarded(IMeshGeometryEngine& engine, const MasterSee
       tool.registrationFeatureIds = i == 0 ? std::vector<std::string>{"A:pit-key-1", "A:pit-key-2", "A:pin-key-3"} : std::vector<std::string>{"B:pin-key-1", "B:pin-key-2", "B:pit-key-3"};
       tool.ventFeatureIds = {i == 0 ? "A:inlet-post" : "B:none"};
       if (i == 1) tool.ventFeatureIds.clear();
+      if (i == 0)
+        for (std::size_t k = 0; k < vents.size(); ++k) tool.ventFeatureIds.push_back("A:vent-post-" + std::to_string(k + 1));
       VirtualWorkingHalf& half = plan.halves[static_cast<std::size_t>(i)];
       half.id = id;
       half.name = halves[i]->label;
@@ -733,9 +773,10 @@ BuildResult buildCandidateUnguarded(IMeshGeometryEngine& engine, const MasterSee
       }
       if (downArea > 1e-9) plan.warnings.push_back(std::string(masterToolName(static_cast<MasterToolId>(i))) + ": " + fmt(downArea) + " mm^2 of downward-facing surface above the print bed could trap air while filling.");
     }
-    const std::vector<V3> maxima = localCeilingMaxima(partMesh, {ax, ay, 0}, sprueRActual);
-    if (!maxima.empty())
-      plan.warnings.push_back(std::to_string(maxima.size()) + " local high point(s) of the product cavity are not served by the inlet; air could be trapped there during the final cast (add a vent).");
+    if (!vents.empty())
+      plan.warnings.push_back(std::to_string(vents.size()) + " air vent(s) of " + fmt(2 * ventR) + " mm diameter run through half A. Each leaves a thin stem on the cast product to trim, and a thin post on Master A that can break.");
+    if (unvented > 0)
+      plan.warnings.push_back(std::to_string(unvented) + " local high point(s) of the product cavity are served by neither the inlet nor a vent; air could be trapped there during the final cast.");
     if (straightened > 0)
       plan.residualUncertainty.push_back(std::to_string(straightened) + " vertex(es) of edges parallel to the pull within " + fmt(reachMm) + " mm (the input's own float32 resolution) were placed exactly parallel.");
     if (snapped > 0) plan.warnings.push_back(std::to_string(snapped) + " vertex(es) within " + fmt(reachMm) + " mm of the seam (the input's own float32 resolution) were placed exactly on it.");
@@ -744,7 +785,7 @@ BuildResult buildCandidateUnguarded(IMeshGeometryEngine& engine, const MasterSee
     plan.residualUncertainty = {
         "Digital validation only: shrinkage, adhesion, print quality, release-agent behaviour and material properties are not modelled.",
         "Release is verified for translation along one axis per half; other release motions were not searched.",
-        "Air entrapment is assessed geometrically (no fluid simulation); working-mold vents beyond the inlet are not generated.",
+        "Air entrapment is assessed geometrically (no fluid simulation); vents are placed over local high points only.",
         "The working-mold material, the master print material and the final cast material are three separate roles; none is assumed flexible."};
     if (curved && profile.sideDraftDeg > 0)
       plan.residualUncertainty.push_back("The mold block's outer sides are straight (no draft) on a curved parting surface.");

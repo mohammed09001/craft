@@ -206,6 +206,18 @@ Measured: 56/56 CTest; fixture outcomes unchanged; both 39-shape sets 32 success
 31.9 of 57.7 s (250k sphere), 1.6 of 4.5 s (wavy plate), 10.4 of 41.9 s (thin-rim lens); fixture suite plan time 911 to 1302 s. Those figures are with the check on every
 plan, which was not kept; with the decision above, flat-seam plans (pebble, sphere) pay nothing.
 
+## Addendum 8: air vents
+
+Each local high point of the cavity that the inlet does not serve gets a 2 mm channel through half A (`ventRadiusMm`, up to `maxVents` = 8, highest first,
+none within 4 radii of another). The channel's base disc must lie wholly inside the product and nothing of the product may lie above the point, so a channel
+runs through mold only and can hold no hook. Points that do not fit are counted and reported. The reproduction reference includes the vents.
+Not generated on adaptive (thin-column) seams: with vents there a knife-edge lens that succeeded stalled the kernel in a release sweep (reproduced), so they
+are left unvented and reported. Test: `construction_aSecondPeakOfTheCavityGetsAnAirVent`. The cast product carries a stem per vent to trim; the Master A post
+for a vent is 2 mm across and can break. Not physically tested; no fluid simulation.
+
+Measured: 55/56 CTest in the full run, the remaining one (the fixture suite) passing in a rerun under the stall watchdog (an earlier run of it ended in a
+9.7-hour `Timeout`, **inferred** to be the machine sleeping); 208 fixtures, 177 successes, same single miss; both 39-shape sets 32 successes, no false
+success; the drafted pebble kit's STL files are byte-identical. Planning time on the fixture suite 1269 to 1414 s (uncontrolled).
 ## 7. Reproducing
 
 ```powershell

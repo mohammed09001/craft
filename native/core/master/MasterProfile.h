@@ -15,6 +15,8 @@ struct MasterProcessProfile {
   std::string profileId = "rigidTwoPart";
   std::optional<double> workingWallMm;      // working-mold margin around the part (default: 15 % of the largest extent, clamped to 10..25)
   std::optional<double> sprueRadiusMm;      // final-cast inlet radius (default: 4 % of the largest extent, clamped to 3..8)
+  double ventRadiusMm = 1.0;                // air vents: channels through half A over the cavity's other high points (0: none)
+  int maxVents = 8;
   double masterWallMm = 4;                  // containment wall around the fill domain
   double masterBaseMm = 4;                  // minimum base thickness under the floor (raised to cover the key pits)
   double freeboardMm = 5;                   // open headspace above the fill level, inside the walls
