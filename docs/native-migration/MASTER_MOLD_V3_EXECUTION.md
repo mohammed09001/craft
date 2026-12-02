@@ -447,6 +447,10 @@ unchanged. 55/56 CTest in the full run, the one app-hover failure passed alone. 
 ## After close-out: three-piece molds (stage two)
 
 Acceptance rule 1 changed by the owner: A and B, plus up to three side cores. Built and verified for axis-aligned parts; a rotated part is refused. Step statuses unchanged.
+## After close-out: ledger re-scored (2026-12-02)
+
+Re-scored against the work since close-out (report addenda 1-19). Changed: 065 FAIL to PASS (vents). Notes updated, status unchanged: 049-055, 066, 075, 087, 097. Everything else is as at close-out. Counts: 55 FAIL, 43 PASS, 2 BLOCKED of 100 steps.
+
 ## Steps
 
 | ID | Status | Evidence, observation, next action |
@@ -487,14 +491,14 @@ Acceptance rule 1 changed by the owner: A and B, plus up to three side cores. Bu
 | 046 | FAIL | not started |
 | 047 | FAIL | hotspot located from stage traces and code reading (heap polygon per triangle and vertex); no instrumented profile of allocations or leaf counts. Done ahead of order, as the largest measured cost |
 | 048 | PASS | speed-up table above, identical outcomes. Limited: memory limit not enforced; seam algorithm itself unchanged |
-| 049-055 | FAIL | not started; **non-opposing release directions are not supported** |
+| 049-055 | FAIL | the ordered two-domain search (the directive's route to two halves that leave in different directions) is **not built**: a two-half mold still leaves both halves along one axis, and the census only says whether such a pair exists. What exists instead, by the owner's change of acceptance rule 1, is a three-piece mold (half A, up to three side cores, half B) for products whose two release directions are square to each other and whose faces are square to them, including turned ones (report addenda 9-19); it needs a third component, which the directive's 053 rejects. 049: the moved-apart overlap check on adaptive seams bounds one residual by amount (addendum 4); no general geometric bound. 054: each piece's own print orientation and inversion are planned and checked in the three-piece build. 055: no budget rebalancing; the side-core attempt has a 60 s and 24-pair cap |
 | 056 | FAIL | structured outcomes exist from earlier work; new subcodes not checked through worker and UI |
 | 057-061 | FAIL | not started |
 | 062 | PASS | ray prefilter, identical inlets, thin/small/tapered/rotated/organic fixtures including `no_inlet` cases. Limited: sites not ranked by wall thickness |
 | 063 | PASS | keys covered by single-body and release checks; one-way assembly control. Limited: fixed corner sites, zero draft |
 | 064 | PASS | verified existing: one body per master, matching fill volume, independent seating check |
-| 065 | FAIL | containment and trapped-pocket check on every master, with controls; vents not generated; volume conservation as before |
-| 066 | FAIL | closed manifold, printer volume, key draft, thickness and support warnings; walls not drafted, thickness and support only warned; one fixture regression (eighth round) |
+| 065 | PASS | containment and trapped-pocket check on every master, with controls; air vents generated for the high points of a two-part cavity the inlet does not serve (addendum 8, `construction_aSecondPeakOfTheCavityGetsAnAirVent`); fill volume checked against the piece within 1e-6 relative. Limited: no vents on adaptive seams (a kernel stall) or on three-piece molds (inlet only, said in the plan); no fluid simulation; not physically tested |
+| 066 | FAIL | closed manifold, printer volume, key draft, thickness and support warnings; the mold block's outer sides are now drafted 2 degrees on flat seams (addendum 6), curved seams and three-piece molds stay straight and say so; thickness and support are warnings, not checks; the eighth-round fixture regression is gone (fixtures unchanged) |
 | 067-068 | FAIL | not started |
 | 069 | PASS | continuous check with analytic controls, including an obstruction far along the motion and legal contact (fourth round). Limited: not wired into `MasterIndependentCheck`; no initial-overlap detection |
 | 070 | FAIL | thin-rim disagreement reproduced and explained (see 075); per-sweep faces and time traced; unions, intersections and per-sweep memory not counted |
@@ -502,7 +506,7 @@ Acceptance rule 1 changed by the owner: A and B, plus up to three side cores. Bu
 | 072 | FAIL | translation predicate with analytic cases and agreement with the sweep; initial overlap not handled |
 | 073 | FAIL | two bounded designs measured and rejected (fourth round) |
 | 074 | FAIL | not started |
-| 075 | FAIL | separate-body lumps now refused; owner kept the thin-column allowance (above), so lens #5 stays open; fused hook open |
+| 075 | FAIL | separate-body lumps refused; the thin-rim disagreement is resolved: lens #5 is no longer a false success (the moved-apart overlap check refuses it on that axis and it succeeds on another, addendum 4), with the allowance unchanged and that check no longer independent of the independent one; a sheet thinner than the contact limit in an obstacle no longer blocks a three-piece sweep (addendum 17). Fused hook still open; no new real thin-hook control |
 | 076-078 | FAIL | not started |
 | 079 | PASS | 1,076-sweep differential, one disagreement left open (fourth round) |
 | 080 | FAIL | the new verifier is not proven for the film rule, so it was not enabled; the performance gate is unmet |
@@ -512,7 +516,7 @@ Acceptance rule 1 changed by the owner: A and B, plus up to three side cores. Bu
 | 084 | FAIL | no cache added and per-job repetition not measured |
 | 085 | FAIL | measured only (table above); no layout change; time targets missed |
 | 086 | PASS | direction scan threaded, same result at 1/2/4. Limited: CPU seconds not recorded; Booleans serial |
-| 087 | FAIL | tests, fixtures and app bench pass, but the gate's "no false success" is not met while lens #5 passes |
+| 087 | FAIL | no false success in the 208 fixtures or in either 39-shape set, and the three-piece plans are read back in single precision before they are delivered (addendum 17), so that part of the gate is met; not met: the memory limit is not enforced (048), GPU use is not measured, the UI preview and export of a three-piece plan were checked by tests and the package smoke test, not by a manual session |
 | 088 | PASS | moved, not rewritten; builds; identical fixture results. Limited: one move, not one build per module |
 | 089 | FAIL | dead helpers and switch removed; the owner keeps the piece planner, which only tests call |
 | 090 | PASS | verified existing: app smoke runs and workflow tests (two masters, no cut state), direct Mold suites pass. Limited: no manual UI session |
@@ -522,7 +526,7 @@ Acceptance rule 1 changed by the owner: A and B, plus up to three side cores. Bu
 | 094 | PASS | every open entry reviewed and left explicitly open in the table and report section 6. Limited: no further repair attempted (close-out) |
 | 095 | PASS | planner frozen, fresh seeded holdout, every outcome reported. Limited: 39 shapes, no thin-column family |
 | 096 | FAIL | wall, CPU, peak memory and threads over three runs; no Boolean counts, stage table, process-tree or GPU figures; n too small for percentiles |
-| 097 | PASS | 56/56 CTest, package and install verification. Disclosed: campaign entry skips, two reported (not asserted) fixture misses, one earlier unexplained failure, MSI installer not run |
+| 097 | PASS | 56/56 CTest, package and install verification (re-run on commit `8c6ffc4`: 56/56, package built and its install checks passed). Disclosed: campaign entry skips, two reported (not asserted) fixture misses, one earlier unexplained failure, two window-focus smoke tests that failed once in a full run and passed alone, MSI installer not run |
 | 098 | PASS | review in report section 5; physical test NOT RUN |
 | 099 | PASS | `MASTER_MOLD_V3_REPORT.md` |
 | 100 | PASS | delivered with status PARTIAL; gaps and commands in the report |

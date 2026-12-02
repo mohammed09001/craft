@@ -107,6 +107,8 @@ a separate script (it does not test self-intersection).
 - **Kernel stall** (any geometry change can move it to another part).
 - **Boat** (needs a mesh arrangement: new algorithm or library). **Single-triangle holes** are refused, pending a decision.
 - Vents; draft on containment walls; caching; large-model speed and memory; piece planner removal.
+
+**Update, 2 Dec 2026:** vents (two-part, addendum 8), drafted outer sides on flat seams (addendum 6) and three-piece molds with side cores for products whose two directions are square (addenda 9-19) have been done since this list was written; the ledger has been re-scored (65 now PASS, 43 PASS in all). Still open: the ordered two-domain search of steps 050-053 in the form the directive asks for (two connected halves, no third component), steps 029 and 030 (owner decisions), caching, large-model speed and memory, piece planner removal, curved-seam draft, thickness and support as checks, and physical validation.
 - Physical validation.
 
 **Proposals, not done:** print and cast the kit before further geometry work; draft the containment walls; investigate why the planner misses the cup and
