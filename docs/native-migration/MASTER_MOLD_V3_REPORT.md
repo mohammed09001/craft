@@ -313,6 +313,22 @@ refused as `needs_side_core`. Test: `construction_aRotatedBlockGetsPastTheSplitI
 those refusals take 5 to 19 s instead of 12 to 97 s. 56/56 CTest in the full run apart from two window-focus smoke tests that passed on rerun; 208 fixtures unchanged.
 
 **Not done:** the slivers in piece B (a construction of B that does not triangulate the slab by its shadows, or a repair of slivers that keeps the volume).
+## Addendum 14: Master B of the rotated block, investigated and not fixed (no code kept)
+
+Experiments saved as `LOG\master-b-experiments.patch`, backed out; the source is as committed in `846cfb5`.
+
+**Measured on piece B** (the piece whose master fails; the rotated block, pull frame): 488 triangles in 28 planes, one plane holding 222 triangles (759 mm^2) and
+another 165 (459 mm^2); the smallest triangle is **1.2e-17 mm^2** and the shortest edge 3.5e-10 mm. They are needles of no width, not short edges. Piece B passes the
+closed-manifold check (vertices are welded only when exactly equal) and the master built from it carries two edges used twice the same way at three heights
+(also found in the piece itself when edges are compared to 1e-7). B is not the plain slab its volume (9,000 mm^3) suggests.
+
+**Tried, none worked:** a weld of vertices closer than 1 um (changed the volume by 153.8 mm^3, refused); the kernel's merge distance at 1 nm to 100 nm (488 to 482
+triangles, still needles); collapsing edges shorter than 10 nm (needles are long, not short); the kernel's simplify at 0.1 nm to 100 nm (488 to 480); subtracting
+the head space from the master one body at a time instead of as a union; standing the head proud of the tool's top; an exact half-turn for the print frame.
+
+**So:** the needles come from how the shadow Booleans cut B's contact surface, and no cleanup of the finished mesh at a safe tolerance removes them. A construction
+of B that does not difference shadows (for example extruding only the product's lowest visible faces down to the floor, which needs a visibility test per face) is
+what is left to try. The diagnostics that reported this (edges used twice the same way, planes holding the triangles) are in the saved patch, not in the source.
 ## 7. Reproducing
 
 ```powershell
