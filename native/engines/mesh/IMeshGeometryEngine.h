@@ -44,6 +44,11 @@ class IMeshGeometryEngine {
   /// Stable implementation label recorded in results (e.g. "manifold-cpp-3.5.1").
   virtual std::string implementation() const = 0;
 
+  /// An engine of the same kernel that keeps double-precision coordinates instead of the reference's single precision, or null when there is none. Solids of one
+  /// engine cannot be used with the other. For constructions where faces that should coincide must do so exactly (the shadow split of a three-piece mold): in
+  /// single precision a rotated part's faces are a millionth of a millimetre apart and leave sheets of no volume.
+  virtual std::unique_ptr<IMeshGeometryEngine> makePreciseTwin() const { return nullptr; }
+
   /// Welds within `tolerance` and builds a solid. Throws craft::CodedError
   /// ("mesh_not_manifold" etc.) when the mesh is not a valid closed solid.
   virtual SolidPtr solidFromMesh(const MeshPayload& mesh, double tolerance,

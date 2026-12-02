@@ -622,6 +622,10 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
         std::fabs(coverage.best.first.x * coverage.best.second.x + coverage.best.first.y * coverage.best.second.y + coverage.best.first.z * coverage.best.second.z) < 0.99) {
       emit("choosing_seam", "testing a three-piece split with a side core");
       const double moldMargin = workingWallFor(profile, pullTriangles(seed.sourceMesh.positions, seed.sourceMesh.indices, frameForAxis({0, 0, 1})).bounds);
+      // The shadow split needs faces that should coincide to do so exactly, which the reference's single-precision kernel cannot give for a rotated part: the
+      // analysis and the build run on a double-precision twin of the engine (every other plan stays on the engine given).
+      const std::unique_ptr<IMeshGeometryEngine> twin = engine.makePreciseTwin();
+      IMeshGeometryEngine& exact = twin ? *twin : engine;
       SideCoreSplit split;
       std::string tried;
       // The directions to pair: the census pair, then the product's own flat-face directions and principal axes (holes are mostly drilled square to a flat face
@@ -647,7 +651,7 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
           for (const double sense : {1.0, -1.0}) {
             if (split.valid || halfAFails || attempts >= 24 || elapsed() - sideCoreStart > 60000) break;
             ++attempts;
-            split = analyzeSideCore(engine, seed.sourceMesh.positions, seed.sourceMesh.indices, moldMargin, policy.booleanToleranceMm, distinct[i], {sense * distinct[j].x, sense * distinct[j].y, sense * distinct[j].z}, hooks);
+            split = analyzeSideCore(exact, seed.sourceMesh.positions, seed.sourceMesh.indices, moldMargin, policy.booleanToleranceMm, distinct[i], {sense * distinct[j].x, sense * distinct[j].y, sense * distinct[j].z}, hooks);
             if (!split.valid && tried.size() < 700) tried += (tried.empty() ? "" : " | ") + split.note;
             halfAFails = !split.valid && split.note.rfind("half A does not leave", 0) == 0;
           }
@@ -656,7 +660,7 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
       if (!split.valid) tried = std::to_string(attempts) + " direction pair(s) tried: " + tried;
       if (split.valid && profile.allowSideCores) {
         emit("choosing_seam", "building the three-piece mold");
-        BuildResult built = buildThreePiece(engine, seed, profile, toV3(split.a), toV3(split.core), policy.booleanToleranceMm, planeTol, hooks, emit);
+        BuildResult built = buildThreePiece(exact, seed, profile, toV3(split.a), toV3(split.core), policy.booleanToleranceMm, planeTol, hooks, emit);
         searchLog.push_back("three-piece mold: " + split.note + " -> " + (built.plan ? std::string("success") : built.failure ? std::string(masterOutcomeCodeName(built.failure->code)) + "/" + built.failure->subcode + ": " + built.failure->message.substr(0, 200) : std::string("no result")));
         if (built.plan) {
           emit("finalizing", "publishing the masters");

@@ -829,6 +829,57 @@ BuildResult buildCandidate(IMeshGeometryEngine& engine, const MasterSeedSnapshot
 }
 
 
+
+/// Where edges are used twice in the same direction (two faces on one surface wound alike): up to four midpoints, for a failure message.
+std::string sameDirectionEdges(const MeshPayload& m) {
+  std::map<std::array<std::int64_t, 6>, int> used;
+  std::vector<std::string> where;
+  const auto key = [&](std::size_t v) { return std::array<std::int64_t, 3>{std::llround(m.positions[3 * v] * 1e7), std::llround(m.positions[3 * v + 1] * 1e7), std::llround(m.positions[3 * v + 2] * 1e7)}; };
+  for (std::size_t t = 0; t < m.triangleCount(); ++t)
+    for (std::size_t k = 0; k < 3; ++k) {
+      const std::size_t a = m.indices[3 * t + k], b = m.indices[3 * t + (k + 1) % 3];
+      const auto ka = key(a), kb = key(b);
+      if (++used[{ka[0], ka[1], ka[2], kb[0], kb[1], kb[2]}] == 2 && where.size() < 4)
+        where.push_back("(" + fmt(0.5 * (m.positions[3 * a] + m.positions[3 * b])) + ", " + fmt(0.5 * (m.positions[3 * a + 1] + m.positions[3 * b + 1])) + ", " + fmt(0.5 * (m.positions[3 * a + 2] + m.positions[3 * b + 2])) + ")");
+    }
+  std::string out;
+  for (const std::string& w : where) out += (out.empty() ? "" : " ") + w;
+  return out.empty() ? std::string("none") : out;
+}
+
+/// Of the edges used by more than two triangles, how many hold two triangles lying on top of each other and facing opposite ways (a fin of no thickness), and how the
+/// edge's triangles are shared out: for the failure message of a piece that touches itself.
+std::string finReport(const MeshPayload& m) {
+  std::map<std::pair<std::uint32_t, std::uint32_t>, std::vector<std::size_t>> edges;
+  std::map<std::tuple<double, double, double>, std::uint32_t> ids;
+  std::vector<std::uint32_t> canon(m.vertexCount());
+  for (std::size_t v = 0; v < m.vertexCount(); ++v) canon[v] = ids.emplace(std::make_tuple(m.positions[3 * v], m.positions[3 * v + 1], m.positions[3 * v + 2]), static_cast<std::uint32_t>(ids.size())).first->second;
+  for (std::size_t t = 0; t < m.triangleCount(); ++t)
+    for (int k = 0; k < 3; ++k) {
+      std::uint32_t a = canon[m.indices[3 * t + static_cast<std::size_t>(k)]], b = canon[m.indices[3 * t + static_cast<std::size_t>((k + 1) % 3)]];
+      if (a > b) std::swap(a, b);
+      edges[{a, b}].push_back(t);
+    }
+  const auto normalOf = [&](std::size_t t) {
+    V3 q[3];
+    for (std::size_t k = 0; k < 3; ++k) {
+      const std::size_t vi = m.indices[3 * t + k];
+      q[k] = {m.positions[3 * vi], m.positions[3 * vi + 1], m.positions[3 * vi + 2]};
+    }
+    return unit(cross(sub(q[1], q[0]), sub(q[2], q[0])));
+  };
+  int shared = 0, withFin = 0;
+  for (const auto& [edge, tris] : edges) {
+    if (tris.size() <= 2) continue;
+    ++shared;
+    bool fin = false;
+    for (std::size_t i = 0; i < tris.size() && !fin; ++i)
+      for (std::size_t j = i + 1; j < tris.size() && !fin; ++j) fin = dot(normalOf(tris[i]), normalOf(tris[j])) < -0.999;
+    if (fin) ++withFin;
+  }
+  return std::to_string(shared) + " edge(s) shared by more than two triangles, " + std::to_string(withFin) + " of them with two triangles lying on each other facing opposite ways";
+}
+
 /// The three-piece build: see MasterConstruction.h.
 BuildResult buildThreePieceUnguarded(IMeshGeometryEngine& engine, const MasterSeedSnapshot& seed, const MasterProcessProfile& profile, const V3& u, const V3& vModel, double toleranceMm,
                                      double reachMm, const MasterMoldEngineHooks& hooks, const std::function<void(const char*, const std::string&)>& emit) {
@@ -850,14 +901,6 @@ BuildResult buildThreePieceUnguarded(IMeshGeometryEngine& engine, const MasterSe
     // ---- the pieces: A sees out along +u, B along -u, the cores along neither ----
     throwIfCancelled(hooks);
     emit("building_working_halves", "splitting the mold into three pieces around the product");
-    const ShadowSplit split = splitByShadows(engine, part, partMesh, envBox, Point3{0, 0, 1}, toleranceMm, hooks);
-    std::vector<SolidPtr> coreBodies;
-    const double moldVolume = split.mold->isEmpty() ? 0.0 : split.mold->volume();
-    for (const SolidPtr& piece : engine.decompose(split.core))
-      if (!piece->isEmpty() && piece->volume() >= 1e-3 + 1e-5 * moldVolume) coreBodies.push_back(piece);
-    if (coreBodies.empty() || coreBodies.size() > static_cast<std::size_t>(kMaxMasterTools - kMasterToolCount))
-      return {std::nullopt, failureOf(MasterOutcomeCode::ConstructionFailure, MasterReleaseStage::None, "the mold splits into " + std::to_string(coreBodies.size()) + " side core(s); a plan holds one to " + std::to_string(kMaxMasterTools - kMasterToolCount) + ".", {}, "side_cores")};
-
     // The final-cast inlet runs up through half A, from a disc wholly inside the product.
     double apexZ = -kInf;
     for (std::size_t i = 0; i < partMesh.vertexCount(); ++i) apexZ = std::max(apexZ, partMesh.positions[3 * i + 2]);
@@ -872,18 +915,54 @@ BuildResult buildThreePieceUnguarded(IMeshGeometryEngine& engine, const MasterSe
       Affine toPrint;
     };
     std::vector<Piece> pieces;
-    pieces.push_back({{"Working half A", engine.subtract(split.a, sprue), {}, {}}, {0, 0, 1}, MasterToolId::A, {}});
-    pieces.push_back({{"Working half B", split.b, {}, {}}, {0, 0, -1}, MasterToolId::B, {}});
-    for (std::size_t k = 0; k < coreBodies.size(); ++k)
-      pieces.push_back({{std::string("Working half ") + masterToolLetter(static_cast<MasterToolId>(2 + k)) + " (side core)", coreBodies[k], {}, {}}, vPull, static_cast<MasterToolId>(2 + k), {}});
-    for (Piece& p : pieces) {
-      if (p.g.solid->isEmpty()) return {std::nullopt, failureOf(MasterOutcomeCode::ConstructionFailure, MasterReleaseStage::None, p.g.label + " is empty.", {}, "not_single_closed_solid")};
-      p.g.mesh = exportMesh(engine, p.g.solid, p.g.label.c_str());
-      p.g.facts = analyzeSolidBody(p.g.mesh);
-      if (p.g.facts.componentCount != 1 || !p.g.facts.watertight || !p.g.facts.manifold || !(p.g.facts.volumeMm3 > 0))
-        return {std::nullopt, failureOf(MasterOutcomeCode::ConstructionFailure, MasterReleaseStage::None,
-                                        p.g.label + " is not a single closed solid (" + factsText(p.g.mesh) + "); " + bodyVolumes(p.g.mesh) + (pinchEdges(p.g.mesh).find("0 pinched") == 0 ? "" : "; " + pinchEdges(p.g.mesh)) + ".", {}, "not_single_closed_solid")};
+    // How close to parallel to the pull a face must be to count as parallel depends on how far the input's rounding left it from exact. The split is tried with the
+    // input's own resolution first and then with more generous ones, taking the first that leaves every piece one clean closed solid; whatever it gives is then
+    // verified in full below.
+    std::optional<MasterFailure> pieceFailure;
+    ShadowSplit split;
+    for (const double multiple : {1.0, 3.0, 10.0, 30.0}) {
+      pieceFailure.reset();
+      pieces.clear();
+      split = splitByShadows(engine, part, partMesh, envBox, Point3{0, 0, 1}, toleranceMm, multiple * reachMm, hooks);
+      const double moldVolume = split.mold->isEmpty() ? 0.0 : split.mold->volume();
+      // The Booleans leave specks of no volume beside the real bodies; a piece is its real bodies only.
+      const auto realBodies = [&](const SolidPtr& solid) {
+        std::vector<SolidPtr> real;
+        if (solid->isEmpty()) return real;
+        for (const SolidPtr& body : engine.decompose(solid))
+          if (!body->isEmpty() && std::fabs(body->volume()) >= 1e-3 + 1e-5 * moldVolume) real.push_back(body);
+        return real;
+      };
+      const std::vector<SolidPtr> coreBodies = realBodies(split.core);
+      if (coreBodies.empty() || coreBodies.size() > static_cast<std::size_t>(kMaxMasterTools - kMasterToolCount)) {
+        pieceFailure = failureOf(MasterOutcomeCode::ConstructionFailure, MasterReleaseStage::None, "the mold splits into " + std::to_string(coreBodies.size()) + " side core(s); a plan holds one to " + std::to_string(kMaxMasterTools - kMasterToolCount) + ".", {}, "side_cores");
+        continue;
+      }
+      const std::vector<SolidPtr> halfA = realBodies(engine.subtract(split.a, sprue)), halfB = realBodies(split.b);
+      if (halfA.size() != 1 || halfB.size() != 1) {
+        pieceFailure = failureOf(MasterOutcomeCode::ConstructionFailure, MasterReleaseStage::None,
+                                 "half A is in " + std::to_string(halfA.size()) + " piece(s) and half B in " + std::to_string(halfB.size()) + "; each must be one body.", {}, "not_single_closed_solid");
+        continue;
+      }
+      pieces.push_back({{"Working half A", halfA.front(), {}, {}}, {0, 0, 1}, MasterToolId::A, {}});
+      pieces.push_back({{"Working half B", halfB.front(), {}, {}}, {0, 0, -1}, MasterToolId::B, {}});
+      for (std::size_t k = 0; k < coreBodies.size(); ++k)
+        pieces.push_back({{std::string("Working half ") + masterToolLetter(static_cast<MasterToolId>(2 + k)) + " (side core)", coreBodies[k], {}, {}}, vPull, static_cast<MasterToolId>(2 + k), {}});
+      for (Piece& p : pieces) {
+        p.g.mesh = exportMesh(engine, p.g.solid, p.g.label.c_str());
+        p.g.facts = analyzeSolidBody(p.g.mesh);
+        const bool clean = p.g.facts.componentCount == 1 && p.g.facts.watertight && p.g.facts.manifold && p.g.facts.volumeMm3 > 0;
+        if (!clean) {
+          p.g.mesh = exportMesh(engine, p.g.solid, p.g.label.c_str());
+          p.g.facts = analyzeSolidBody(p.g.mesh);
+          pieceFailure = failureOf(MasterOutcomeCode::ConstructionFailure, MasterReleaseStage::None,
+                                   p.g.label + " is not a single closed solid (" + factsText(p.g.mesh) + "); " + bodyVolumes(p.g.mesh) + (pinchEdges(p.g.mesh).find("0 pinched") == 0 ? "" : "; " + pinchEdges(p.g.mesh)) + "; " + finReport(p.g.mesh) + ".", {}, "not_single_closed_solid");
+          break;
+        }
+      }
+      if (!pieceFailure) break;
     }
+    if (pieceFailure) return {std::nullopt, *pieceFailure};
 
     // ---- masters: each piece stands in its own print frame with the end it leaves by facing up ----
     throwIfCancelled(hooks);
@@ -896,7 +975,11 @@ BuildResult buildThreePieceUnguarded(IMeshGeometryEngine& engine, const MasterSe
     };
     std::vector<MasterBuild> builds;
     for (Piece& p : pieces) {
+      // A piece that leaves along +z stands as it is; one that leaves along -z is turned half a turn about X with exact signs, as in the two-part build: a general
+      // rotation leaves its top face a hair off level, and the headspace box on it then leaves a sheet of no thickness.
       Affine rot = fromFrame(frameForAxis(p.dir));
+      if (p.dir[0] == 0 && p.dir[1] == 0 && p.dir[2] == 1) rot.m = {1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0};
+      if (p.dir[0] == 0 && p.dir[1] == 0 && p.dir[2] == -1) rot.m = {1, 0, 0, 0, -1, 0, 0, 0, -1, 0, 0, 0};
       rot.m[11] += baseT - engine.transform(p.g.solid, rot.m)->bounds().min.z;  // the lowest point stands on the base
       p.toPrint = rot;
       MasterBuild m;
@@ -906,9 +989,37 @@ BuildResult buildThreePieceUnguarded(IMeshGeometryEngine& engine, const MasterSe
       const Bounds3 pour = m.pourHalf->bounds();  // the headspace box takes its extents from the half itself so that their faces coincide exactly (see invert in buildCandidate)
       m.fillTop = pour.max.z;
       const Bounds3 tool = boundsFromCorners(pour.min.x - mw, pour.min.y - mw, 0, pour.max.x + mw, pour.max.y + mw, m.fillTop + free);
-      const SolidPtr head = engine.box(boundsFromCorners(pour.min.x, pour.min.y, m.fillTop, pour.max.x, pour.max.y, m.fillTop + free));
-      m.headVolume = head->volume();
-      m.solid = engine.subtract(engine.box(tool), engine.unionOf({m.pourHalf, head}));
+      // The headspace stands on the piece's own top face, the face pushed up by the freeboard: the same outline and the same vertices, so the two meet exactly. (A
+      // box over the bounding rectangle does for a piece whose top fills the rectangle, but B's top is a rotated square and the core's a disc, and the box's edges
+      // then touch the piece's corners.)
+      std::vector<SolidPtr> columns;
+      // The faces the headspace stands on: first those exactly at the top and facing up; if there are none (a core's cap, tilted by the rounding of its fitted pull),
+      // those within 10 micrometres of it that are level to a hundredth of a degree, with a head that stands a little proud of the tool's top so that no lid of no
+      // thickness is left over the opening.
+      for (const bool loose : {false, true}) {
+        if (!columns.empty()) break;
+        double lowestTop = kInf;
+        for (std::size_t i = 0; i < m.pourHalfMesh.vertexCount(); ++i)
+          if (m.pourHalfMesh.positions[3 * i + 2] >= m.fillTop - 0.01) lowestTop = std::min(lowestTop, m.pourHalfMesh.positions[3 * i + 2]);
+        const double headHeight = free + (loose ? 0.1 : 0.0);
+        for (std::size_t t = 0; t < m.pourHalfMesh.triangleCount(); ++t) {
+          V3 q[3];
+          bool top = true;
+          for (std::size_t k = 0; k < 3; ++k) {
+            const std::size_t vi = m.pourHalfMesh.indices[3 * t + k];
+            q[k] = {m.pourHalfMesh.positions[3 * vi], m.pourHalfMesh.positions[3 * vi + 1], m.pourHalfMesh.positions[3 * vi + 2]};
+            top = top && q[k][2] >= (loose ? m.fillTop - 0.01 : m.fillTop - 1e-9 * std::max(1.0, std::fabs(m.fillTop)));
+          }
+          const V3 faceNormal = unit(cross(sub(q[1], q[0]), sub(q[2], q[0])));
+          if (top && (loose ? faceNormal[2] > 0.9999 : faceNormal[2] > 0)) columns.push_back(engine.solidFromMesh(prismMesh(q[0], q[1], q[2], {0, 0, headHeight}), toleranceMm, "Headspace"));
+        }
+        (void)lowestTop;
+      }
+      if (columns.empty()) return {std::nullopt, failureOf(MasterOutcomeCode::ConstructionFailure, MasterReleaseStage::None, std::string(name) + ": the piece has no flat top face to stand the headspace on.", {}, "no_top_face")};
+      const SolidPtr head = engine.unionOf(columns);
+      const SolidPtr insideTool = engine.intersect(head, engine.box(tool));
+      m.headVolume = insideTool->isEmpty() ? 0.0 : insideTool->volume();
+      m.solid = engine.subtract(engine.subtract(engine.box(tool), m.pourHalf), head);  // one after the other: no union of two bodies with coplanar sides
       m.mesh = exportMesh(engine, m.solid, name.c_str());
       m.facts = analyzeSolidBody(m.mesh);
       m.fillVolume = engine.box(tool)->volume() - m.facts.volumeMm3 - m.headVolume;
@@ -919,7 +1030,7 @@ BuildResult buildThreePieceUnguarded(IMeshGeometryEngine& engine, const MasterSe
       const MasterBuild& m = builds[i];
       const std::string tool = masterToolName(pieces[i].id);
       if (m.facts.componentCount != 1 || !m.facts.watertight || !m.facts.manifold || !(m.facts.volumeMm3 > 0))
-        return {std::nullopt, failureOf(MasterOutcomeCode::ConstructionFailure, MasterReleaseStage::None, tool + " is not a single closed printable solid (" + factsText(m.mesh) + "); " + bodyVolumes(m.mesh) + ".", {}, "not_single_closed_solid")};
+        return {std::nullopt, failureOf(MasterOutcomeCode::ConstructionFailure, MasterReleaseStage::None, tool + " is not a single closed printable solid (" + factsText(m.mesh) + "); " + bodyVolumes(m.mesh) + "; edges used twice the same way at " + sameDirectionEdges(m.mesh) + " [in the piece itself: " + sameDirectionEdges(pieces[i].g.mesh) + "; in the piece as poured: " + sameDirectionEdges(m.pourHalfMesh) + "]; the piece's top is at z " + fmt(m.fillTop) + ", the tool's top at z " + fmt(m.facts.bounds.max.z) + ".", {}, "not_single_closed_solid")};
       const double expected = pieces[i].g.facts.volumeMm3;
       if (std::fabs(m.fillVolume - expected) > 1e-6 * expected + 1e-6)
         return {std::nullopt, failureOf(MasterOutcomeCode::InternalError, MasterReleaseStage::None, tool + ": the fill domain reconstructed from the master (" + fmt(m.fillVolume) + " mm^3) does not match its piece (" + fmt(expected) + " mm^3).")};

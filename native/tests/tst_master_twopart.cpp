@@ -29,6 +29,8 @@
 #include "master/MasterTwoPart.h"
 #include "master/MeshRepair.h"
 #include "master/TriangleIntersection.h"
+#include "master/PlannerCommon.h"
+#include "master/MasterSideCore.h"
 
 using namespace craft;
 
@@ -227,6 +229,21 @@ class TstMasterTwoPart : public QObject {
       QVERIFY2(o.failure.has_value() && o.failure->subcode == "needs_side_core", describe(o).c_str());
       QVERIFY(o.failure->message.find("three-piece") != std::string::npos);
     }
+  }
+  void construction_aRotatedBlockGetsPastTheSplitIntoCleanPieces() {
+    // The pieces are the direct overlaps of the two shadows, on the double-precision engine, so that the core no longer carries the fins of no thickness that its
+    // remainder form always had. A rotated block still does not get a mold (a printed master B keeps two bad edges), but the failure now comes at that master, never
+    // at a piece: its message names a Master and not a Working half.
+    MeshPayload turned = blockWithBlindHolesOnAdjacentFaces();
+    rotate(turned, 0.3, -0.5, 0.8, 37);
+    const MasterMoldOutcome o = planTwoPartMasters(*engine_, seedFor(turned, "clean pieces"));
+    if (o.success()) {
+      verifyIndependently(turned, o);
+      return;
+    }
+    QVERIFY2(o.failure.has_value(), describe(o).c_str());
+    const std::string& text = o.failure->message;
+    QVERIFY2(text.find("could not be built") == std::string::npos || text.find("Working half") == std::string::npos, text.c_str());
   }
   void export_aThreePieceMoldWritesEveryMaster() {
     const MasterMoldOutcome o = planTwoPartMasters(*engine_, seedFor(blockWithBlindHolesOnAdjacentFaces(), "export three"));

@@ -85,7 +85,7 @@ Point3 alignedToParallelWalls(const std::vector<float>& positions, const std::ve
 }  // namespace
 
 ShadowSplit splitByShadows(IMeshGeometryEngine& engine, const SolidPtr& part, const MeshPayload& partMesh, const SolidPtr& env, const Point3& uDir, double toleranceMm,
-                           const MasterMoldEngineHooks& hooks) {
+                           double resolutionMm, const MasterMoldEngineHooks& hooks) {
   ShadowSplit out;
   const Bounds3 eb = env->bounds();
   out.reach = 2 * std::sqrt((eb.max.x - eb.min.x) * (eb.max.x - eb.min.x) + (eb.max.y - eb.min.y) * (eb.max.y - eb.min.y) + (eb.max.z - eb.min.z) * (eb.max.z - eb.min.z));
@@ -102,19 +102,24 @@ ShadowSplit splitByShadows(IMeshGeometryEngine& engine, const SolidPtr& part, co
       }
       const V3 n = cross(sub(q[1], q[0]), sub(q[2], q[0]));
       const double len = norm(n);
-      if (!(len > 1e-12) || std::fabs(dot(n, d)) < 1e-6 * len) continue;
+      // A face that runs along d to within the input's own resolution across its own size is parallel: its prism would be a sliver the kernel cannot hold,
+      // and the sweep that follows treats the face as sliding contact in any case.
+      const double longest = std::max({norm(sub(q[1], q[0])), norm(sub(q[2], q[1])), norm(sub(q[0], q[2]))});
+      if (!(len > 1e-12) || std::fabs(dot(n, d)) / len * longest <= 2 * resolutionMm) continue;
       prisms.push_back(engine.solidFromMesh(prismMesh(q[0], q[1], q[2], {d[0] * out.reach, d[1] * out.reach, d[2] * out.reach}), toleranceMm, "Shadow prism"));
     }
     return engine.unionOf(prisms);
   };
   const V3 up{uDir.x, uDir.y, uDir.z}, down{-uDir.x, -uDir.y, -uDir.z};
   out.mold = engine.subtract(env, part);
-  const SolidPtr facing = swept(down);  // product on the +u side of these points
-  const SolidPtr behind = swept(up);    // product on the -u side of these points
-  out.a = engine.subtract(out.mold, facing);
-  const SolidPtr hidden = engine.subtract(engine.intersect(env, facing), part);
-  out.b = engine.subtract(hidden, behind);
-  out.core = engine.subtract(hidden, out.b);
+  const SolidPtr facing = swept(down);  // product on the +u side of these points, and the product itself
+  const SolidPtr behind = swept(up);    // product on the -u side of these points, and the product itself
+  // Each shadow contains the product, so the product is never subtracted separately: a second cut along the same faces is how a Boolean leaves fins of no
+  // thickness. A sees out along +u (outside the shadow facing it), B is inside that shadow but outside the one behind it, the core is inside both.
+  const SolidPtr inFacing = engine.intersect(env, facing);
+  out.a = engine.subtract(env, facing);
+  out.b = engine.subtract(inFacing, behind);
+  out.core = engine.subtract(engine.intersect(inFacing, behind), part);
   return out;
 }
 
@@ -134,7 +139,7 @@ SideCoreSplit analyzeSideCore(IMeshGeometryEngine& engine, const std::vector<flo
     const Bounds3 pb = part->bounds();
     const SolidPtr env = engine.box(boundsFromCorners(pb.min.x - margin, pb.min.y - margin, pb.min.z - margin, pb.max.x + margin, pb.max.y + margin, pb.max.z + margin));
     const MeshPayload partMesh = exportMesh(engine, part, "Product");
-    const ShadowSplit split = splitByShadows(engine, part, partMesh, env, u, toleranceMm, hooks);
+    const ShadowSplit split = splitByShadows(engine, part, partMesh, env, u, toleranceMm, inputResolution(buildTriSet(positions, indices)), hooks);
     const V3 up{u.x, u.y, u.z}, side{v.x, v.y, v.z}, down{-u.x, -u.y, -u.z};
     const double reach = split.reach;
     const SolidPtr &mold = split.mold, &a = split.a, &b = split.b, &core = split.core;

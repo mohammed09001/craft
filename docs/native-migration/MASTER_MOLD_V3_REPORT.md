@@ -292,6 +292,27 @@ arbitrary rotation. The experiments are saved as `LOGotated-case-experiments.pa
 **So:** with A and B clean the remaining blocker is the fin geometry at the core's mouth, where the core, half A and the product's face meet. A different construction
 of the core (not as a Boolean remainder), or a mesh-level repair that removes fins that are not identical triangle pairs, is needed. Not started. Rotated parts stay
 refused as `needs_side_core`.
+## Addendum 13: the fins of the side core, fixed at their source; the rotated block still not built
+
+**Cause of the fins (found, not guessed):** the core was computed as `hidden - B` with `B = hidden - behind`: a body subtracted from a body whose faces are exactly its
+own, and `behind` (the product swept along +u) already contains the product, so subtracting the product separately cuts the same faces twice. Both leave
+zero-thickness fins.
+
+**Change:** each shadow contains the product, so A = envelope - facing, B = (envelope n facing) - behind, core = (envelope n facing n behind) - product: no second cut
+and no remainder. The three-piece build runs on a double-precision twin of the kernel (`IMeshGeometryEngine::makePreciseTwin`; the engine given to every other plan is
+unchanged), keeps each piece's real bodies only (the Booleans leave specks of no volume beside them), tries the parallel cutoff at 1, 3, 10 and 30 times the input's
+resolution and keeps the first that gives clean pieces, and stands each master's head space on its piece's own top face (not on a box over the bounding rectangle). A
+piece leaving along -z is turned with exact signs.
+
+**Measured:** for the rotated block all three pieces now pass the closed-manifold check, which the old core never did; the failure has moved on to the next stage.
+It is **Master B** (the printed tool around the slab): 2 edges used twice the same way, inherited from sliver triangles in B itself (B is a plain 30 x 30 x 10 mm slab
+of 9,000 mm^3 in hundreds of triangles; welding it at 1 micrometre or simplifying it changes its volume to 9,153.8 mm^3, so neither is allowed). A rotated block is still
+refused as `needs_side_core`. Test: `construction_aRotatedBlockGetsPastTheSplitIntoCleanPieces` (the failure must name a Master, never a Working half).
+
+**Side effects measured:** all six generated blind-hole blocks of the two 39-shape sets now reach the side-core diagnosis (one that gave up after 97 s before), and
+those refusals take 5 to 19 s instead of 12 to 97 s. 56/56 CTest in the full run apart from two window-focus smoke tests that passed on rerun; 208 fixtures unchanged.
+
+**Not done:** the slivers in piece B (a construction of B that does not triangulate the slab by its shadows, or a repair of slivers that keeps the volume).
 ## 7. Reproducing
 
 ```powershell

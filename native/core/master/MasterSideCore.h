@@ -37,7 +37,7 @@ struct ShadowSplit {
   double reach = 0;  // how far the product was swept
 };
 ShadowSplit splitByShadows(IMeshGeometryEngine& engine, const SolidPtr& part, const MeshPayload& partMesh, const SolidPtr& env, const Point3& u, double toleranceMm,
-                           const MasterMoldEngineHooks& hooks);
+                           double resolutionMm, const MasterMoldEngineHooks& hooks);
 
 /// `positions` / `indices`: the product in the model frame. `margin`: mold thickness around its bounds. Throws CodedError("cancelled").
 SideCoreSplit analyzeSideCore(IMeshGeometryEngine& engine, const std::vector<float>& positions, const std::vector<std::uint32_t>& indices, double margin, double toleranceMm,

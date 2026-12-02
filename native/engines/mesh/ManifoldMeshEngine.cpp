@@ -196,10 +196,23 @@ SolidPtr wrap(manifold::Manifold solid) {
 
 class ManifoldMeshEngine final : public IMeshGeometryEngine {
  public:
-  std::string implementation() const override { return "manifold-cpp-3.5.1"; }
+  explicit ManifoldMeshEngine(bool precise = false) : precise_(precise) {}
+  std::string implementation() const override { return precise_ ? "manifold-cpp-3.5.1 (double precision)" : "manifold-cpp-3.5.1"; }
+  std::unique_ptr<IMeshGeometryEngine> makePreciseTwin() const override { return precise_ ? nullptr : std::make_unique<ManifoldMeshEngine>(true); }
 
   SolidPtr solidFromMesh(const MeshPayload& mesh, double tolerance,
                          const std::string& operation) override {
+    if (precise_) {  // double precision all the way: nothing is rounded on the way in
+      manifold::MeshGL64 gl64;
+      gl64.numProp = 3;
+      gl64.vertProperties.assign(mesh.positions.begin(), mesh.positions.end());
+      gl64.triVerts.assign(mesh.indices.begin(), mesh.indices.end());
+      gl64.tolerance = tolerance;
+      gl64.Merge();
+      manifold::Manifold solid(gl64);
+      assertStatus(solid, operation);
+      return wrap(std::move(solid));
+    }
     // Float32 MeshGL, exactly like manifoldFromPayload() feeds the WASM
     // kernel, so both kernels see identically quantized coordinates.
     manifold::MeshGL gl;
@@ -339,6 +352,20 @@ class ManifoldMeshEngine final : public IMeshGeometryEngine {
                             const std::string& operation) override {
     const manifold::Manifold& source = unwrap(solid);
     assertStatus(source, operation);
+    if (precise_) {
+      const manifold::MeshGL64 gl64 = source.GetMeshGL64();
+      MeshPayload exact;
+      const std::size_t count = gl64.NumVert();
+      exact.positions.reserve(count * 3);
+      for (std::size_t vertex = 0; vertex < count; ++vertex) {
+        const std::size_t offset = vertex * gl64.numProp;
+        exact.positions.push_back(gl64.vertProperties[offset]);
+        exact.positions.push_back(gl64.vertProperties[offset + 1]);
+        exact.positions.push_back(gl64.vertProperties[offset + 2]);
+      }
+      exact.indices.assign(gl64.triVerts.begin(), gl64.triVerts.end());
+      return exact;
+    }
     const manifold::MeshGL gl = source.GetMeshGL();
 
     MeshPayload payload;
@@ -365,6 +392,9 @@ class ManifoldMeshEngine final : public IMeshGeometryEngine {
     }
     return payload;
   }
+
+ private:
+  bool precise_ = false;
 };
 
 }  // namespace
