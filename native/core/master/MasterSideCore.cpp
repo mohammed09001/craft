@@ -127,14 +127,25 @@ SideCoreSplit analyzeSideCore(IMeshGeometryEngine& engine, const std::vector<flo
                               const Point3& censusU, const Point3& censusV, const MasterMoldEngineHooks& hooks) {
   SideCoreSplit out;
   out.tried = true;
-  const Point3 u = alignedToParallelWalls(positions, indices, censusU), v = alignedToParallelWalls(positions, indices, censusV);
-  out.a = u;
-  out.core = v;
-  out.b = {-u.x, -u.y, -u.z};
+  const Point3 uModel = alignedToParallelWalls(positions, indices, censusU), vModel = alignedToParallelWalls(positions, indices, censusV);
+  out.a = uModel;
+  out.core = vModel;
+  out.b = {-uModel.x, -uModel.y, -uModel.z};
   try {
+    // When the two directions are square to each other (a block with holes in two faces) the product is put in the frame of the two, z along u and x along v, and its square
+    // faces on exact planes: the shadows and the pieces then have faces that coincide exactly where they should, whatever the product's turn in the model.
+    Frame square;
+    const bool squareFrame = squareFrameFor({uModel.x, uModel.y, uModel.z}, {vModel.x, vModel.y, vModel.z}, square);
+    const Point3 u = squareFrame ? Point3{0, 0, 1} : uModel, v = squareFrame ? Point3{1, 0, 0} : vModel;
     MeshPayload source;
-    source.positions.assign(positions.begin(), positions.end());
-    source.indices = indices;
+    if (squareFrame) {
+      source = rotatedMesh(positions, indices, square);
+      double moved = 0;
+      snapSquareFacesToPlanes(source, 5e-5, 1e-6, moved);
+    } else {
+      source.positions.assign(positions.begin(), positions.end());
+      source.indices = indices;
+    }
     const SolidPtr part = engine.solidFromMesh(source, toleranceMm, "Product");
     const Bounds3 pb = part->bounds();
     const SolidPtr env = engine.box(boundsFromCorners(pb.min.x - margin, pb.min.y - margin, pb.min.z - margin, pb.max.x + margin, pb.max.y + margin, pb.max.z + margin));
@@ -170,7 +181,7 @@ SideCoreSplit analyzeSideCore(IMeshGeometryEngine& engine, const std::vector<flo
       throwIfCancelled(hooks);
       const SolidPtr aMoved = engine.translate(a, up[0] * t, up[1] * t, up[2] * t);
       if (const double ov = overlapWithEach(engine, aMoved, {b, core, part}); ov >= kMovedOverlapMm3) {
-        out.note = "half A does not leave along " + dirText(u) + ": " + num(ov) + " mm^3 overlap after " + num(t) + " mm (with B " + num(volumeOf(engine.intersect(aMoved, b))) + ", the core " +
+        out.note = "half A does not leave along " + dirText(uModel) + ": " + num(ov) + " mm^3 overlap after " + num(t) + " mm (with B " + num(volumeOf(engine.intersect(aMoved, b))) + ", the core " +
                    num(volumeOf(engine.intersect(aMoved, core))) + ", the product " + num(volumeOf(engine.intersect(aMoved, part))) + ").";
         return out;
       }
@@ -180,7 +191,7 @@ SideCoreSplit analyzeSideCore(IMeshGeometryEngine& engine, const std::vector<flo
         for (std::size_t o = 0; o < cores.size(); ++o)
           if (o != c) rest.push_back(cores[o]);
         if (const double ov = overlapWithEach(engine, cMoved, rest); ov >= kMovedOverlapMm3) {
-          out.note = "side core " + std::to_string(c + 1) + " does not leave along " + dirText(v) + ": " + num(ov) + " mm^3 overlap after " + num(t) + " mm.";
+          out.note = "side core " + std::to_string(c + 1) + " does not leave along " + dirText(vModel) + ": " + num(ov) + " mm^3 overlap after " + num(t) + " mm.";
           return out;
         }
       }
@@ -206,13 +217,13 @@ SideCoreSplit analyzeSideCore(IMeshGeometryEngine& engine, const std::vector<flo
         const V3 n = cross(sub(q[1], q[0]), sub(q[2], q[0]));
         const double len = norm(n);
         if (len > 1e-12 && dot(n, side) > 1e-3 * len && along < top - 1e-3) {
-          out.note = "side core " + std::to_string(c + 1) + " has a face looking along " + dirText(v) + " below its top, so it could not be poured open at the top as one piece.";
+          out.note = "side core " + std::to_string(c + 1) + " has a face looking along " + dirText(vModel) + " below its top, so it could not be poured open at the top as one piece.";
           return out;
         }
       }
     }
     out.valid = true;
-    out.note = "A along " + dirText(u) + " (" + num(out.aMm3) + " mm^3), then " + std::to_string(out.cores) + " side core(s) along " + dirText(v) + " (" + num(out.coreMm3) + " mm^3), then B along " +
+    out.note = "A along " + dirText(uModel) + " (" + num(out.aMm3) + " mm^3), then " + std::to_string(out.cores) + " side core(s) along " + dirText(vModel) + " (" + num(out.coreMm3) + " mm^3), then B along " +
                dirText(out.b) + " (" + num(out.bMm3) + " mm^3); the pieces fill the mold, left each other free in finite steps up to " + num(0.5 * reach) +
                " mm, and each core is flat-topped along its pull.";
     return out;

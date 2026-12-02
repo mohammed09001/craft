@@ -42,7 +42,7 @@ inline std::string independentCheck(IMeshGeometryEngine& e, const MeshPayload& o
   for (std::size_t i = 0; i < pieces; ++i) w.push_back(e.solidFromMesh(plan.halves[i].mesh, tol, "piece"));
   const SolidPtr wa = w[0], wb = w[1];
   for (std::size_t i = 0; i < pieces; ++i) {
-    if (volumeOf(e, e.intersect(w[i], part)) >= 5e-2) return "working piece " + std::to_string(i) + " overlaps the product";
+    if (const double overlapVolume = volumeOf(e, e.intersect(w[i], part)); overlapVolume >= 5e-2) return "working piece " + std::to_string(i) + " overlaps the product by " + std::to_string(overlapVolume) + " mm^3";
     for (std::size_t j = i + 1; j < pieces; ++j)
       if (volumeOf(e, e.intersect(w[i], w[j])) >= 5e-2) return "working pieces " + std::to_string(i) + " and " + std::to_string(j) + " overlap";
   }

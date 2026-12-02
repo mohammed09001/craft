@@ -189,6 +189,56 @@ std::string factsText(const MeshPayload& m) {
 
 std::string axisText(const V3& u) { return "(" + fmt(u[0]) + ", " + fmt(u[1]) + ", " + fmt(u[2]) + ")"; }
 
+bool squareFrameFor(const V3& u, const V3& v, Frame& frame) {
+  const V3 uu = unit(u), vv = unit(v);
+  if (!(std::fabs(dot(uu, vv)) < 0.02)) return false;
+  const V3 x = unit(sub(vv, scaled(uu, dot(vv, uu))));
+  frame = Frame{{x, cross(uu, x), uu}};
+  return true;
+}
+
+/// The planes of a part that stands in the frame of its two release directions. A part made of faces square to one another (a block, a bracket, a box with holes) has
+/// faces that lie in planes of x = c, y = c and z = c in a frame whose axes are along them, but it arrives as single-precision coordinates that were rotated, so its
+/// faces are in those planes only to a few nanometres, and the pieces cut from it then carry layers of picometres between faces that should be one. Each vertex of
+/// a triangle that is square to an axis (its normal within `maxTilt` of it) is put on the mean of the cluster of such vertex coordinates within `gapMm` of it, so
+/// that the faces are in their planes exactly. A smooth surface has no such triangles but at its poles, where the change is below `gapMm`. `moved` is the farthest a
+/// vertex was moved.
+void snapSquareFacesToPlanes(MeshPayload& mesh, double gapMm, double maxTilt, double& moved) {
+  moved = 0;
+  const std::size_t count = mesh.triangleCount();
+  for (std::size_t axis = 0; axis < 3; ++axis) {
+    std::vector<std::uint32_t> members;
+    std::vector<char> in(mesh.vertexCount(), 0);
+    for (std::size_t t = 0; t < count; ++t) {
+      V3 q[3];
+      for (std::size_t k = 0; k < 3; ++k) {
+        const std::size_t vi = mesh.indices[3 * t + k];
+        q[k] = {mesh.positions[3 * vi], mesh.positions[3 * vi + 1], mesh.positions[3 * vi + 2]};
+      }
+      const V3 n = cross(sub(q[1], q[0]), sub(q[2], q[0]));
+      const double len = norm(n);
+      if (!(len > 0) || std::fabs(n[axis]) / len < 1.0 - maxTilt) continue;
+      for (std::size_t k = 0; k < 3; ++k) {
+        const std::uint32_t vi = mesh.indices[3 * t + k];
+        if (!in[vi]) in[vi] = 1, members.push_back(vi);
+      }
+    }
+    std::sort(members.begin(), members.end(), [&](std::uint32_t a, std::uint32_t b) { return mesh.positions[3 * a + axis] < mesh.positions[3 * b + axis]; });
+    for (std::size_t i = 0; i < members.size();) {
+      std::size_t j = i + 1;
+      while (j < members.size() && mesh.positions[3 * members[j] + axis] - mesh.positions[3 * members[j - 1] + axis] <= gapMm) ++j;
+      double sum = 0;
+      for (std::size_t k = i; k < j; ++k) sum += mesh.positions[3 * members[k] + axis];
+      const double level = sum / static_cast<double>(j - i);
+      for (std::size_t k = i; k < j; ++k) {
+        moved = std::max(moved, std::fabs(mesh.positions[3 * members[k] + axis] - level));
+        mesh.positions[3 * members[k] + axis] = level;
+      }
+      i = j;
+    }
+  }
+}
+
 MeshPayload rotatedMesh(const std::vector<float>& positions, const std::vector<std::uint32_t>& indices, const Frame& frame) {
   MeshPayload m;
   m.positions.resize(positions.size());

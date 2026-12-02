@@ -217,36 +217,22 @@ class TstMasterTwoPart : public QObject {
     QCOMPARE(std::string(o.plan->masters[2].name), std::string("Master C"));
     verifyIndependently(block, o);
   }
-  void construction_aRotatedBlockIsEitherBuiltAndVerifiedOrRefusedWithItsReason() {
-    // Known limit: after rotating the block the kernel leaves sheets of no volume between the pieces (float32 rounding), and the build can fail its closed-solid
-    // check. Whatever happens it must never be a success the independent check rejects.
-    MeshPayload turned = blockWithBlindHolesOnAdjacentFaces();
-    rotate(turned, 0.3, -0.5, 0.8, 37);
-    const MasterMoldOutcome o = planTwoPartMasters(*engine_, seedFor(turned, "three pieces turned"));
-    if (o.success()) {
+  void construction_aRotatedBlockGetsAThreePieceMoldThatPassesTheIndependentCheck() {
+    // A block turned by an arbitrary rotation, with blind holes in two adjacent faces. Its pieces are the direct overlaps of the two shadows, built on the
+    // double-precision engine in the frame of the two release directions, in which the block's faces are put on exact planes (the single-precision input has them in
+    // planes only to a few nanometres, and the pieces then carried layers of picometres that single-precision consumers cannot hold). The head space of each master stands on
+    // a top face whose slivers are snapped; a sheet of picometres in an obstacle does not block a release; and the delivered pieces are read back in single precision.
+    struct Turn { double x, y, z, degrees; };
+    for (const Turn& turn : {Turn{0.3, -0.5, 0.8, 37}, Turn{1, 2, 3, 71}, Turn{-0.2, 0.9, 0.1, 113}}) {
+      MeshPayload turned = blockWithBlindHolesOnAdjacentFaces();
+      rotate(turned, turn.x, turn.y, turn.z, turn.degrees);
+      const MasterMoldOutcome o = planTwoPartMasters(*engine_, seedFor(turned, "rotated block"));
+      QVERIFY2(o.success(), (std::to_string(turn.degrees) + " degrees: " + describe(o)).c_str());
+      QCOMPARE(o.plan->masters.size(), std::size_t(3));
       verifyIndependently(turned, o);
-    } else {
-      QVERIFY2(o.failure.has_value() && o.failure->subcode == "needs_side_core", describe(o).c_str());
-      QVERIFY(o.failure->message.find("three-piece") != std::string::npos);
     }
   }
-  void construction_aRotatedBlockGetsPastTheSplitIntoCleanPieces() {
-    // The pieces are the direct overlaps of the two shadows, on the double-precision engine, so that the core no longer carries the fins of no thickness that its
-    // remainder form always had. A rotated block still does not get a mold (the side core's master C fails), but the failure now comes at a master, never
-    // at a piece: its message names a Master and not a Working half.
-    MeshPayload turned = blockWithBlindHolesOnAdjacentFaces();
-    rotate(turned, 0.3, -0.5, 0.8, 37);
-    const MasterMoldOutcome o = planTwoPartMasters(*engine_, seedFor(turned, "clean pieces"));
-    if (o.success()) {
-      verifyIndependently(turned, o);
-      return;
-    }
-    QVERIFY2(o.failure.has_value(), describe(o).c_str());
-    const std::string& text = o.failure->message;
-    QVERIFY2(text.find("could not be built") == std::string::npos || text.find("Working half") == std::string::npos, text.c_str());
-    // The printed tool of half B now builds (the slivers in the top face its head space stands on are snapped): what stops the rotated block is the side core's master.
-    QVERIFY2(text.find("Master B is not") == std::string::npos, text.c_str());
-  }
+
   void export_aThreePieceMoldWritesEveryMaster() {
     const MasterMoldOutcome o = planTwoPartMasters(*engine_, seedFor(blockWithBlindHolesOnAdjacentFaces(), "export three"));
     QVERIFY2(o.success(), describe(o).c_str());

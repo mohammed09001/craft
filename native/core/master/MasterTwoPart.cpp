@@ -618,7 +618,7 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
                                        diagnostics, witnessed ? "census_trapped" : "search_exhausted");
     // Nothing is trapped for the best pair of directions yet no two halves worked: the pair may need a third piece, a side core. Try that split for the pair, in
     // either order, on products small enough to shadow cheaply; say whether it holds (nothing is built from it).
-    if (!witnessed && coverage.ran && coverage.best.trappedMm3 <= 0.0001 * coverage.moldVolumeMm3 && seed.sourceMesh.indices.size() / 3 <= 4000 && elapsed() < profile.refinementStartLimitMs &&
+    if (coverage.ran && coverage.best.trappedMm3 <= 0.02 * coverage.moldVolumeMm3 && seed.sourceMesh.indices.size() / 3 <= 4000 && elapsed() < profile.refinementStartLimitMs &&
         std::fabs(coverage.best.first.x * coverage.best.second.x + coverage.best.first.y * coverage.best.second.y + coverage.best.first.z * coverage.best.second.z) < 0.99) {
       emit("choosing_seam", "testing a three-piece split with a side core");
       const double moldMargin = workingWallFor(profile, pullTriangles(seed.sourceMesh.positions, seed.sourceMesh.indices, frameForAxis({0, 0, 1})).bounds);
@@ -663,8 +663,42 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
         BuildResult built = buildThreePiece(exact, seed, profile, toV3(split.a), toV3(split.core), policy.booleanToleranceMm, planeTol, hooks, emit);
         searchLog.push_back("three-piece mold: " + split.note + " -> " + (built.plan ? std::string("success") : built.failure ? std::string(masterOutcomeCodeName(built.failure->code)) + "/" + built.failure->subcode + ": " + built.failure->message.substr(0, 200) : std::string("no result")));
         if (built.plan) {
-          emit("finalizing", "publishing the masters");
-          return noted(makeMasterOutcome(std::move(*built.plan), elapsed()));
+          // The pieces were built and checked in double precision; what is delivered is read by consumers (the viewer, the slicer, the file export, the reference's kernel)
+          // in single precision, where a layer of picometres or a triangle of 1e-17 mm^2 is not what it was. The delivered pieces are read back in the engine the
+          // process was given and must still leave the product alone and one another: a plan that does not is not delivered.
+          std::string unreadable;
+          try {
+            MeshPayload productMesh;
+            productMesh.positions.assign(seed.sourceMesh.positions.begin(), seed.sourceMesh.positions.end());
+            productMesh.indices.assign(seed.sourceMesh.indices.begin(), seed.sourceMesh.indices.end());
+            const SolidPtr product = engine.solidFromMesh(productMesh, policy.booleanToleranceMm, "Product read back");
+            std::vector<SolidPtr> readBack;
+            for (const VirtualWorkingHalf& h : built.plan->halves) readBack.push_back(engine.solidFromMesh(h.mesh, policy.booleanToleranceMm, "Working piece read back"));
+            const auto overlapOf = [&](const SolidPtr& a, const SolidPtr& b) {
+              const SolidPtr both = engine.intersect(a, b);
+              return both->isEmpty() ? 0.0 : both->volume();
+            };
+            for (std::size_t i = 0; i < readBack.size() && unreadable.empty(); ++i) {
+              if (const double v = overlapOf(readBack[i], product); v >= 5e-2) {
+                MeshPayload rounded = built.plan->halves[i].mesh;  // the piece as a single-precision consumer holds it
+                for (double& c : rounded.positions) c = static_cast<double>(static_cast<float>(c));
+                const MasterBodyFacts single = analyzeSolidBody(rounded);
+                unreadable = "working piece " + std::to_string(i) + " overlaps the product by " + std::to_string(v) + " mm^3 (the piece has " + std::to_string(built.plan->halves[i].facts.volumeMm3) + " mm^3 as built and " +
+                             std::to_string(readBack[i]->volume()) + " mm^3 read back; with its coordinates rounded to single precision it is " + (single.watertight && single.manifold ? "still a closed manifold" : "no longer a closed manifold") + ")";
+              }
+              for (std::size_t j = i + 1; j < readBack.size() && unreadable.empty(); ++j)
+                if (const double v = overlapOf(readBack[i], readBack[j]); v >= 5e-2) unreadable = "working pieces " + std::to_string(i) + " and " + std::to_string(j) + " overlap by " + std::to_string(v) + " mm^3";
+            }
+          } catch (const CodedError& error) {
+            if (isJobStop(error)) throw;
+            unreadable = std::string("the pieces could not be read back: ") + error.what();
+          }
+          if (unreadable.empty()) {
+            emit("finalizing", "publishing the masters");
+            return noted(makeMasterOutcome(std::move(*built.plan), elapsed()));
+          }
+          built.plan.reset();
+          built.failure = failureOf(MasterOutcomeCode::ConstructionFailure, MasterReleaseStage::None, "the three-piece mold was built and verified in double precision, but read back in single precision it fails: " + unreadable + ". Not delivered.", {}, "readback_overlap");
         }
         if (built.failure && built.failure->subcode == "kernel_stalled") return makeMasterFailure(std::move(*built.failure), elapsed());
         none.subcode = "needs_side_core";

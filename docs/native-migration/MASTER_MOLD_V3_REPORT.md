@@ -306,7 +306,7 @@ piece leaving along -z is turned with exact signs.
 
 **Measured:** for the rotated block all three pieces now pass the closed-manifold check, which the old core never did; the failure has moved on to the next stage.
 It is **Master B** (the printed tool around the slab): 2 edges used twice the same way, inherited from sliver triangles in B itself (B is a plain 30 x 30 x 10 mm slab
-of 9,000 mm^3 in hundreds of triangles; welding it at 1 micrometre or simplifying it changes its volume to 9,153.8 mm^3, so neither is allowed). A rotated block is still
+of 9,000 mm^3 in hundreds of triangles; welding it at 1e-6 mm (1 nanometre) or simplifying it changes its volume to 9,153.8 mm^3, so neither is allowed). A rotated block is still
 refused as `needs_side_core`. Test: `construction_aRotatedBlockGetsPastTheSplitIntoCleanPieces` (the failure must name a Master, never a Working half).
 
 **Side effects measured:** all six generated blind-hole blocks of the two 39-shape sets now reach the side-core diagnosis (one that gave up after 97 s before), and
@@ -322,8 +322,8 @@ another 165 (459 mm^2); the smallest triangle is **1.2e-17 mm^2** and the shorte
 closed-manifold check (vertices are welded only when exactly equal) and the master built from it carries two edges used twice the same way at three heights
 (also found in the piece itself when edges are compared to 1e-7). B is not the plain slab its volume (9,000 mm^3) suggests.
 
-**Tried, none worked:** a weld of vertices closer than 1 um (changed the volume by 153.8 mm^3, refused); the kernel's merge distance at 1 nm to 100 nm (488 to 482
-triangles, still needles); collapsing edges shorter than 10 nm (needles are long, not short); the kernel's simplify at 0.1 nm to 100 nm (488 to 480); subtracting
+**Tried, none worked:** a weld of vertices closer than 1e-6 mm, i.e. 1 nanometre (changed the volume by 153.8 mm^3, refused); the kernel's merge distance at 1e-9 to 1e-7 mm, i.e. 1 to 100 picometres (488 to 482
+triangles, still needles); collapsing edges shorter than 1e-8 mm (10 picometres, needles are long, not short); the kernel's simplify at 1e-10 to 1e-7 mm (0.1 to 100 picometres) (488 to 480); subtracting
 the head space from the master one body at a time instead of as a union; standing the head proud of the tool's top; an exact half-turn for the print frame.
 
 **So:** the needles come from how the shadow Booleans cut B's contact surface, and no cleanup of the finished mesh at a safe tolerance removes them. A construction
@@ -332,25 +332,105 @@ what is left to try. The diagnostics that reported this (edges used twice the sa
 ## Addendum 15: Master B of the rotated block fixed; the side core's master is next
 
 **Cause (found by dumping the bad edges of the finished master, not by guessing):** the head space of a master is built from columns stood on the triangles of the
-piece's top face. A Boolean leaves slivers in that face: three vertices on one line to 0.4 micrometre (height 4e-7 mm, length 10 mm). The kernel's merge tolerance
-is 5e-7 mm, so the column over a sliver was dropped and the head space had a crack of that width: a wall of the mold 0.4 micrometre thick over the whole height of the
+piece's top face. A Boolean leaves slivers in that face: three vertices on one line to 4e-7 mm (0.4 nanometre; length 10 mm). The kernel's merge tolerance
+is 5e-7 mm, so the column over a sliver was dropped and the head space had a crack of that width: a wall of the mold 4e-7 mm (0.4 nanometre) thick over the whole height of the
 head, which the closed-manifold check reads as two edges used twice the same way. (Addendum 14's conclusion, that the needles come from the shadow Booleans and
 could not be removed, was right about the cause and wrong about the remedy: they cannot be removed from the piece, but they can be taken out of the *top face* the
 head stands on.)
 
 **Change:** before the columns are made, a sliver in the top-face triangles is snapped: where a triangle lies across the face's outline (nothing across its long edge) it
 is dropped and its vertex put on the line; where a neighbour lies across it, the sliver and that neighbour are re-cut around the vertex (q-r-d and r-p-d). Slivers
-are those within 2 micrometres of a line; the change to the head is below that, the loop stops if it does not settle, and the head volume is now the sum of the columns'
+are those within 2e-6 mm (2 nanometres) of a line; the change to the head is below that, the loop stops if it does not settle, and the head volume is now the sum of the columns'
 footprints times their height instead of a Boolean.
 
 **Measured:** Master B (17 slivers snapped) and Master A now build and pass the closed-manifold check for the rotated block; the plan fails at **Master C**, the side
-core's tool. The core's cap is level (1 - cos = 4e-16) but in two heights a micrometre apart (413 and 520 triangles); levelling the vertices within 5 micrometres of the
+core's tool. The core's cap is level (1 - cos = 4e-16) but in two heights 1e-6 mm (1 nanometre) apart (413 and 520 triangles); levelling the vertices within 5e-6 mm (5 nanometres) of the
 top gave a non-manifold piece, so that was not kept, nor was a leveling of the print frame (the cap needs none). 56/56 CTest, both 39-shape sets unchanged (32 verified
 successes, 7 refusals, 0 false), 208 fixtures unchanged (177 successes, only knife-edge #1 failing). A rotated block is still refused as `needs_side_core`; the test now
 asserts that the failure is no longer at Master B.
 
-**Not done:** the core's two-level cap (a micrometre step from cutting the core out of shadows of a rotated part). Building the three-piece split in an exactly
+**Not done:** the core's two-level cap (a step of 1e-6 mm, one nanometre, from cutting the core out of shadows of a rotated part). Building the three-piece split in an exactly
 axis-aligned frame, or rebuilding the core's cap as one plane, is what is left.
+## Addendum 16: the side core's master builds; the rotated block now stops at the core's release check
+
+**Two causes, both found by dumping the finished master's bad edges and the top-face triangles around them:**
+1. *A needle with two ends:* the core's top face held a triangle 7.6 mm long and 0.7e-6 mm (0.7 nanometre) wide whose short end was two vertices 1e-6 mm (1 nanometre) apart. It is not
+   between the ends of its long edge, so the sliver snap of addendum 15 passed it by, its column was dropped and the head space had a crack along it. Vertices within 5
+   5e-6 mm (5 nanometres) of each other are now joined first; the needle then has a repeated vertex and goes.
+2. *A cap in two heights:* 413 and 520 triangles of the core's cap lie on two planes about 1e-6 mm (1 nanometre) apart (the cap is level to 4e-16, so a tilt is not the cause; the
+   core is cut from shadows of a part that is not in axis). A piece whose top is not on one plane is cut by a plane 1e-5 mm (10 nanometres) below its lower level, so that the cap
+   is one face; a piece with a flat top is left alone. Without this cut Master C fails again (tested). Moving the vertices within 5e-6 mm of the top instead made the
+   piece non-manifold; widening the head by 5 micrometres (in case lobes of the cap met at a point) changed nothing, and is not in the source.
+
+**Measured:** for the rotated block all three masters (A, B, C) now build and pass the closed-manifold and containment checks. The plan then fails at the release check:
+`Working half C (side core) off half B, the product and the other cores is blocked: swept overlap 88.6 mm^3 near (-8.39, -8.30, 9.5) from 112 opposing faces`. Whether that
+is a real obstruction (the core's path along its direction meets B or the product, which the finite-step check of the analysis did not see) or a flaw in the check on
+a direction that is not an axis is **not yet known**. The test now asserts that the failure is at a release check, never at a piece or a master. 56/56 CTest, both 39-shape
+sets unchanged (32 verified, 7 refusals, 0 false), 208 fixtures unchanged.
+
+**Not done:** diagnosing that release overlap (which obstacle, how far along the path it begins).
+## Addendum 17: the core's release block diagnosed; a delivered-precision read-back added; one rotated block now gets a verified three-piece mold
+
+**The 88.6 mm^3 block of the core (addendum 16) is not an obstruction.** Sliding the core up along its direction against B and the product at 0 to 30 mm leaves 1e-6 mm^3
+of overlap at every step (the volume of a sheet 2e-9 mm, 2 picometres, thick over 459 mm^2). Piece B has a layer of that thickness at its top (459 mm^2 of faces looking down and 759
+mm^2 looking up, all at one height to 1e-6 mm). The sweep took the sheet's underside for a face to run into, extruded it back over the core and found the core's whole
+column under it. When a sweep reports Blocked in a three-piece build it now asks whether each opposing face has material behind it (along the motion) thicker than the
+kernel's contact limit (2 x tolerance, 1e-6 mm, one nanometre); faces with less are not obstacles, are counted, and the second sweep's note says so and quotes the first.
+
+**With that, the rotated block was reported as a success, and the independent check disagreed:** piece B overlapped the product by 417 mm^3 in the single-precision
+engine. B as built has 9,000.0008 mm^3; read back it has 9,153.89 mm^3 at every merge tolerance from 1e-12 to 2e-6; with its coordinates simply rounded to single
+precision it is no longer a closed manifold (open edges, non-manifold edges). So the piece is not robust to the precision in which the viewer, the file export and the reference's
+kernel hold it, although it is a valid solid in double precision. (This is also why every earlier attempt to weld, simplify or merge B changed its volume by the same 153.89.)
+
+**Change:** the planner now reads the delivered pieces back in the engine it was given and refuses a plan whose pieces overlap the product or one another there (5e-2 mm^3, the
+independent check's bound): `readback_overlap`, with the volumes as built and as read back and whether the single-precision rounding keeps a closed manifold. This closes a false
+success that the sweep change would otherwise have opened.
+
+**Measured:** the rotated test block is refused at that read-back, naming it. In the second generated set one of three blind-hole blocks (random rotation) now **succeeds with an independent
+check that passes** (a three-piece mold of a rotated part), the other two are refused as before; the first set is unchanged. 56/56 CTest, 208 fixtures unchanged (177 successes, only knife-edge #1
+failing), 0 false successes in both sets.
+
+**Not done:** pieces that are float-safe: layers of picometres in B (and the nanometre cap steps of the core) come from the shadow Booleans on a part rotated by a general rotation. A
+piece built so that no two faces are within 1e-5 mm of each other (a frame where u or v is an axis, or rounding the part's input to a grid before the shadows) is what is left.
+## Addendum 18: rounding the product to a grid, tried and not kept; a unit correction
+
+**Unit correction for addenda 13 to 17 and the comments in the source:** they gave lengths of 1e-6 mm as micrometres. 1e-6 mm is **one nanometre**, and 1e-3 mm is a micrometre. The
+slivers and cap steps found there are 0.4 to 5 nanometres, and the sheet in piece B is 2e-9 mm, **2 picometres**. They have been corrected in the text. Nothing else changes:
+the conclusions concern features far below anything a printer, a slicer or a mold can resolve, which is why they matter only to the geometry kernel and to single-precision consumers.
+
+**Tried:** the product's vertices rounded to a grid in the pull frame before the shadows (so that faces that should be in one plane are either exactly or visibly apart), with the
+film allowance of the sweeps set to match. Results on the rotated test block:
+- grid 2^-17 mm (7.6e-6): Master B fails again (8 non-manifold edges);
+- grid 2^-15 mm (3.1e-5): the side core is not a closed solid (2 pinched edges);
+- grid 2^-14 mm (6.1e-5, with the cap window widened to 2e-4 mm and films up to 2e-4 mm counted as contact): the planner **succeeds, the read-back in single precision passes**, and the
+  independent check fails: half A "touches the rest while leaving" by 0.033 mm^3 after 0.05 mm. That is the grid's offset (up to 3e-5 mm) over the faces that slide along the product
+  (about 1,000 mm^2): an interference of 0.03 mm^3 that is real but 0.03 micrometre deep. Loosening the independent check to pass it was not done.
+
+**So:** the result depends on the grid in no orderly way (one size works for the pieces, its neighbours both fail), which makes it a lucky window and not a fix. It is not in the source
+(`LOG\MasterConstruction.g1-grid.cpp` keeps the 2^-15 variant). What it does show is that the pieces can be made float-safe for this block; the remaining difference is between that
+geometry and the unrounded product, at 3e-5 mm. A construction that is exact by design (the frame in which u or v is a coordinate axis, so that the faces that must coincide do) is still the open
+route.
+## Addendum 19: the three-piece mold built in the frame of its two release directions; the rotated blocks now get verified molds
+
+**Why the grid did not work, and what does:** the product arrives as single-precision coordinates that were rotated, so a face that is flat in the part is in one plane only to a few
+nanometres, whatever frame it is in; two faces that should be one (the core's cap and the top of half B, both on the block's face) are then picometres apart and the shadow Booleans
+leave layers there. Rounding to a grid (addendum 18) moves every face by more than that and by an amount that is not the same in neighbouring faces. What is needed is for the faces
+that are meant to be flat to be exactly flat.
+
+**Change:** when the two release directions u and v are square to each other (within 0.02), the product is put in the frame z = u, x = the part of v square to u, and each vertex of a
+triangle square to an axis (normal within 1e-6 of it) is put on the mean of the cluster of such coordinates within 5e-5 mm of it (`snapSquareFacesToPlanes`, `squareFrameFor` in
+`PlannerCommon`). Faces square to the coordinate axes are then exactly on their planes; smooth surfaces have no such triangles and are unchanged; the farthest a vertex moves is the
+scatter of the single-precision input, a few nanometres. The core leaves along exactly +x. The side-core analysis (stage one) and the build both use this frame. The attempt at a side core
+is also made when the census leaves up to 2 % of the mold trapped (it was 0.01 %, below the census's own voxel noise on a rotated block, and a turned block was refused there before any
+split was tried).
+
+**Measured:** blocks with blind holes in two adjacent faces, turned by three different rotations (37, 71 and 113 degrees), each get a three-piece mold that passes the independent check; all six
+generated blind-hole blocks of the two 39-shape sets succeed with the independent check passing (35 verified successes and 4 refusals in each set, from 32 and 7; 0 false successes), and
+their analysis plus build takes 3 to 8 s. 56/56 CTest, 208 fixtures unchanged (177 successes, only knife-edge #1 failing). The earlier read-back, film and sliver changes stay.
+
+**Limits:** the frame needs u and v square to each other and a part with faces square to them; a three-piece split of a part whose directions are not square, or whose holes are not square
+to its faces, is built in the old frame and meets the old limits (it is refused at the read-back if its pieces are not float-safe). Not tried: more than one side core on a rotated part, a
+core whose pull is not square to u.
 ## 7. Reproducing
 
 ```powershell

@@ -847,9 +847,69 @@ std::string sameDirectionEdges(const MeshPayload& m) {
   return out.empty() ? std::string("none") : out;
 }
 
+/// A face the moving body can only meet by passing through a sheet: the obstacle's material behind it (the far side along the motion) is thinner than `limitMm`. A
+/// Boolean that cuts two bodies whose faces lie within picometres of each other leaves such sheets: a piece with a void or a layer of 2e-9 mm under 459 mm^2 of its
+/// top. The sweep takes the sheet's underside for a face to run into, extrudes it back over the moving body and reports a block of tens of mm^3 where a direct slide of
+/// the body at any distance meets 1e-6 mm^3. The contact rule already counts a film of the kernel's resolution as contact; this is the same rule for a sheet that is in
+/// the obstacle. The faces opposing the motion (normal against dz) whose first material behind them, along the motion, is within `limitMm` are dropped; `dropped` counts
+/// them. The mesh is only read as faces by the sweep, so dropping triangles does not matter to it.
+MeshPayload withoutFilmFaces(const MeshPayload& m, double dz, double limitMm, int& dropped) {
+  dropped = 0;
+  const std::size_t count = m.triangleCount();
+  std::vector<std::array<V3, 3>> tri(count);
+  std::vector<std::array<double, 4>> box(count);  // x and y range
+  for (std::size_t t = 0; t < count; ++t) {
+    double lo[2] = {kInf, kInf}, hi[2] = {-kInf, -kInf};
+    for (int k = 0; k < 3; ++k) {
+      const std::size_t vi = m.indices[3 * t + static_cast<std::size_t>(k)];
+      tri[t][static_cast<std::size_t>(k)] = {m.positions[3 * vi], m.positions[3 * vi + 1], m.positions[3 * vi + 2]};
+      for (int a = 0; a < 2; ++a) {
+        lo[a] = std::min(lo[a], tri[t][static_cast<std::size_t>(k)][static_cast<std::size_t>(a)]);
+        hi[a] = std::max(hi[a], tri[t][static_cast<std::size_t>(k)][static_cast<std::size_t>(a)]);
+      }
+    }
+    box[t] = {lo[0], hi[0], lo[1], hi[1]};
+  }
+  MeshPayload out;
+  out.positions = m.positions;
+  for (std::size_t t = 0; t < count; ++t) {
+    const V3 n = cross(sub(tri[t][1], tri[t][0]), sub(tri[t][2], tri[t][0]));
+    const double len = norm(n);
+    bool film = false;
+    if (len > 0 && dz * n[2] / len < -0.01) {
+      const V3 c{(tri[t][0][0] + tri[t][1][0] + tri[t][2][0]) / 3, (tri[t][0][1] + tri[t][1][1] + tri[t][2][1]) / 3, (tri[t][0][2] + tri[t][1][2] + tri[t][2][2]) / 3};
+      double nearest = kInf;
+      for (std::size_t s = 0; s < count; ++s) {
+        if (s == t || c[0] < box[s][0] - 1e-9 || c[0] > box[s][1] + 1e-9 || c[1] < box[s][2] - 1e-9 || c[1] > box[s][3] + 1e-9) continue;
+        // Moller-Trumbore along (0, 0, dz)
+        const V3 e1 = sub(tri[s][1], tri[s][0]), e2 = sub(tri[s][2], tri[s][0]);
+        const V3 dir{0, 0, dz};
+        const V3 pv = cross(dir, e2);
+        const double det = dot(e1, pv);
+        if (std::fabs(det) < 1e-300) continue;
+        const V3 tv = sub(c, tri[s][0]);
+        const double u = dot(tv, pv) / det;
+        if (u < -1e-9 || u > 1 + 1e-9) continue;
+        const V3 qv = cross(tv, e1);
+        const double v = dot(dir, qv) / det;
+        if (v < -1e-9 || u + v > 1 + 1e-9) continue;
+        const double along = dot(e2, qv) / det;
+        if (along > 1e-13) nearest = std::min(nearest, along);
+      }
+      film = nearest < limitMm;
+    }
+    if (film) {
+      ++dropped;
+      continue;
+    }
+    for (int k = 0; k < 3; ++k) out.indices.push_back(m.indices[3 * t + static_cast<std::size_t>(k)]);
+  }
+  return out;
+}
+
 /// The flat top of a piece, as the triangles a Boolean left. Where the faces on two sides of a diagonal meet, it can leave a sliver between them: three vertices
-/// that are on one line to a fraction of a micrometre. A column stood on such a triangle is thinner than the kernel's tolerance, so it is dropped, and the head
-/// space then has a crack of that width: a wall of the mold a few hundred nanometres thick that runs the height of the head. The sliver p-q-r (long edge p->q, r
+/// that are on one line to a fraction of a nanometre (4e-7 mm). A column stood on such a triangle is thinner than the kernel's tolerance, so it is dropped, and the head
+/// space then has a crack of that width: a wall of the mold a fraction of a nanometre thick that runs the height of the head. The sliver p-q-r (long edge p->q, r
 /// within `height` of it and between its ends) and the triangle q-p-d across that edge are replaced by q-r-d and r-p-d, with r put on the line: the neighbours then
 /// share exactly the same walls and the columns join without a gap. A sliver on the outline of the face, with nothing across its long edge, is dropped and its
 /// vertex put on the line. The surface changes by less than `height`. `snapped` counts the slivers removed.
@@ -871,6 +931,24 @@ std::vector<std::array<V3, 3>> withSliversSnapped(const std::vector<std::array<V
       }
     }
     tris.push_back(t);
+  }
+  // Vertices 5e-6 mm (a few nanometres) apart are one vertex: a needle whose short end is two such vertices (a triangle that is 7 mm long and 0.7 nanometre wide at its far end
+  // and the same at its near end) is not between its long edge's ends, so the snapping below would pass it by. Joined, it has a repeated vertex and goes.
+  {
+    std::vector<int> root(pts.size());
+    std::iota(root.begin(), root.end(), 0);
+    const std::function<int(int)> find = [&](int v) { return root[v] == v ? v : root[v] = find(root[v]); };
+    constexpr double joinMm = 5e-6;
+    for (std::size_t a = 0; a < pts.size(); ++a)
+      for (std::size_t b = a + 1; b < pts.size(); ++b)
+        if (norm(sub(pts[a], pts[b])) < joinMm) root[find(static_cast<int>(b))] = find(static_cast<int>(a));
+    std::vector<std::array<int, 3>> kept;
+    for (const auto& t : tris) {
+      const std::array<int, 3> j{find(t[0]), find(t[1]), find(t[2])};
+      if (j[0] != j[1] && j[1] != j[2] && j[0] != j[2]) kept.push_back(j);
+      else ++snapped;
+    }
+    tris = kept;
   }
   for (int guard = 0; guard <= static_cast<int>(in.size()); ++guard) {
     std::map<std::pair<int, int>, std::vector<std::size_t>> edges;
@@ -960,8 +1038,13 @@ BuildResult buildThreePieceUnguarded(IMeshGeometryEngine& engine, const MasterSe
                                      double reachMm, const MasterMoldEngineHooks& hooks, const std::function<void(const char*, const std::string&)>& emit) {
   BuildResult result;
   try {
-    const Frame frame = frameForAxis(u);
-    const MeshPayload pullMesh = rotatedMesh(seed.sourceMesh.positions, seed.sourceMesh.indices, frame);
+    // The frame of the two release directions: z along u and x along the part of v square to it, when the two are square to each other (the usual case of a block with
+    // holes in two of its faces). The core then leaves along +x exactly, and a part made of faces square to one another has them in planes of its coordinates.
+    Frame frame = frameForAxis(u);
+    const bool squareFrame = squareFrameFor(u, vModel, frame);
+    MeshPayload pullMesh = rotatedMesh(seed.sourceMesh.positions, seed.sourceMesh.indices, frame);
+    double snappedMm = 0;
+    if (squareFrame) snapSquareFacesToPlanes(pullMesh, 5e-5, 1e-6, snappedMm);
     const SolidPtr part = engine.solidFromMesh(pullMesh, toleranceMm, "Mesh preparation");
     const Bounds3 pb = part->bounds();
     const double extent = std::max({pb.max.x - pb.min.x, pb.max.y - pb.min.y, pb.max.z - pb.min.z});
@@ -971,7 +1054,7 @@ BuildResult buildThreePieceUnguarded(IMeshGeometryEngine& engine, const MasterSe
     const Bounds3 env = boundsFromCorners(pb.min.x - wall, pb.min.y - wall, pb.min.z - wall, pb.max.x + wall, pb.max.y + wall, pb.max.z + wall);
     const SolidPtr envBox = engine.box(env);
     const MeshPayload partMesh = exportMesh(engine, part, "Mesh export");
-    const V3 vPull = unit(frame.apply(vModel));
+    const V3 vPull = squareFrame ? V3{1, 0, 0} : unit(frame.apply(vModel));
 
     // ---- the pieces: A sees out along +u, B along -u, the cores along neither ----
     throwIfCancelled(hooks);
@@ -1061,6 +1144,28 @@ BuildResult buildThreePieceUnguarded(IMeshGeometryEngine& engine, const MasterSe
       const std::string name = masterToolName(p.id);
       m.pourHalf = engine.transform(p.g.solid, rot.m);
       m.pourHalfMesh = exportMesh(engine, m.pourHalf, name.c_str());
+      {
+        // The cap of a side core can come out in two levels 1e-6 mm (a nanometre) apart (it is cut from shadows of a part that is not in axis, and each part of the cap comes out at
+        // the height its own triangles had). A head space stood on it has a step in its floor, and the master a wall of that height. When the faces at the top are not on
+        // one plane, the piece is cut by a plane a little below the lower level: its cap is then one face, 1e-5 mm (10 nanometres) short of where it was. (Moving the vertices
+        // within 5e-6 mm of the top onto it instead broke the piece's manifold.) A cap that is already one plane is left alone.
+        double top = -kInf, lowestNearTop = kInf;
+        for (std::size_t i = 0; i < m.pourHalfMesh.vertexCount(); ++i) top = std::max(top, m.pourHalfMesh.positions[3 * i + 2]);
+        for (std::size_t i = 0; i < m.pourHalfMesh.vertexCount(); ++i)
+          if (m.pourHalfMesh.positions[3 * i + 2] >= top - 5e-6) lowestNearTop = std::min(lowestNearTop, m.pourHalfMesh.positions[3 * i + 2]);
+        if (top - lowestNearTop > 1e-9 * std::max(1.0, std::fabs(top))) {
+          const Bounds3 whole = m.pourHalf->bounds();
+          const Bounds3 below = boundsFromCorners(whole.min.x - 1, whole.min.y - 1, whole.min.z - 1, whole.max.x + 1, whole.max.y + 1, lowestNearTop - 1e-5);
+          const SolidPtr cut = engine.intersect(m.pourHalf, engine.box(below));
+          const MeshPayload cutMesh = exportMesh(engine, cut, name.c_str());
+          const MasterBodyFacts cutFacts = analyzeSolidBody(cutMesh);
+          if (cutFacts.componentCount == 1 && cutFacts.watertight && cutFacts.manifold && std::fabs(cutFacts.volumeMm3 - p.g.facts.volumeMm3) <= 1e-4 * p.g.facts.volumeMm3) {
+            m.pourHalf = cut;
+            m.pourHalfMesh = cutMesh;
+            p.g.facts.volumeMm3 = cutFacts.volumeMm3;
+          }
+        }
+      }
       const Bounds3 pour = m.pourHalf->bounds();  // the headspace box takes its extents from the half itself so that their faces coincide exactly (see invert in buildCandidate)
       m.fillTop = pour.max.z;
       const Bounds3 tool = boundsFromCorners(pour.min.x - mw, pour.min.y - mw, 0, pour.max.x + mw, pour.max.y + mw, m.fillTop + free);
@@ -1151,7 +1256,23 @@ BuildResult buildThreePieceUnguarded(IMeshGeometryEngine& engine, const MasterSe
       return std::nullopt;
     };
     const auto sweep = [&](const SolidPtr& moving, const MeshPayload& movingMesh, double dz, const std::vector<const MeshPayload*>& obstacles) {
-      return verifySweep(engine, moving, movingMesh, dz, obstacles, profile, toleranceMm, reachMm, hooks, 0.0);
+      SweepOutcome first = verifySweep(engine, moving, movingMesh, dz, obstacles, profile, toleranceMm, reachMm, hooks, 0.0);
+      if (first.verification != MasterVerification::Blocked) return first;
+      // Blocked: before that is believed, ask whether it is a sheet in an obstacle (a layer of picometres left by the shadow Booleans) that the body would have to pass through.
+      std::vector<MeshPayload> cleaned;
+      cleaned.reserve(obstacles.size());
+      int dropped = 0;
+      for (const MeshPayload* o : obstacles) {
+        int d = 0;
+        cleaned.push_back(withoutFilmFaces(*o, dz, std::max(2 * toleranceMm, 1e-6), d));
+        dropped += d;
+      }
+      if (dropped == 0) return first;
+      std::vector<const MeshPayload*> pointers;
+      for (const MeshPayload& c : cleaned) pointers.push_back(&c);
+      SweepOutcome second = verifySweep(engine, moving, movingMesh, dz, pointers, profile, toleranceMm, reachMm, hooks, 0.0);
+      second.note += (second.note.empty() ? "" : "; ") + std::to_string(dropped) + " obstacle face(s) ignored: the obstacle's material behind each is a sheet thinner than " + fmt(std::max(2 * toleranceMm, 1e-6)) + " mm (first sweep: " + first.note + ")";
+      return second;
     };
     for (std::size_t i = 0; i < pieces.size(); ++i) {
       const std::string name = masterToolName(pieces[i].id);

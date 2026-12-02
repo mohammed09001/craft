@@ -73,6 +73,12 @@ MeshPayload exportMesh(IMeshGeometryEngine& engine, const SolidPtr& solid, const
 std::string factsText(const MeshPayload& m);
 std::string axisText(const V3& u);
 MeshPayload rotatedMesh(const std::vector<float>& positions, const std::vector<std::uint32_t>& indices, const Frame& frame);
+
+/// The frame of two release directions that are square to one another: z along u, x along the part of v square to u. False (and `frame` untouched) when they are not
+/// square to within 0.02.
+bool squareFrameFor(const V3& u, const V3& v, Frame& frame);
+/// Puts the faces that are square to a coordinate axis on exact planes (see the definition).
+void snapSquareFacesToPlanes(MeshPayload& mesh, double gapMm, double maxTilt, double& moved);
 MeshPayload mapMesh(const MeshPayload& in, const std::function<V3(const V3&)>& f);
 Bounds3 boundsFromCorners(double x0, double y0, double z0, double x1, double y1, double z1);
 BodySplit splitBodies(const MeshPayload& m);
