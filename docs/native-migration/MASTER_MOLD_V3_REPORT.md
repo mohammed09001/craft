@@ -272,6 +272,26 @@ parts whose features line up exactly with the pull direction.**
 
 Not done: robustness for rotated parts; vents, keys and draft on three-piece molds; pour checks for the cores beyond a flat top; more than one core direction;
 physical test.
+## Addendum 12: the rotated three-piece case, investigated and not fixed (no code kept)
+
+Goal: build the three-piece mold of addendum 11 for a part in any orientation. Everything below was measured on the block with two blind holes, turned by one
+arbitrary rotation. The experiments are saved as `LOGotated-case-experiments.patch` (384 lines) and were backed out; the source is as committed in `a108beb`.
+
+**Found:**
+- The model-frame split is clean; the pull-frame build is not. The cause is not one thing: (1) faces meant to run along the pull have tilts from 1e-9 to 1.5e-5 from
+  rounding, and a cutoff of 1e-6 kept 44 of them as razor-thin shadow prisms; a cutoff of twice the input's resolution across the face's own size (a physical rule)
+  removes that. (2) The kernel's single-precision input (kept on purpose to match the reference) adds more near-coincident faces; a double-precision twin of the
+  engine (`makePreciseTwin`, used only for this build) made halves A and B come out as one clean closed solid each, after dropping the specks of no volume beside
+  them. (3) **The side core (the 549 mm^3 plug) always comes out with zero-thickness fins** (9 edges where two triangles lie on each other facing opposite ways,
+  18 to 26 non-manifold edges), however it is computed.
+
+**Tried on the core, none worked:** a coarser merge tolerance (single and double precision), kernel `simplify` (once changed a piece's volume from 9,000 to
+10,592 mm^3: unsafe), snapping every near-parallel edge to exactly parallel (51 bodies), rebuilding from the piece's own mesh with merge distances from 1e-7 to
+1e-4 mm, removing identical opposite-facing triangle pairs, and computing the core as the mold minus the clean A and B.
+
+**So:** with A and B clean the remaining blocker is the fin geometry at the core's mouth, where the core, half A and the product's face meet. A different construction
+of the core (not as a Boolean remainder), or a mesh-level repair that removes fins that are not identical triangle pairs, is needed. Not started. Rotated parts stay
+refused as `needs_side_core`.
 ## 7. Reproducing
 
 ```powershell
