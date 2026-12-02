@@ -15,6 +15,7 @@ struct MasterProcessProfile {
   std::string profileId = "rigidTwoPart";
   std::optional<double> workingWallMm;      // working-mold margin around the part (default: 15 % of the largest extent, clamped to 10..25)
   std::optional<double> sprueRadiusMm;      // final-cast inlet radius (default: 4 % of the largest extent, clamped to 3..8)
+  bool allowSideCores = true;               // a product two halves cannot release may get a third piece, a side core, each cast in its own master (false: refuse it, saying so)
   double ventRadiusMm = 1.0;                // air vents: channels through half A over the cavity's other high points (0: none)
   int maxVents = 8;
   double masterWallMm = 4;                  // containment wall around the fill domain

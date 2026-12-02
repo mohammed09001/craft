@@ -444,6 +444,9 @@ unchanged, test added. Step statuses unchanged.
 Moved-apart overlap check (0.01 mm^3) on adaptive seams. Lens #5 now succeeds on another axis and passes the independent check; the 0.2 mm film allowance is
 unchanged. 55/56 CTest in the full run, the one app-hover failure passed alone. Step statuses unchanged.
 
+## After close-out: three-piece molds (stage two)
+
+Acceptance rule 1 changed by the owner: A and B, plus up to three side cores. Built and verified for axis-aligned parts; a rotated part is refused. Step statuses unchanged.
 ## Steps
 
 | ID | Status | Evidence, observation, next action |

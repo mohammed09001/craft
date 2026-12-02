@@ -31,6 +31,7 @@
 #include "master/MasterSplit.h"
 #include "master/MeshRepair.h"
 #include "master/MasterSweep.h"
+#include "master/MasterSideCore.h"
 
 namespace craft::planner {
 
@@ -824,6 +825,280 @@ BuildResult buildCandidate(IMeshGeometryEngine& engine, const MasterSeedSnapshot
   BuildResult failed;
   failed.failure = failureOf(MasterOutcomeCode::ConstructionFailure, MasterReleaseStage::None,
                              std::string("the geometry kernel faulted (exception code ") + code + ") while building and verifying this candidate; the candidate was abandoned and nothing from it was used.", {}, "kernel_fault");
+  return failed;
+}
+
+
+/// The three-piece build: see MasterConstruction.h.
+BuildResult buildThreePieceUnguarded(IMeshGeometryEngine& engine, const MasterSeedSnapshot& seed, const MasterProcessProfile& profile, const V3& u, const V3& vModel, double toleranceMm,
+                                     double reachMm, const MasterMoldEngineHooks& hooks, const std::function<void(const char*, const std::string&)>& emit) {
+  BuildResult result;
+  try {
+    const Frame frame = frameForAxis(u);
+    const MeshPayload pullMesh = rotatedMesh(seed.sourceMesh.positions, seed.sourceMesh.indices, frame);
+    const SolidPtr part = engine.solidFromMesh(pullMesh, toleranceMm, "Mesh preparation");
+    const Bounds3 pb = part->bounds();
+    const double extent = std::max({pb.max.x - pb.min.x, pb.max.y - pb.min.y, pb.max.z - pb.min.z});
+    const double wall = workingWallFor(profile, pb);
+    const double mw = profile.masterWallMm, free = profile.freeboardMm, baseT = profile.masterBaseMm;
+    const double sprueR = profile.sprueRadiusMm.value_or(std::clamp(0.04 * extent, 3.0, 8.0));
+    const Bounds3 env = boundsFromCorners(pb.min.x - wall, pb.min.y - wall, pb.min.z - wall, pb.max.x + wall, pb.max.y + wall, pb.max.z + wall);
+    const SolidPtr envBox = engine.box(env);
+    const MeshPayload partMesh = exportMesh(engine, part, "Mesh export");
+    const V3 vPull = unit(frame.apply(vModel));
+
+    // ---- the pieces: A sees out along +u, B along -u, the cores along neither ----
+    throwIfCancelled(hooks);
+    emit("building_working_halves", "splitting the mold into three pieces around the product");
+    const ShadowSplit split = splitByShadows(engine, part, partMesh, envBox, Point3{0, 0, 1}, toleranceMm, hooks);
+    std::vector<SolidPtr> coreBodies;
+    const double moldVolume = split.mold->isEmpty() ? 0.0 : split.mold->volume();
+    for (const SolidPtr& piece : engine.decompose(split.core))
+      if (!piece->isEmpty() && piece->volume() >= 1e-3 + 1e-5 * moldVolume) coreBodies.push_back(piece);
+    if (coreBodies.empty() || coreBodies.size() > static_cast<std::size_t>(kMaxMasterTools - kMasterToolCount))
+      return {std::nullopt, failureOf(MasterOutcomeCode::ConstructionFailure, MasterReleaseStage::None, "the mold splits into " + std::to_string(coreBodies.size()) + " side core(s); a plan holds one to " + std::to_string(kMaxMasterTools - kMasterToolCount) + ".", {}, "side_cores")};
+
+    // The final-cast inlet runs up through half A, from a disc wholly inside the product.
+    double apexZ = -kInf;
+    for (std::size_t i = 0; i < partMesh.vertexCount(); ++i) apexZ = std::max(apexZ, partMesh.positions[3 * i + 2]);
+    const std::optional<Inlet> inlet = findInlet(engine, part, partMesh, apexZ, extent, sprueR, hooks);
+    if (!inlet) return {std::nullopt, failureOf(MasterOutcomeCode::ConstructionFailure, MasterReleaseStage::None, "no point near the top of the product can hold a final-cast inlet channel whose base lies wholly inside the product.", {}, "no_inlet")};
+    const SolidPtr sprue = engine.cylinder(inlet->radius, env.max.z - inlet->baseZ + 1.0, 32, {0, 0, 1}, {inlet->x, inlet->y, inlet->baseZ});
+
+    struct Piece {
+      Geometry g;
+      V3 dir;  // pull frame: how it leaves
+      MasterToolId id;
+      Affine toPrint;
+    };
+    std::vector<Piece> pieces;
+    pieces.push_back({{"Working half A", engine.subtract(split.a, sprue), {}, {}}, {0, 0, 1}, MasterToolId::A, {}});
+    pieces.push_back({{"Working half B", split.b, {}, {}}, {0, 0, -1}, MasterToolId::B, {}});
+    for (std::size_t k = 0; k < coreBodies.size(); ++k)
+      pieces.push_back({{std::string("Working half ") + masterToolLetter(static_cast<MasterToolId>(2 + k)) + " (side core)", coreBodies[k], {}, {}}, vPull, static_cast<MasterToolId>(2 + k), {}});
+    for (Piece& p : pieces) {
+      if (p.g.solid->isEmpty()) return {std::nullopt, failureOf(MasterOutcomeCode::ConstructionFailure, MasterReleaseStage::None, p.g.label + " is empty.", {}, "not_single_closed_solid")};
+      p.g.mesh = exportMesh(engine, p.g.solid, p.g.label.c_str());
+      p.g.facts = analyzeSolidBody(p.g.mesh);
+      if (p.g.facts.componentCount != 1 || !p.g.facts.watertight || !p.g.facts.manifold || !(p.g.facts.volumeMm3 > 0))
+        return {std::nullopt, failureOf(MasterOutcomeCode::ConstructionFailure, MasterReleaseStage::None,
+                                        p.g.label + " is not a single closed solid (" + factsText(p.g.mesh) + "); " + bodyVolumes(p.g.mesh) + (pinchEdges(p.g.mesh).find("0 pinched") == 0 ? "" : "; " + pinchEdges(p.g.mesh)) + ".", {}, "not_single_closed_solid")};
+    }
+
+    // ---- masters: each piece stands in its own print frame with the end it leaves by facing up ----
+    throwIfCancelled(hooks);
+    emit("inverting_masters", "inverting each piece into its own master");
+    struct MasterBuild {
+      SolidPtr pourHalf, solid;
+      MeshPayload mesh, pourHalfMesh;
+      MasterBodyFacts facts;
+      double fillTop = 0, fillVolume = 0, headVolume = 0;
+    };
+    std::vector<MasterBuild> builds;
+    for (Piece& p : pieces) {
+      Affine rot = fromFrame(frameForAxis(p.dir));
+      rot.m[11] += baseT - engine.transform(p.g.solid, rot.m)->bounds().min.z;  // the lowest point stands on the base
+      p.toPrint = rot;
+      MasterBuild m;
+      const std::string name = masterToolName(p.id);
+      m.pourHalf = engine.transform(p.g.solid, rot.m);
+      m.pourHalfMesh = exportMesh(engine, m.pourHalf, name.c_str());
+      const Bounds3 pour = m.pourHalf->bounds();  // the headspace box takes its extents from the half itself so that their faces coincide exactly (see invert in buildCandidate)
+      m.fillTop = pour.max.z;
+      const Bounds3 tool = boundsFromCorners(pour.min.x - mw, pour.min.y - mw, 0, pour.max.x + mw, pour.max.y + mw, m.fillTop + free);
+      const SolidPtr head = engine.box(boundsFromCorners(pour.min.x, pour.min.y, m.fillTop, pour.max.x, pour.max.y, m.fillTop + free));
+      m.headVolume = head->volume();
+      m.solid = engine.subtract(engine.box(tool), engine.unionOf({m.pourHalf, head}));
+      m.mesh = exportMesh(engine, m.solid, name.c_str());
+      m.facts = analyzeSolidBody(m.mesh);
+      m.fillVolume = engine.box(tool)->volume() - m.facts.volumeMm3 - m.headVolume;
+      builds.push_back(std::move(m));
+    }
+    std::vector<double> measuredWall(pieces.size(), 0.0);
+    for (std::size_t i = 0; i < pieces.size(); ++i) {
+      const MasterBuild& m = builds[i];
+      const std::string tool = masterToolName(pieces[i].id);
+      if (m.facts.componentCount != 1 || !m.facts.watertight || !m.facts.manifold || !(m.facts.volumeMm3 > 0))
+        return {std::nullopt, failureOf(MasterOutcomeCode::ConstructionFailure, MasterReleaseStage::None, tool + " is not a single closed printable solid (" + factsText(m.mesh) + "); " + bodyVolumes(m.mesh) + ".", {}, "not_single_closed_solid")};
+      const double expected = pieces[i].g.facts.volumeMm3;
+      if (std::fabs(m.fillVolume - expected) > 1e-6 * expected + 1e-6)
+        return {std::nullopt, failureOf(MasterOutcomeCode::InternalError, MasterReleaseStage::None, tool + ": the fill domain reconstructed from the master (" + fmt(m.fillVolume) + " mm^3) does not match its piece (" + fmt(expected) + " mm^3).")};
+      if (seed.printerBuildVolume && !fitsPrintBed(m.facts.bounds.max.x - m.facts.bounds.min.x, m.facts.bounds.max.y - m.facts.bounds.min.y, m.facts.bounds.max.z - m.facts.bounds.min.z, *seed.printerBuildVolume))
+        return {std::nullopt, failureOf(MasterOutcomeCode::ResourceLimit, MasterReleaseStage::None, tool + " does not fit the printer build volume.", {}, "printer_volume")};
+      throwIfCancelled(hooks);
+      const MasterContainment held = inspectMasterContainment(engine, m.solid);
+      if (held.fillBodies != 1 || !held.openAtTop || held.wallMm < mw - 0.01 || held.floorMm < baseT - 0.01)
+        return {std::nullopt, failureOf(MasterOutcomeCode::ConstructionFailure, MasterReleaseStage::None,
+                                        tool + " would not hold the mold-making material: " + std::to_string(held.fillBodies) + " separate fill space(s), " + (held.openAtTop ? "open" : "closed") + " at the top, walls " +
+                                            fmt(held.wallMm) + " mm, floor " + fmt(held.floorMm) + " mm.",
+                                        {}, "containment")};
+      measuredWall[i] = std::min(held.wallMm, held.floorMm);
+    }
+
+    // ---- release verification: every piece out of its master, then A, the cores and B off the product in that order ----
+    throwIfCancelled(hooks);
+    emit("verifying_release", "sweeping each release motion over the final solids");
+    MasterMoldPlan plan;
+    double sliding = 0;
+    const auto direction = [&](const V3& pullDir) { return toPoint(frame.inverse(pullDir)); };
+    const auto record = [&](MasterReleaseStage stage, MasterToolId subject, const V3& pullDir, const SweepOutcome& s, const std::string& what) -> std::optional<MasterFailure> {
+      MasterReleaseCheck chk;
+      chk.stage = stage;
+      chk.subject = subject;
+      chk.verification = s.verification;
+      chk.direction = direction(pullDir);
+      chk.marginMm = 0;
+      chk.method = "translation-sweep (opposing faces extruded back over the moving solid, exact intersection)";
+      chk.note = what + ": " + std::to_string(s.opposingFaces) + " opposing face(s)" + (s.slidingAreaMm2 > 0 ? ", " + fmt(s.slidingAreaMm2) + " mm^2 zero-draft sliding contact" : "") +
+                 (s.filmContactMm3 > 0 ? "; " + fmt(s.filmContactMm3) + " mm^3 of overlap counted as contact (films up to " + fmt(s.filmLimitMm) + " mm)" : "") + (s.note.empty() ? "" : "; " + s.note);
+      emit("verifying_release", chk.note + " [" + fmt(s.elapsedMs) + " ms]");
+      sliding += s.slidingAreaMm2;
+      plan.releaseChecks.push_back(chk);
+      if (s.verification == MasterVerification::Blocked) return failureOf(MasterOutcomeCode::BlockedRelease, stage, what + " is blocked: " + s.note, {}, "swept_overlap");
+      if (s.verification == MasterVerification::Unverified) return failureOf(MasterOutcomeCode::UnresolvedVerification, stage, what + " could not be certified: " + s.note, {}, s.kernelStalled ? "kernel_stalled" : "sweep_interval");
+      return std::nullopt;
+    };
+    const auto sweep = [&](const SolidPtr& moving, const MeshPayload& movingMesh, double dz, const std::vector<const MeshPayload*>& obstacles) {
+      return verifySweep(engine, moving, movingMesh, dz, obstacles, profile, toleranceMm, reachMm, hooks, 0.0);
+    };
+    for (std::size_t i = 0; i < pieces.size(); ++i) {
+      const std::string name = masterToolName(pieces[i].id);
+      if (auto f = record(MasterReleaseStage::MasterToWorkingMold, pieces[i].id, pieces[i].dir, sweep(builds[i].pourHalf, builds[i].pourHalfMesh, 1, {&builds[i].mesh}), pieces[i].g.label + " out of " + name)) return {std::nullopt, *f};
+    }
+    // The pieces and the product must not overlap one another (obstacles one at a time: the union of bodies that only touch is not trusted).
+    double matingContact = 0;
+    const auto interference = [&](const SolidPtr& s) {
+      if (s->isEmpty() || s->volume() <= profile.clearVolumeMm3) return 0.0;
+      if (!isContactFilm(exportMesh(engine, s, "Mating overlap"), s->volume(), std::max(2 * toleranceMm, 0.0))) return s->volume();
+      matingContact += s->volume();
+      return 0.0;
+    };
+    double overlap = 0;
+    for (std::size_t i = 0; i < pieces.size(); ++i) {
+      overlap += interference(engine.intersect(pieces[i].g.solid, part));
+      for (std::size_t j = i + 1; j < pieces.size(); ++j) overlap += interference(engine.intersect(pieces[i].g.solid, pieces[j].g.solid));
+    }
+    if (overlap > 0)
+      return {std::nullopt, failureOf(MasterOutcomeCode::BlockedRelease, MasterReleaseStage::WorkingMoldAssembly, "the assembled pieces and the product overlap by " + fmt(overlap) + " mm^3.", {}, "assembly_overlap")};
+
+    // A first, along +u, off everything; each core along +v off B, the product and the other cores; B last, along -u, off the product.
+    {
+      std::vector<const MeshPayload*> others{&partMesh};
+      for (std::size_t j = 1; j < pieces.size(); ++j) others.push_back(&pieces[j].g.mesh);
+      if (auto f = record(MasterReleaseStage::WorkingMoldAssembly, MasterToolId::A, pieces[0].dir, sweep(pieces[0].g.solid, pieces[0].g.mesh, 1, others), "working half A off the other pieces and the product")) return {std::nullopt, *f};
+    }
+    const Affine toCoreFrame = fromFrame(frameForAxis(vPull));
+    const auto inCoreFrame = [&](const SolidPtr& s, const char* label) {
+      const SolidPtr t = engine.transform(s, toCoreFrame.m);
+      return std::make_pair(t, exportMesh(engine, t, label));
+    };
+    for (std::size_t k = 2; k < pieces.size(); ++k) {
+      const auto moving = inCoreFrame(pieces[k].g.solid, "Side core");
+      const auto product = inCoreFrame(part, "Product");
+      const auto bottom = inCoreFrame(pieces[1].g.solid, "Half B");
+      std::vector<std::pair<SolidPtr, MeshPayload>> kept;
+      for (std::size_t j = 2; j < pieces.size(); ++j)
+        if (j != k) kept.push_back(inCoreFrame(pieces[j].g.solid, "Side core"));
+      std::vector<const MeshPayload*> others{&product.second, &bottom.second};
+      for (const auto& o : kept) others.push_back(&o.second);
+      if (auto f = record(MasterReleaseStage::WorkingMoldAssembly, pieces[k].id, pieces[k].dir, sweep(moving.first, moving.second, 1, others), pieces[k].g.label + " off half B, the product and the other cores")) return {std::nullopt, *f};
+    }
+    if (auto f = record(MasterReleaseStage::WorkingMoldAssembly, MasterToolId::B, pieces[1].dir, sweep(pieces[1].g.solid, pieces[1].g.mesh, -1, {&partMesh}), "working half B off the product")) return {std::nullopt, *f};
+    if (auto f = record(MasterReleaseStage::ProductRelease, MasterToolId::A, pieces[0].dir, sweep(part, partMesh, 1, {&pieces[1].g.mesh}), "product out of half B")) return {std::nullopt, *f};
+    if (auto f = record(MasterReleaseStage::ProductRelease, MasterToolId::B, pieces[1].dir, sweep(part, partMesh, -1, {&pieces[0].g.mesh}), "product out of half A")) return {std::nullopt, *f};
+
+    // ---- reproduction fidelity: the pieces must leave exactly the product plus the inlet (taken away one piece at a time) ----
+    throwIfCancelled(hooks);
+    emit("finalizing", "measuring reproduction fidelity");
+    const Bounds3 region = boundsFromCorners(pb.min.x - 1, pb.min.y - 1, pb.min.z - 1, pb.max.x + 1, pb.max.y + 1, pb.max.z + 1);
+    const SolidPtr regionBox = engine.box(region);
+    SolidPtr left = envBox;
+    for (const Piece& p : pieces) left = engine.subtract(left, p.g.solid);
+    const SolidPtr recon = engine.intersect(left, regionBox);
+    const SolidPtr reference = engine.intersect(engine.unionOf({part, sprue}), regionBox);
+    const SolidPtr both = engine.intersect(recon, reference);
+    const double volumeOfBoth = both->isEmpty() ? 0.0 : both->volume();
+    const double xorVolume = std::max(0.0, (recon->isEmpty() ? 0.0 : recon->volume()) + (reference->isEmpty() ? 0.0 : reference->volume()) - 2 * volumeOfBoth);
+    plan.fidelity.toleranceMm = profile.fidelityToleranceMm;
+    plan.fidelity.meanDeviationMm = xorVolume / std::max(meshArea(partMesh), 1e-12);
+    if (!recon->isEmpty() && !reference->isEmpty())
+      plan.fidelity.sampledMaxDeviationMm = sampledSurfaceDeviationMm(exportMesh(engine, recon, "Fidelity reproduction"), exportMesh(engine, reference, "Fidelity reference"), kFidelitySamples);
+    plan.fidelity.measured = true;
+    plan.fidelity.method = "xor-volume-per-product-area (the pieces taken from the envelope one at a time vs product + inlet)";
+
+    // ---- the contract ----
+    const Affine fromModel = fromFrame(frame);
+    const auto toModel = [&](const V3& p) { return frame.inverse(p); };
+    plan.sourceGeometryVersion = seed.sourceGeometryVersion;
+    plan.seam.kind = "three-piece";
+    plan.seam.pullAxis = toPoint(u);
+    plan.seam.planeOffsetMm = 0;
+    plan.seam.description = "three pieces: half A leaves along " + axisText(u) + ", then " + std::to_string(pieces.size() - 2) + " side core(s) along " + axisText(vModel) + ", then half B along " + axisText(scaled(u, -1)) +
+                            "; A is the mold that sees out along +u, B the mold hidden from +u that sees out along -u, the cores what is seen along neither.";
+    plan.masters.resize(pieces.size());
+    plan.halves.resize(pieces.size());
+    plan.materials.resize(pieces.size());
+    for (std::size_t i = 0; i < pieces.size(); ++i) {
+      const MasterBuild& m = builds[i];
+      MasterTool& tool = plan.masters[i];
+      tool.id = pieces[i].id;
+      tool.name = masterToolName(pieces[i].id);
+      tool.mesh = m.mesh;
+      tool.facts = m.facts;
+      tool.printFromModel = toColumnMajor4(compose(pieces[i].toPrint, fromModel));
+      tool.pourDirection = {0, 0, 1};
+      tool.fillVolumeMm3 = m.fillVolume;
+      tool.minimumWallMm = measuredWall[i];
+      tool.registrationFeatureIds.clear();  // none: the pieces locate by their sliding faces
+      tool.ventFeatureIds.clear();
+      if (i == 0) tool.ventFeatureIds = {"A:inlet-post"};
+      VirtualWorkingHalf& half = plan.halves[i];
+      half.id = pieces[i].id;
+      half.name = pieces[i].g.label;
+      half.mesh = mapMesh(pieces[i].g.mesh, toModel);
+      half.facts = analyzeSolidBody(half.mesh);
+      half.releaseDirection = direction(pieces[i].dir);
+      plan.materials[i] = estimateMasterMaterial(pieces[i].id, m.fillVolume, profile.wasteMargin, profile.workingMoldDensityGPerCm3);
+    }
+    plan.warnings.push_back("A three-piece mold: half A, " + std::to_string(pieces.size() - 2) + " side core(s) and half B are cast in separate masters. Assemble B, put the core(s) in, then A; to release, take A off first (along " +
+                            axisText(u) + "), then the core(s) (along " + axisText(vModel) + "), then B.");
+    plan.warnings.push_back("No registration keys: the pieces locate by their sliding faces, which are parallel to the pull. Clamp them, or add keys by hand.");
+    if (sliding > 0)
+      plan.warnings.push_back(fmt(sliding) + " mm^2 of faces are parallel to the release motion (zero draft). They slide without interference in the digital model, but friction, adhesion and shrinkage can bind them in practice.");
+    plan.residualUncertainty = {
+        "Digital validation only: shrinkage, adhesion, print quality, release-agent behaviour and material properties are not modelled.",
+        "Release is verified for translation, piece by piece in the order above; other release motions and any force needed were not searched or measured.",
+        "Air entrapment is not assessed for a three-piece mold and no vents are generated beyond the inlet.",
+        "The working-mold material, the master print material and the final cast material are three separate roles; none is assumed flexible.",
+        "The mold's outer sides are straight (no draft) on a three-piece mold."};
+    if (matingContact > 0) plan.residualUncertainty.push_back(fmt(matingContact) + " mm^3 of overlap between the assembled pieces and the product was counted as contact.");
+    if (plan.fidelity.sampledMaxDeviationMm >= 0)
+      plan.residualUncertainty.push_back("Farthest sampled point between the reproduced and source surfaces: " + fmt(plan.fidelity.sampledMaxDeviationMm) + " mm (finite samples, not a bound).");
+    std::string volumes;
+    for (const MasterBuild& m : builds) volumes += "|" + fmt(m.fillVolume);
+    plan.fingerprint = "master-plan:" + finishHash(hashText(seed.seedId + "|" + seed.sourceGeometryVersion + "|three-piece|" + axisText(u) + "|" + axisText(vModel) + volumes));
+    result.plan = std::move(plan);
+  } catch (const CodedError& error) {
+    if (isJobStop(error)) throw;
+    result.failure = failureOf(MasterOutcomeCode::ConstructionFailure, MasterReleaseStage::None, std::string("geometry kernel failure: ") + error.what(), {}, "kernel");
+  } catch (const std::bad_alloc&) {
+    throw;
+  } catch (const std::exception& error) {
+    result.failure = failureOf(MasterOutcomeCode::ConstructionFailure, MasterReleaseStage::None, std::string("geometry kernel failure: ") + error.what(), {}, "kernel");
+  }
+  return result;
+}
+
+BuildResult buildThreePiece(IMeshGeometryEngine& engine, const MasterSeedSnapshot& seed, const MasterProcessProfile& profile, const V3& u, const V3& v, double toleranceMm, double reachMm,
+                            const MasterMoldEngineHooks& hooks, const std::function<void(const char*, const std::string&)>& emit) {
+  BuildResult built;
+  unsigned long fault = 0;
+  if (runGuarded([&] { built = buildThreePieceUnguarded(engine, seed, profile, u, v, toleranceMm, reachMm, hooks, emit); }, &fault)) return built;
+  char code[24];
+  std::snprintf(code, sizeof code, "0x%08lX", fault);
+  BuildResult failed;
+  failed.failure = failureOf(MasterOutcomeCode::ConstructionFailure, MasterReleaseStage::None,
+                             std::string("the geometry kernel faulted (exception code ") + code + ") while building and verifying the three-piece mold; nothing from it was used.", {}, "kernel_fault");
   return failed;
 }
 

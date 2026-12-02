@@ -654,9 +654,20 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
         }
       }
       if (!split.valid) tried = std::to_string(attempts) + " direction pair(s) tried: " + tried;
-      if (split.valid) {
+      if (split.valid && profile.allowSideCores) {
+        emit("choosing_seam", "building the three-piece mold");
+        BuildResult built = buildThreePiece(engine, seed, profile, toV3(split.a), toV3(split.core), policy.booleanToleranceMm, planeTol, hooks, emit);
+        searchLog.push_back("three-piece mold: " + split.note + " -> " + (built.plan ? std::string("success") : built.failure ? std::string(masterOutcomeCodeName(built.failure->code)) + "/" + built.failure->subcode + ": " + built.failure->message.substr(0, 200) : std::string("no result")));
+        if (built.plan) {
+          emit("finalizing", "publishing the masters");
+          return noted(makeMasterOutcome(std::move(*built.plan), elapsed()));
+        }
+        if (built.failure && built.failure->subcode == "kernel_stalled") return makeMasterFailure(std::move(*built.failure), elapsed());
         none.subcode = "needs_side_core";
-        none.message = "this product cannot be released by two cast halves, but a three-piece mold can: " + split.note + " Two halves poured in their own masters cannot do it (the piece that releases sideways would have to reach the mold's edge and block the other half), and this planner builds only two masters, so nothing was built. " + none.message;
+        none.message = "this product cannot be released by two cast halves; a three-piece mold with a side core passed the first check (" + split.note + ") but could not be built: " + (built.failure ? built.failure->message : std::string("no result")) + " " + none.message;
+      } else if (split.valid) {
+        none.subcode = "needs_side_core";
+        none.message = "this product cannot be released by two cast halves, but a three-piece mold can: " + split.note + " Side cores are switched off in the process settings, so nothing was built. " + none.message;
         searchLog.push_back("side core: " + split.note);
       } else {
         none.diagnostics.push_back("side core: a three-piece split along the census directions did not hold: " + tried);

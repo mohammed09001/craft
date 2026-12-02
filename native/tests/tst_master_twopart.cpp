@@ -204,15 +204,57 @@ class TstMasterTwoPart : public QObject {
     part = engine_->subtract(part, engine_->cylinder(4, 14, 32, {0, 1, 0}, {-5, 4, 0}));  // opens on +y
     return engine_->meshFromSolid(part, {}, "block with two blind holes");
   }
-  void refusal_aBlockWithBlindHolesOnTwoFacesNeedsASideCore() {
+  void construction_aBlockWithBlindHolesOnTwoFacesGetsAThreePieceMold() {
+    const MeshPayload block = blockWithBlindHolesOnAdjacentFaces();
+    const MasterMoldOutcome o = planTwoPartMasters(*engine_, seedFor(block, "three pieces"));
+    QVERIFY2(o.success(), describe(o).c_str());
+    QCOMPARE(o.plan->masters.size(), std::size_t{3});
+    QCOMPARE(o.plan->halves.size(), std::size_t{3});
+    QCOMPARE(o.plan->materials.size(), std::size_t{3});
+    QCOMPARE(o.plan->seam.kind, std::string("three-piece"));
+    QCOMPARE(std::string(o.plan->masters[2].name), std::string("Master C"));
+    verifyIndependently(block, o);
+  }
+  void construction_aRotatedBlockIsEitherBuiltAndVerifiedOrRefusedWithItsReason() {
+    // Known limit: after rotating the block the kernel leaves sheets of no volume between the pieces (float32 rounding), and the build can fail its closed-solid
+    // check. Whatever happens it must never be a success the independent check rejects.
     MeshPayload turned = blockWithBlindHolesOnAdjacentFaces();
     rotate(turned, 0.3, -0.5, 0.8, 37);
-    for (const MeshPayload& block : {blockWithBlindHolesOnAdjacentFaces(), turned}) {
-      const MasterMoldOutcome o = planTwoPartMasters(*engine_, seedFor(block, "side core"));
-      QVERIFY2(!o.success(), "two halves cannot release this block");
+    const MasterMoldOutcome o = planTwoPartMasters(*engine_, seedFor(turned, "three pieces turned"));
+    if (o.success()) {
+      verifyIndependently(turned, o);
+    } else {
       QVERIFY2(o.failure.has_value() && o.failure->subcode == "needs_side_core", describe(o).c_str());
       QVERIFY(o.failure->message.find("three-piece") != std::string::npos);
     }
+  }
+  void export_aThreePieceMoldWritesEveryMaster() {
+    const MasterMoldOutcome o = planTwoPartMasters(*engine_, seedFor(blockWithBlindHolesOnAdjacentFaces(), "export three"));
+    QVERIFY2(o.success(), describe(o).c_str());
+    const auto plan = std::make_shared<const MasterMoldPlan>(*o.plan);
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    const toolingexport::MasterExportPlan what = toolingexport::planMasterToolingExport({"current", plan, {}}, "block.stl");
+    QCOMPARE(what.files.size(), std::size_t{3});
+    toolingexport::MasterExportOptions options;
+    options.modelName = "block.stl";
+    options.exportedAtUtc = "2026-01-01T00:00:00Z";
+    options.write3mf = true;
+    const toolingexport::MasterExportResult written = toolingexport::writeMasterToolingExport(what, folder.path().toStdWString(), options);
+    QCOMPARE(written.files.size(), std::size_t{3});
+    QVERIFY(!written.threeMf.empty());
+    for (const char* letter : {"A", "B", "C"}) {
+      bool found = false;
+      for (const auto& file : written.files) found = found || file.filename().string().find(std::string("_master_") + letter + ".stl") != std::string::npos;
+      QVERIFY2(found, letter);
+    }
+  }
+  void construction_sideCoresCanBeSwitchedOff() {
+    MasterProcessProfile off;
+    off.allowSideCores = false;
+    const MasterMoldOutcome o = planTwoPartMasters(*engine_, seedFor(blockWithBlindHolesOnAdjacentFaces(), "no cores"), off);
+    QVERIFY(!o.success());
+    QVERIFY2(o.failure.has_value() && o.failure->subcode == "needs_side_core", describe(o).c_str());
   }
   void search_aRotatedMushroomIsStillFound() {
     MeshPayload m = lathe({{0, 0}, {5, 0}, {5, 20}, {15, 20}, {15, 28}, {0, 28}}, 48);

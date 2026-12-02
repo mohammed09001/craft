@@ -8,8 +8,8 @@ namespace craft {
 
 // --- derivations ------------------------------------------------------------------------------------------------------------
 
-std::string masterBodyKey(MasterToolId id) { return id == MasterToolId::A ? "master-a" : "master-b"; }
-std::string halfBodyKey(MasterToolId id) { return id == MasterToolId::A ? "half-a" : "half-b"; }
+std::string masterBodyKey(MasterToolId id) { return std::string("master-") + static_cast<char>('a' + static_cast<int>(id)); }
+std::string halfBodyKey(MasterToolId id) { return std::string("half-") + static_cast<char>('a' + static_cast<int>(id)); }
 
 bool masterBodyDefaultVisible(const std::string& key) { return key.rfind("half-", 0) != 0; }
 
@@ -120,13 +120,20 @@ void MasterMoldStore::togglePieceVisibility(const std::string& key) { visibility
 
 void MasterMoldStore::isolateSet(const std::string& setId) {
   visibility_.clear();
-  for (const std::string& key : {masterBodyKey(MasterToolId::A), masterBodyKey(MasterToolId::B)}) visibility_[key] = setId == kMasterSetMasters;
-  for (const std::string& key : {halfBodyKey(MasterToolId::A), halfBodyKey(MasterToolId::B)}) visibility_[key] = setId == kMasterSetHalves;
+  const int pieces = plan_ ? static_cast<int>(plan_->masters.size()) : kMasterToolCount;
+  for (int i = 0; i < pieces; ++i) {
+    visibility_[masterBodyKey(static_cast<MasterToolId>(i))] = setId == kMasterSetMasters;
+    visibility_[halfBodyKey(static_cast<MasterToolId>(i))] = setId == kMasterSetHalves;
+  }
 }
 
 void MasterMoldStore::showAllPieces() {
   visibility_.clear();
-  for (const std::string& key : {masterBodyKey(MasterToolId::A), masterBodyKey(MasterToolId::B), halfBodyKey(MasterToolId::A), halfBodyKey(MasterToolId::B)}) visibility_[key] = true;
+  const int pieces = plan_ ? static_cast<int>(plan_->masters.size()) : kMasterToolCount;
+  for (int i = 0; i < pieces; ++i) {
+    visibility_[masterBodyKey(static_cast<MasterToolId>(i))] = true;
+    visibility_[halfBodyKey(static_cast<MasterToolId>(i))] = true;
+  }
 }
 
 MasterMoldGenerateStart MasterMoldStore::beginGenerate(const MasterSeedSnapshot& seed, const std::optional<std::string>& liveIdentity) {
@@ -181,7 +188,7 @@ bool MasterMoldStore::commitGeneration(int generationVersion, MasterMoldResult r
     plan_ = std::make_shared<const MasterMoldPlan>(std::move(*result.outcome.plan));
     failure_.reset();
     MasterMoldSummary s;
-    s.masterCount = kMasterToolCount;
+    s.masterCount = static_cast<int>(plan_->masters.size());
     s.warningCount = static_cast<int>(plan_->warnings.size());
     s.allReleasesVerified = std::all_of(plan_->releaseChecks.begin(), plan_->releaseChecks.end(), [](const MasterReleaseCheck& c) { return c.verification == MasterVerification::Verified; });
     for (const MasterTool& t : plan_->masters) s.totalFillVolumeMm3 += t.fillVolumeMm3;

@@ -172,10 +172,25 @@ class TstMasterContract : public QObject {
     QCOMPARE(o.code, MasterOutcomeCode::InternalError);
     QVERIFY2(mentions(o.failure->diagnostics, expected.toStdString()), qPrintable("diagnostics did not mention: " + expected));
   }
-  void fewerOrMoreThanTwoMastersIsUnrepresentable() {
-    static_assert(std::tuple_size_v<decltype(MasterMoldPlan::masters)> == 2, "the contract carries exactly two masters");
-    static_assert(std::tuple_size_v<decltype(MasterMoldPlan::halves)> == 2, "the contract carries exactly two virtual working halves");
+  void aPlanHoldsTwoMastersAndAtMostThreeSideCores() {
     static_assert(kMasterToolCount == 2);
+    static_assert(kMaxMasterTools == 5);
+    MasterMoldPlan plan;
+    QCOMPARE(plan.masters.size(), std::size_t{2});  // a new plan starts as a two-part plan
+    QCOMPARE(plan.halves.size(), std::size_t{2});
+    QCOMPARE(plan.materials.size(), std::size_t{2});
+    // One master fewer, or more than two side cores' worth, is refused whatever else is right.
+    MasterMoldPlan one = validPlan();
+    one.masters.pop_back();
+    QVERIFY(!validateMasterPlan(one).empty());
+    MasterMoldPlan many = validPlan();
+    for (int i = 0; i < 4; ++i) {
+      many.masters.push_back(many.masters[1]);
+      many.halves.push_back(many.halves[1]);
+      many.materials.push_back(many.materials[1]);
+    }
+    QVERIFY(!validateMasterPlan(many).empty());
+    QVERIFY(validateMasterPlan(validPlan()).empty());
   }
 
   void failure_neverCarriesTheSuccessCode() {

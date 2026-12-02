@@ -249,6 +249,29 @@ shape. Sweeping a body along a direction with prisms of its faces needs faces pa
 
 Measured: 56/56 CTest; 208 fixtures unchanged; two 39-shape sets: 5 of 6 'blind holes on adjacent faces' blocks (some rotated) are refused as `needs_side_core`,
 one stays `search_exhausted` after 97 s (cap since lowered from 90 s to 60 s, not rerun). **Cost:** those refusals take 12 to 97 s, previously about 3 s.
+## Addendum 11: three-piece molds, stage two (owner changed acceptance rule 1)
+
+**Owner decision, 2026-12-02: the contract is no longer 'exactly two masters'.** A plan holds Master A and Master B, in that order, and optionally one to three side
+cores (Master C, D, E), each with its own cast piece, master, release checks and material estimate. The default plan still has exactly two, and a two-part plan is
+unchanged. `masters`, `halves` and `materials` are lists (two entries to start); `validateMasterPlan` requires every piece to leave its master and then the product,
+in order (A, each core, B). The export writes `_master_C.stl` and the 3MF object per master; the viewer, panel and manifest list every master.
+
+**Builder (`buildThreePiece`):** the same shadow split as the diagnosis, in the pull frame, then each piece poured in a master of its own (A with +u up, B with -u up,
+each core with its pull up), inlet through A, every release swept (A first, each core, B last), fidelity measured by taking the pieces from the envelope one at a time.
+No registration keys, vents or side draft on a three-piece mold; the plan says so. `allowSideCores` (default on) switches it off.
+
+**Verified:** on a block with blind holes on two adjacent faces, axis-aligned, the three-piece plan is built, all eight release checks verify, and the independent check
+(extended: pieces one by one, release in order, each cast piece in its master) passes; the export writes three masters. 56/56 CTest; 208 fixtures unchanged.
+
+**Limit, measured:** the same block turned by an arbitrary rotation is not built. In the pull frame the kernel leaves sheets and specks of no volume among the pieces
+(the rotation rounds coordinates to float32, so faces that should coincide are a millionth of a millimetre apart); a piece then fails its closed-solid check and the
+product is refused as `needs_side_core`, never published wrongly (test: `construction_aRotatedBlockIsEitherBuiltAndVerifiedOrRefusedWithItsReason`). In the model frame
+the same split is clean, so the cause is the pull-frame build. Tried and rejected: a coarser kernel tolerance (no effect) and straightening every near-parallel edge
+(worse: 51 bodies). All six generated blind-hole blocks of the two 39-shape sets are random rotations and are still refused. **In practice this works only for
+parts whose features line up exactly with the pull direction.**
+
+Not done: robustness for rotated parts; vents, keys and draft on three-piece molds; pour checks for the cores beyond a flat top; more than one core direction;
+physical test.
 ## 7. Reproducing
 
 ```powershell

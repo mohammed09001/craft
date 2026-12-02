@@ -84,6 +84,40 @@ Point3 alignedToParallelWalls(const std::vector<float>& positions, const std::ve
 
 }  // namespace
 
+ShadowSplit splitByShadows(IMeshGeometryEngine& engine, const SolidPtr& part, const MeshPayload& partMesh, const SolidPtr& env, const Point3& uDir, double toleranceMm,
+                           const MasterMoldEngineHooks& hooks) {
+  ShadowSplit out;
+  const Bounds3 eb = env->bounds();
+  out.reach = 2 * std::sqrt((eb.max.x - eb.min.x) * (eb.max.x - eb.min.x) + (eb.max.y - eb.min.y) * (eb.max.y - eb.min.y) + (eb.max.z - eb.min.z) * (eb.max.z - eb.min.z));
+  // The product swept along d: every point with product ahead of it along d, and the product itself. Faces parallel to d add nothing and are skipped (a prism of
+  // one is flat).
+  const auto swept = [&](const V3& d) {
+    std::vector<SolidPtr> prisms{part};
+    for (std::size_t t = 0; t < partMesh.triangleCount(); ++t) {
+      if ((t & 0x1FF) == 0) throwIfCancelled(hooks);
+      V3 q[3];
+      for (std::size_t k = 0; k < 3; ++k) {
+        const std::size_t vi = partMesh.indices[3 * t + k];
+        q[k] = {partMesh.positions[3 * vi], partMesh.positions[3 * vi + 1], partMesh.positions[3 * vi + 2]};
+      }
+      const V3 n = cross(sub(q[1], q[0]), sub(q[2], q[0]));
+      const double len = norm(n);
+      if (!(len > 1e-12) || std::fabs(dot(n, d)) < 1e-6 * len) continue;
+      prisms.push_back(engine.solidFromMesh(prismMesh(q[0], q[1], q[2], {d[0] * out.reach, d[1] * out.reach, d[2] * out.reach}), toleranceMm, "Shadow prism"));
+    }
+    return engine.unionOf(prisms);
+  };
+  const V3 up{uDir.x, uDir.y, uDir.z}, down{-uDir.x, -uDir.y, -uDir.z};
+  out.mold = engine.subtract(env, part);
+  const SolidPtr facing = swept(down);  // product on the +u side of these points
+  const SolidPtr behind = swept(up);    // product on the -u side of these points
+  out.a = engine.subtract(out.mold, facing);
+  const SolidPtr hidden = engine.subtract(engine.intersect(env, facing), part);
+  out.b = engine.subtract(hidden, behind);
+  out.core = engine.subtract(hidden, out.b);
+  return out;
+}
+
 SideCoreSplit analyzeSideCore(IMeshGeometryEngine& engine, const std::vector<float>& positions, const std::vector<std::uint32_t>& indices, double margin, double toleranceMm,
                               const Point3& censusU, const Point3& censusV, const MasterMoldEngineHooks& hooks) {
   SideCoreSplit out;
@@ -99,36 +133,11 @@ SideCoreSplit analyzeSideCore(IMeshGeometryEngine& engine, const std::vector<flo
     const SolidPtr part = engine.solidFromMesh(source, toleranceMm, "Product");
     const Bounds3 pb = part->bounds();
     const SolidPtr env = engine.box(boundsFromCorners(pb.min.x - margin, pb.min.y - margin, pb.min.z - margin, pb.max.x + margin, pb.max.y + margin, pb.max.z + margin));
-    const double reach = 2 * std::sqrt((pb.max.x - pb.min.x + 2 * margin) * (pb.max.x - pb.min.x + 2 * margin) + (pb.max.y - pb.min.y + 2 * margin) * (pb.max.y - pb.min.y + 2 * margin) +
-                                      (pb.max.z - pb.min.z + 2 * margin) * (pb.max.z - pb.min.z + 2 * margin));
-
-    // The product swept along d: every point with product ahead of it along d, and the product itself. Faces parallel to d add nothing and are skipped (a prism
-    // of one is flat).
     const MeshPayload partMesh = exportMesh(engine, part, "Product");
-    const auto swept = [&](const V3& d) {
-      std::vector<SolidPtr> prisms{part};
-      for (std::size_t t = 0; t < partMesh.triangleCount(); ++t) {
-        if ((t & 0x1FF) == 0) throwIfCancelled(hooks);
-        V3 q[3];
-        for (std::size_t k = 0; k < 3; ++k) {
-          const std::size_t vi = partMesh.indices[3 * t + k];
-          q[k] = {partMesh.positions[3 * vi], partMesh.positions[3 * vi + 1], partMesh.positions[3 * vi + 2]};
-        }
-        const V3 n = cross(sub(q[1], q[0]), sub(q[2], q[0]));
-        const double len = norm(n);
-        if (!(len > 1e-12) || std::fabs(dot(n, d)) < 1e-6 * len) continue;
-        prisms.push_back(engine.solidFromMesh(prismMesh(q[0], q[1], q[2], {d[0] * reach, d[1] * reach, d[2] * reach}), toleranceMm, "Shadow prism"));
-      }
-      return engine.unionOf(prisms);
-    };
+    const ShadowSplit split = splitByShadows(engine, part, partMesh, env, u, toleranceMm, hooks);
     const V3 up{u.x, u.y, u.z}, side{v.x, v.y, v.z}, down{-u.x, -u.y, -u.z};
-    const SolidPtr mold = engine.subtract(env, part);
-    const SolidPtr facing = swept(down);   // product on the +u side of these points
-    const SolidPtr behind = swept(up);     // product on the -u side of these points
-    const SolidPtr a = engine.subtract(mold, facing);
-    const SolidPtr hidden = engine.subtract(engine.intersect(env, facing), part);
-    const SolidPtr b = engine.subtract(hidden, behind);
-    const SolidPtr core = engine.subtract(hidden, b);
+    const double reach = split.reach;
+    const SolidPtr &mold = split.mold, &a = split.a, &b = split.b, &core = split.core;
     out.moldMm3 = volumeOf(mold);
     out.aMm3 = volumeOf(a);
     out.bMm3 = volumeOf(b);

@@ -1,7 +1,9 @@
 #pragma once
 
-// Master Mold result contract (version 2): exactly two independent, reusable, rigid printable master tools (Master A and Master B),
-// plus the two virtual working-mold halves they are inverted from.
+// Master Mold result contract (version 2): two independent, reusable, rigid printable master tools (Master A and Master B), plus the two virtual
+// working-mold halves they are inverted from. A product that two cast halves cannot release (a pocket closed along both pull directions) gets, in
+// addition, one to three SIDE CORES: Master C, D, E, each with its own cast core (the pieces of a three-piece mold). Every plan has A and B first and in
+// that order; a two-part plan has nothing else.
 //
 // A master is NOT a negative mold half. Each master is an open-top casting tool holding the positive impression geometry of one
 // working-mold half, a base and integral containment walls. Master A is filled with mold-making material to cast working half A, Master B to
@@ -22,10 +24,12 @@
 namespace craft {
 
 inline constexpr int kMasterContractVersion = 2;
-inline constexpr int kMasterToolCount = 2;
+inline constexpr int kMasterToolCount = 2;       // Master A and Master B: in every plan
+inline constexpr int kMaxMasterTools = 5;        // plus up to three side cores
 
-enum class MasterToolId { A = 0, B = 1 };
-const char* masterToolName(MasterToolId id);  // "Master A" / "Master B"
+enum class MasterToolId { A = 0, B = 1, C = 2, D = 3, E = 4 };
+const char* masterToolName(MasterToolId id);  // "Master A" ... "Master E"
+const char* masterToolLetter(MasterToolId id);  // "A" ... "E"
 
 enum class MasterOutcomeCode {
   Success,
@@ -58,7 +62,7 @@ const char* masterVerificationName(MasterVerification v);
 /// never a set of discrete samples alone; `method` records which.
 struct MasterReleaseCheck {
   MasterReleaseStage stage = MasterReleaseStage::None;
-  MasterToolId subject = MasterToolId::A;  // the master / working half the check concerns (both for assembly stages: A)
+  MasterToolId subject = MasterToolId::A;  // the master / working half the check concerns (both for assembly stages: A; a three-piece mold has one per piece)
   MasterVerification verification = MasterVerification::NotRun;
   Point3 direction;                        // unit release direction in the model frame
   double marginMm = 0;                     // smallest verified clearance along the motion (>= 0 when verified)
@@ -107,7 +111,7 @@ struct VirtualWorkingHalf {
 };
 
 struct MasterSeam {
-  std::string kind = "planar";  // planar | height-field
+  std::string kind = "planar";  // planar | height-field | three-piece (A and B along +-pullAxis, side cores along their own releaseDirection)
   Point3 pullAxis{0, 0, 1};     // half A pulls along +axis, half B along -axis (opposing translation)
   double planeOffsetMm = 0;     // planar: offset along pullAxis in the model frame
   std::string description;
@@ -135,11 +139,11 @@ struct MasterFidelity {
 struct MasterMoldPlan {
   int contractVersion = kMasterContractVersion;
   std::string sourceGeometryVersion;
-  std::array<MasterTool, kMasterToolCount> masters;
-  std::array<VirtualWorkingHalf, kMasterToolCount> halves;
+  std::vector<MasterTool> masters = std::vector<MasterTool>(kMasterToolCount);          // A, B, then any side cores, in id order
+  std::vector<VirtualWorkingHalf> halves = std::vector<VirtualWorkingHalf>(kMasterToolCount);
   MasterSeam seam;
   std::vector<MasterReleaseCheck> releaseChecks;
-  std::array<MasterMaterialEstimate, kMasterToolCount> materials;
+  std::vector<MasterMaterialEstimate> materials = std::vector<MasterMaterialEstimate>(kMasterToolCount);
   MasterFidelity fidelity;
   std::vector<std::string> warnings;
   std::vector<std::string> residualUncertainty;  // digital validation is not physical qualification; list what remains unverified
@@ -158,7 +162,7 @@ struct MasterFailure {
   std::optional<Bounds3> region;
 };
 
-/// Every invariant of a successful result; empty when the plan is a valid two-master success.
+/// Every invariant of a successful result; empty when the plan is a valid success (two masters, or two and their side cores).
 std::vector<std::string> validateMasterPlan(const MasterMoldPlan& plan);
 
 struct MasterMoldOutcome {

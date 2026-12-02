@@ -32,27 +32,57 @@ inline std::string independentCheck(IMeshGeometryEngine& e, const MeshPayload& o
   if (!outcome.success()) return "not a success: " + describe(outcome);
   const MasterMoldPlan& plan = *outcome.plan;
   if (!validateMasterPlan(plan).empty()) return "the plan violates its own contract: " + validateMasterPlan(plan).front();
-  if (plan.masters.size() != 2) return "not exactly two masters";
+  const std::size_t pieces = plan.masters.size();
+  if (pieces < 2 || pieces > 5 || plan.halves.size() != pieces) return "not two masters and at most three side cores";
   const double tol = 1e-5;
   MeshPayload floatOriginal = original;  // the planner works on the float32 coordinates an STL carries
   for (double& c : floatOriginal.positions) c = static_cast<double>(static_cast<float>(c));
   const SolidPtr part = e.solidFromMesh(floatOriginal, tol, "part");
-  const SolidPtr wa = e.solidFromMesh(plan.halves[0].mesh, tol, "A"), wb = e.solidFromMesh(plan.halves[1].mesh, tol, "B");
-  if (volumeOf(e, e.intersect(wa, wb)) >= 5e-2) return "the two working halves overlap";
-  if (volumeOf(e, e.intersect(wa, part)) >= 5e-2) return "half A overlaps the product";
-  if (volumeOf(e, e.intersect(wb, part)) >= 5e-2) return "half B overlaps the product";
-
-  const Point3 ax = plan.seam.pullAxis;
-  const SolidPtr restA = e.unionOf({wb, part}), restB = e.unionOf({wa, part});
-  for (const double t : {0.05, 0.4, 1.0, 3.0, 10.0, 40.0}) {
-    const double overlapUp = volumeOf(e, e.intersect(e.translate(wa, ax.x * t, ax.y * t, ax.z * t), restA));
-    if (overlapUp >= 1e-2) return "half A touches the rest while sliding up (" + std::to_string(overlapUp) + " mm^3 after " + std::to_string(t) + " mm)";
-    const double overlapDown = volumeOf(e, e.intersect(e.translate(wb, -ax.x * t, -ax.y * t, -ax.z * t), restB));
-    if (overlapDown >= 1e-2) return "half B touches the rest while sliding down (" + std::to_string(overlapDown) + " mm^3 after " + std::to_string(t) + " mm)";
-    if (volumeOf(e, e.intersect(e.translate(part, ax.x * t, ax.y * t, ax.z * t), wb)) >= 1e-2) return "the product touches half B while lifting out";
+  std::vector<SolidPtr> w;
+  for (std::size_t i = 0; i < pieces; ++i) w.push_back(e.solidFromMesh(plan.halves[i].mesh, tol, "piece"));
+  const SolidPtr wa = w[0], wb = w[1];
+  for (std::size_t i = 0; i < pieces; ++i) {
+    if (volumeOf(e, e.intersect(w[i], part)) >= 5e-2) return "working piece " + std::to_string(i) + " overlaps the product";
+    for (std::size_t j = i + 1; j < pieces; ++j)
+      if (volumeOf(e, e.intersect(w[i], w[j])) >= 5e-2) return "working pieces " + std::to_string(i) + " and " + std::to_string(j) + " overlap";
   }
 
-  for (int i = 0; i < 2; ++i) {
+  const Point3 ax = plan.seam.pullAxis;
+  if (pieces == 2) {
+    const SolidPtr restA = e.unionOf({wb, part}), restB = e.unionOf({wa, part});
+    for (const double t : {0.05, 0.4, 1.0, 3.0, 10.0, 40.0}) {
+      const double overlapUp = volumeOf(e, e.intersect(e.translate(wa, ax.x * t, ax.y * t, ax.z * t), restA));
+      if (overlapUp >= 1e-2) return "half A touches the rest while sliding up (" + std::to_string(overlapUp) + " mm^3 after " + std::to_string(t) + " mm)";
+      const double overlapDown = volumeOf(e, e.intersect(e.translate(wb, -ax.x * t, -ax.y * t, -ax.z * t), restB));
+      if (overlapDown >= 1e-2) return "half B touches the rest while sliding down (" + std::to_string(overlapDown) + " mm^3 after " + std::to_string(t) + " mm)";
+      if (volumeOf(e, e.intersect(e.translate(part, ax.x * t, ax.y * t, ax.z * t), wb)) >= 1e-2) return "the product touches half B while lifting out";
+    }
+  } else {
+    // Three pieces, in order: A along its direction off everything, each core along its own off B, the product and the other cores, B last off the product.
+    // Obstacles are taken one at a time (the union of bodies that only touch is not trusted).
+    const auto against = [&](const SolidPtr& moved, const std::vector<SolidPtr>& others) {
+      double total = 0;
+      for (const SolidPtr& o : others) total += volumeOf(e, e.intersect(moved, o));
+      return total;
+    };
+    for (const double t : {0.05, 0.4, 1.0, 3.0, 10.0, 40.0, 150.0}) {
+      for (std::size_t i = 0; i < pieces; ++i) {
+        const Point3 d = plan.halves[i].releaseDirection;
+        std::vector<SolidPtr> others{part};
+        if (i == 0) {
+          for (std::size_t j = 1; j < pieces; ++j) others.push_back(w[j]);
+        } else if (i >= 2) {
+          others.push_back(w[1]);
+          for (std::size_t j = 2; j < pieces; ++j)
+            if (j != i) others.push_back(w[j]);
+        }
+        const double ov = against(e.translate(w[i], d.x * t, d.y * t, d.z * t), others);
+        if (ov >= 1e-2) return "piece " + std::to_string(i) + " touches the rest while leaving (" + std::to_string(ov) + " mm^3 after " + std::to_string(t) + " mm)";
+      }
+    }
+  }
+
+  for (std::size_t i = 0; i < pieces; ++i) {
     const MasterTool& tool = plan.masters[static_cast<std::size_t>(i)];
     if (tool.facts.componentCount != 1) return tool.name + " is not one connected body";
     if (!tool.facts.watertight || !tool.facts.manifold) return tool.name + " is not a closed manifold surface";
@@ -68,7 +98,7 @@ inline std::string independentCheck(IMeshGeometryEngine& e, const MeshPayload& o
       if (volumeOf(e, e.intersect(e.translate(half, 0, 0, t), master)) >= 1e-2) return "the cast half catches on " + tool.name;
     if (std::fabs(tool.fillVolumeMm3 - half->volume()) >= 1e-3 * half->volume()) return tool.name + ": the fill volume does not match the cast half";
   }
-  if (plan.releaseChecks.size() < 4) return "fewer than four release checks";
+  if (plan.releaseChecks.size() < 4 + 2 * (pieces - 2)) return "too few release checks";
   for (const auto& chk : plan.releaseChecks)
     if (chk.verification != MasterVerification::Verified) return "a release check is not verified";
   if (!plan.fidelity.measured) return "reproduction fidelity was not measured";

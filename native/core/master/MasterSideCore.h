@@ -30,6 +30,15 @@ struct SideCoreSplit {
   std::string note;             // why it is not valid, or what was measured
 };
 
+/// The three kinds of mold around a product, by what they see along +u: `a` sees out along +u, `b` along -u, `core` along neither. `mold` is their sum.
+/// Built from shadows (the product swept along +u and -u), with the envelope `env` around the product; `partMesh` is the product's own mesh in the same frame.
+struct ShadowSplit {
+  SolidPtr mold, a, b, core;
+  double reach = 0;  // how far the product was swept
+};
+ShadowSplit splitByShadows(IMeshGeometryEngine& engine, const SolidPtr& part, const MeshPayload& partMesh, const SolidPtr& env, const Point3& u, double toleranceMm,
+                           const MasterMoldEngineHooks& hooks);
+
 /// `positions` / `indices`: the product in the model frame. `margin`: mold thickness around its bounds. Throws CodedError("cancelled").
 SideCoreSplit analyzeSideCore(IMeshGeometryEngine& engine, const std::vector<float>& positions, const std::vector<std::uint32_t>& indices, double margin, double toleranceMm,
                               const Point3& u, const Point3& v, const MasterMoldEngineHooks& hooks);

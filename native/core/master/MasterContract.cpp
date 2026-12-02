@@ -8,7 +8,26 @@
 
 namespace craft {
 
-const char* masterToolName(MasterToolId id) { return id == MasterToolId::A ? "Master A" : "Master B"; }
+const char* masterToolName(MasterToolId id) {
+  switch (id) {
+    case MasterToolId::A: return "Master A";
+    case MasterToolId::B: return "Master B";
+    case MasterToolId::C: return "Master C";
+    case MasterToolId::D: return "Master D";
+    case MasterToolId::E: return "Master E";
+  }
+  return "Master ?";
+}
+const char* masterToolLetter(MasterToolId id) {
+  switch (id) {
+    case MasterToolId::A: return "A";
+    case MasterToolId::B: return "B";
+    case MasterToolId::C: return "C";
+    case MasterToolId::D: return "D";
+    case MasterToolId::E: return "E";
+  }
+  return "?";
+}
 
 const char* masterOutcomeCodeName(MasterOutcomeCode code) {
   switch (code) {
@@ -182,7 +201,14 @@ std::vector<std::string> validateMasterPlan(const MasterMoldPlan& plan) {
   if (plan.fingerprint.empty()) v.push_back("missing fingerprint.");
   if (plan.sourceGeometryVersion.empty()) v.push_back("missing source geometry version.");
 
-  for (int i = 0; i < kMasterToolCount; ++i) {
+  const std::size_t pieces = plan.masters.size();
+  if (pieces < static_cast<std::size_t>(kMasterToolCount) || pieces > static_cast<std::size_t>(kMaxMasterTools)) v.push_back("a plan holds two masters and up to three side cores, not " + std::to_string(pieces) + ".");
+  if (plan.halves.size() != pieces || plan.materials.size() != pieces) {
+    v.push_back("masters, working halves and material estimates must correspond one to one.");
+    return v;
+  }
+  const bool threePiece = pieces > static_cast<std::size_t>(kMasterToolCount);
+  for (int i = 0; i < static_cast<int>(pieces); ++i) {
     const MasterTool& m = plan.masters[static_cast<std::size_t>(i)];
     const VirtualWorkingHalf& h = plan.halves[static_cast<std::size_t>(i)];
     const std::string tool = masterToolName(static_cast<MasterToolId>(i));
@@ -195,7 +221,7 @@ std::vector<std::string> validateMasterPlan(const MasterMoldPlan& plan) {
     if (!isUnit(h.releaseDirection)) v.push_back(tool + " working half: release direction is not a unit vector.");
     if (!(m.fillVolumeMm3 > 0)) v.push_back(tool + ": non-positive fill volume.");
     if (!(m.minimumWallMm > 0)) v.push_back(tool + ": minimum wall thickness not reported.");
-    if (m.registrationFeatureIds.empty()) v.push_back(tool + ": no registration features.");
+    if (m.registrationFeatureIds.empty() && !threePiece) v.push_back(tool + ": no registration features.");
     const MasterMaterialEstimate& e = plan.materials[static_cast<std::size_t>(i)];
     if (static_cast<int>(e.id) != i) v.push_back(tool + ": material estimate id out of order.");
     if (std::abs(e.fillVolumeMm3 - m.fillVolumeMm3) > 1e-9 * std::max(1.0, m.fillVolumeMm3)) v.push_back(tool + ": material estimate disagrees with the fill volume.");
@@ -203,16 +229,23 @@ std::vector<std::string> validateMasterPlan(const MasterMoldPlan& plan) {
     const double halfVolume = analyzeSolidBody(h.mesh).volumeMm3;
     if (halfVolume > 0 && std::abs(m.fillVolumeMm3 - halfVolume) > 0.01 * halfVolume) v.push_back(tool + ": fill volume does not match its working half.");
   }
-  for (const std::string& a : plan.masters[0].registrationFeatureIds) {
-    const auto& b = plan.masters[1].registrationFeatureIds;
-    if (std::find(b.begin(), b.end(), a) != b.end()) v.push_back("registration feature '" + a + "' appears on both masters; polarity must be complementary.");
-  }
+  if (pieces >= 2)
+    for (const std::string& a : plan.masters[0].registrationFeatureIds) {
+      const auto& b = plan.masters[1].registrationFeatureIds;
+      if (std::find(b.begin(), b.end(), a) != b.end()) v.push_back("registration feature '" + a + "' appears on both masters; polarity must be complementary.");
+    }
 
   struct Needed { MasterReleaseStage stage; MasterToolId subject; };
-  const Needed needed[] = {{MasterReleaseStage::MasterToWorkingMold, MasterToolId::A},
-                           {MasterReleaseStage::MasterToWorkingMold, MasterToolId::B},
-                           {MasterReleaseStage::WorkingMoldAssembly, MasterToolId::A},
-                           {MasterReleaseStage::ProductRelease, MasterToolId::A}};
+  std::vector<Needed> needed = {{MasterReleaseStage::MasterToWorkingMold, MasterToolId::A},
+                                {MasterReleaseStage::MasterToWorkingMold, MasterToolId::B},
+                                {MasterReleaseStage::WorkingMoldAssembly, MasterToolId::A},
+                                {MasterReleaseStage::ProductRelease, MasterToolId::A}};
+  // A three-piece mold: every piece comes out of its own master and then leaves the product, one after the other.
+  for (std::size_t i = 2; i < pieces; ++i) {
+    needed.push_back({MasterReleaseStage::MasterToWorkingMold, static_cast<MasterToolId>(i)});
+    needed.push_back({MasterReleaseStage::WorkingMoldAssembly, static_cast<MasterToolId>(i)});
+  }
+  if (threePiece) needed.push_back({MasterReleaseStage::WorkingMoldAssembly, MasterToolId::B});
   for (const Needed& n : needed) {
     const auto it = std::find_if(plan.releaseChecks.begin(), plan.releaseChecks.end(),
                                  [&](const MasterReleaseCheck& c) { return c.stage == n.stage && c.subject == n.subject; });

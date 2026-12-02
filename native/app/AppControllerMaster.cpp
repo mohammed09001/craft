@@ -503,10 +503,13 @@ QVariantMap AppController::masterMold() const {
   const MasterMoldPlan* plan = store.plan().get();
   if (plan && ui.kind == "success" && store.summary()) {
     const MasterMoldSummary& s = *store.summary();
-    summaryLines << QStringLiteral("Master A and Master B: two independent printable tools")
-                 << QStringLiteral("Mold-making material to fill: %1 and %2 cm³ (+%3% waste)")
-                        .arg(QString::number(plan->masters[0].fillVolumeMm3 / 1000.0, 'f', 1), QString::number(plan->masters[1].fillVolumeMm3 / 1000.0, 'f', 1),
-                             QString::number(plan->materials[0].wasteMargin * 100.0, 'f', 0))
+    QStringList fills;
+    for (const MasterTool& t : plan->masters) fills << QString::number(t.fillVolumeMm3 / 1000.0, 'f', 1);
+    if (plan->masters.size() > static_cast<std::size_t>(kMasterToolCount))
+      summaryLines << QStringLiteral("Master A, Master B and %1 side core master(s): independent printable tools, a three-piece mold").arg(plan->masters.size() - kMasterToolCount);
+    else
+      summaryLines << QStringLiteral("Master A and Master B: two independent printable tools");
+    summaryLines << QStringLiteral("Mold-making material to fill: %1 cm³ (+%2% waste)").arg(fills.join(QStringLiteral(" and ")), QString::number(plan->materials[0].wasteMargin * 100.0, 'f', 0))
                  << (s.allReleasesVerified ? QStringLiteral("All release checks verified (digital model only)") : QStringLiteral("Some release checks are not verified"));
     for (const MasterMaterialEstimate& e : plan->materials)
       if (e.massG) summaryLines << QStringLiteral("%1 working half: about %2 g of mold-making material").arg(QString::fromLatin1(masterToolName(e.id)), QString::number(*e.massG, 'f', 0));
@@ -544,7 +547,7 @@ QVariantMap AppController::masterMold() const {
   }
   m.insert("sets", sets);
   m.insert("showPieces", plan != nullptr && inspectable);
-  m.insert("masterCount", plan ? kMasterToolCount : 0);
+  m.insert("masterCount", plan ? static_cast<int>(plan->masters.size()) : 0);
   m.insert("generationVersion", store.generationVersion());
   m.insert("contractVersion", kMasterContractVersion);
 

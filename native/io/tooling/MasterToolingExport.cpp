@@ -102,7 +102,7 @@ MasterExportPlan planMasterToolingExport(const MasterExportSource& source, const
     }
     if (!tool.facts.watertight || !tool.facts.manifold || tool.facts.componentCount != 1)
       plan.warnings.push_back(tool.name + ": not a single closed manifold solid; it may not print correctly.");
-    plan.files.push_back({tool.name, plan.stem + "_master_" + (tool.id == MasterToolId::A ? "A" : "B") + ".stl", source.plan, &tool});
+    plan.files.push_back({tool.name, plan.stem + "_master_" + masterToolLetter(tool.id) + ".stl", source.plan, &tool});
   }
   if (!complete) {  // a Master Mold is a pair
     plan.files.clear();
@@ -138,7 +138,7 @@ QByteArray buildManifest(const MasterExportPlan& plan, const std::vector<Written
   QJsonArray masters;
   for (const WrittenFile& w : written) {
     const MasterTool& t = *w.planned->tool;
-    masters.append(QJsonObject{{"id", t.id == MasterToolId::A ? "A" : "B"},
+    masters.append(QJsonObject{{"id", masterToolLetter(t.id)},
                                {"name", q(t.name)},
                                {"file", q(w.planned->fileName)},
                                {"bytes", static_cast<double>(w.bytes)},
@@ -158,7 +158,7 @@ QByteArray buildManifest(const MasterExportPlan& plan, const std::vector<Written
   }
   QJsonArray halves;
   for (const VirtualWorkingHalf& h : mold.halves) {
-    halves.append(QJsonObject{{"id", h.id == MasterToolId::A ? "A" : "B"},
+    halves.append(QJsonObject{{"id", masterToolLetter(h.id)},
                               {"name", q(h.name)},
                               {"volumeMm3", h.facts.volumeMm3},
                               {"bounds", boundsObject(h.facts.bounds)},
@@ -248,7 +248,8 @@ std::string excludedSummary(const std::vector<ExcludedItem>& excluded) {
 
 MasterExportResult writeMasterToolingExport(const MasterExportPlan& plan, const fs::path& requestedParent, const MasterExportOptions& options,
                                             const CancellationToken& cancel) {
-  if (plan.files.size() != static_cast<std::size_t>(kMasterToolCount)) throw CodedError("master_export_nothing", excludedSummary(plan.excluded));
+  // Every master of the plan: two, or two and their side cores.
+  if (plan.files.size() < static_cast<std::size_t>(kMasterToolCount) || plan.files.size() != plan.files.front().plan->masters.size()) throw CodedError("master_export_nothing", excludedSummary(plan.excluded));
 
   // Everything below is built from parentFolder, in the extended-length form when the folder, the export folder and the file names it adds can
   // pass MAX_PATH (a deep OneDrive folder): 230 covers the folder name and the longest file name. The result and the messages use the ordinary form.
@@ -314,7 +315,7 @@ MasterExportResult writeMasterToolingExport(const MasterExportPlan& plan, const 
   std::optional<WrittenThreeMf> threeMf;
   if (options.write3mf) {
     if (cancel.isCancelled()) throw CodedError("cancelled", "The export was cancelled.");
-    // One plate: Master B moves along +X so the two masters do not overlap when the package is opened.
+    // One plate: each master after the first moves along +X so the masters do not overlap when the package is opened.
     std::vector<MeshPayload> plate;
     double nextX = 0;
     for (const WrittenFile& w : written) {
@@ -341,7 +342,7 @@ MasterExportResult writeMasterToolingExport(const MasterExportPlan& plan, const 
     if (back != bytes) writeFailed("Verification failed for '" + fileName + "': the file on disk differs from what was written.");
     const threemf::Report report = threemf::validate(back);
     if (report.objects.size() != written.size() || report.buildItems != written.size() || report.unit != "millimeter") {
-      writeFailed("Verification failed for '" + fileName + "': " + (report.problem.empty() ? std::string("the package does not hold the two masters in millimetres.") : report.problem));
+      writeFailed("Verification failed for '" + fileName + "': " + (report.problem.empty() ? std::string("the package does not hold every master in millimetres.") : report.problem));
     }
     for (std::size_t i = 0; i < written.size(); ++i) {
       const threemf::ObjectReport& o = report.objects[i];

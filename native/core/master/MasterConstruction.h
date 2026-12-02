@@ -28,6 +28,11 @@ struct BuildResult {
 };
 
 double workingWallFor(const MasterProcessProfile& profile, const Bounds3& b);
+
+/// A three-piece mold: half A leaves along `u`, one to three side cores along `v` (model frame, both exact), half B along -u, each piece cast in its own master.
+/// Nothing is built unless the pieces fill the mold, every release verifies, and every master holds its material.
+BuildResult buildThreePiece(IMeshGeometryEngine& engine, const MasterSeedSnapshot& seed, const MasterProcessProfile& profile, const V3& u, const V3& v, double toleranceMm, double reachMm,
+                            const MasterMoldEngineHooks& hooks, const std::function<void(const char*, const std::string&)>& emit);
 BuildResult buildCandidate(IMeshGeometryEngine& engine, const MasterSeedSnapshot& seed, const MasterProcessProfile& profile, const Candidate& cand, double toleranceMm, double reachMm,
                            const MasterMoldEngineHooks& hooks, const std::function<void(const char*, const std::string&)>& emit);
 
