@@ -34,6 +34,32 @@
 
 namespace craft::planner {
 
+// The output of a Boolean on a model that was turned (or lies far out) has slivers: faces that were nearly in one plane in the input meet in triangles thinner than the preflight's weld
+// distance, which then reads them as degenerate or as an edge used four times. Our own output is ours to clean: vertices within that weld distance are one vertex, and the
+// triangles that collapse to a line or a point go. (Nothing of the input's own is touched: this is only applied to what a union has just made.)
+MeshPayload weldedWithoutCollapsedTriangles(const MeshPayload& in) {
+  const std::size_t vertexCount = in.positions.size() / 3;
+  std::vector<float> narrow(in.positions.begin(), in.positions.end());
+  const std::vector<std::int32_t> weld = weldedVertexIds(narrow, vertexCount, weldToleranceMmFor(boundsOfPositions(narrow, vertexCount)));
+  std::map<std::int32_t, std::uint32_t> first;
+  std::vector<std::uint32_t> remap(vertexCount);
+  MeshPayload out;
+  for (std::size_t v = 0; v < vertexCount; ++v) {
+    const auto it = first.find(weld[v]);
+    if (it == first.end()) {
+      first[weld[v]] = remap[v] = static_cast<std::uint32_t>(out.positions.size() / 3);
+      out.positions.insert(out.positions.end(), {in.positions[3 * v], in.positions[3 * v + 1], in.positions[3 * v + 2]});
+    } else {
+      remap[v] = it->second;
+    }
+  }
+  for (std::size_t t = 0; t < in.indices.size() / 3; ++t) {
+    const std::uint32_t a = remap[in.indices[3 * t]], b = remap[in.indices[3 * t + 1]], c = remap[in.indices[3 * t + 2]];
+    if (a != b && b != c && a != c) out.indices.insert(out.indices.end(), {a, b, c});
+  }
+  return out;
+}
+
 // A model built from several closed bodies that overlap each other fails the self-intersection preflight even though it is a good solid once the bodies
 // are merged. Merge them with a Boolean union; nullopt when the mesh is one connected body (a union cannot change that) or the kernel fails.
 std::optional<MasterSeedSnapshot> mergeOverlappingBodies(IMeshGeometryEngine& engine, const MasterSeedSnapshot& seed) {
@@ -45,7 +71,7 @@ std::optional<MasterSeedSnapshot> mergeOverlappingBodies(IMeshGeometryEngine& en
     if (bodies.size() < 2) return std::nullopt;
     const SolidPtr merged = engine.unionOf(bodies);
     if (!merged || !merged->isValid() || merged->isEmpty()) return std::nullopt;
-    const MeshPayload out = engine.meshFromSolid(merged, {}, "master-merge-overlapping-bodies");
+    const MeshPayload out = weldedWithoutCollapsedTriangles(engine.meshFromSolid(merged, {}, "master-merge-overlapping-bodies"));
     if (out.empty()) return std::nullopt;
     return withMesh(seed, out);
   } catch (const std::bad_alloc&) {

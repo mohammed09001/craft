@@ -11,6 +11,7 @@
 #include "geometry/GeometryTolerance.h"
 #include "geometry/MeshAnalysis.h"
 #include "master/MasterContract.h"
+#include "master/MasterTolerances.h"
 #include "master/TriangleIntersection.h"
 #include "mold/Registration.h"  // jsNumberToString
 
@@ -515,7 +516,22 @@ MeshPreflightResult runMeshPreflight(const std::vector<float>& positions, const 
     }
     {
       const int touches = static_cast<int>(std::count(touching.begin(), touching.end(), true));
-      if (touches > 0 && count == 0)
+      // A pair is "resting on" the other, not "passing through" it, when its corners are within the coordinates' resolution times the triangle's lever of the other's plane. Where that
+      // resolution is a good part of the triangles' own size (a model 0.5 mm across, 1.5 m from the origin, rounded at 0.5 per cent of a triangle edge) every crossing falls inside it:
+      // the pass then sees nothing but touches, and "no volume is enclosed twice" cannot be told from a vertex pushed through the surface. That is an unfinished check, not a verdict.
+      // The second way to be unresolved: two sheets lying on each other only count when their overlap is a square of a thousand resolutions or more (the floor of significantCoplanarOverlap),
+      // and a model less than four thousand resolutions across has no such square: a box overlapping another, whose faces only touch along edges and lie on each other, is all "insignificant".
+      const double modelExtent = std::max({bounds.max.x - bounds.min.x, bounds.max.y - bounds.min.y, bounds.max.z - bounds.min.z});
+      const bool unresolved = touches > 0 && count == 0 && (planeTolerance > kPreflightResolutionShareOfTriangle * meanExtent || 4000 * planeTolerance > modelExtent);
+      if (unresolved) {
+        char shares[64];
+        std::snprintf(shares, sizeof shares, "%.2g", 100 * planeTolerance / meanExtent);
+        r.issues.push_back({"self_intersection_check_limited", "error",
+                            std::to_string(touches) + " triangle(s) rest on others, and the coordinates are known to about " + std::to_string(planeTolerance) + " mm, " + shares + " % of a typical triangle (" + std::to_string(meanExtent) +
+                                " mm), too coarse to tell a crossing from a touch: the part is not verified to be free of self-intersections.", touches});
+        r.selfIntersectionChecked = false;
+      }
+      if (touches > 0 && count == 0 && !unresolved)
         r.issues.push_back({"surface_contact", "warning",
                             std::to_string(touches) + " triangle(s) rest on other triangles of the same surface without passing through them (an edge or corner touching a face, usually where separately built parts meet). No volume is enclosed twice, so the part is used as it is.", touches});
     }

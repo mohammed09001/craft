@@ -40,6 +40,8 @@ inline constexpr double kRepairBudgetFloorMm = 0.2;
 inline constexpr double kRepairLatticeShareOfBudget = 0.6;
 inline constexpr double kRepairLatticeFloorMm = 0.3;
 inline constexpr double kRepairLatticeMaxCells = 1.5e6;
+/// The coordinates' resolution, as a share of a typical triangle's extent, above which the preflight cannot tell a touch from a crossing (see the self-intersection pass).
+inline constexpr double kPreflightResolutionShareOfTriangle = 5e-3;
 
 // --- print constraints -----------------------------------------------------------------------------------------------------------------------
 inline constexpr double kThinFeatureLimitMm = 1.2;  // about three nozzle widths of a filament printer

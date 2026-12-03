@@ -625,9 +625,35 @@ fixtures unchanged (178 successes, none failing).
 re-measured, its file is not in the repository; one geometry family (a box with a patch pushed through) for the synthetic cases; and the rebuilt surface of a 3 % budget is then refused by the planner for
 a different reason (no flat seam on a surface of marching tetrahedra), which is not a defect of the rebuild.
 
+## The preparation campaign: controls, false accepts and rejects, repairs (step 032)
+
+**What was run** (`tst_master_preparation`). Every control is labelled from how it was made, never from what the preflight says. 11 valid solids and near-touches (box, sphere, torus, cylinder, an L, a box with a closed cavity,
+a thin-walled open box with walls of 2 % of its size, a box with a bump 1 % across, two boxes apart, two boxes 0.5 % apart, two boxes 0.05 % apart) and 9 invalid ones (a sphere with a missing triangle, one wound the wrong way, all
+wound the wrong way, one doubled, a fin on an edge, a vertex pushed through, a NaN, two boxes overlapping, a post through a box), each at three sizes (0.5, 20 and 400 mm), unturned and turned, at the origin and 1.5 m from it: 240
+meshes. The preflight must accept the valid ones and refuse the invalid ones; a near touch (or a touching assembly) in a model too small for the resolution of its coordinates must not be accepted as verified. Then the planner's side,
+on one defect each, unturned and turned: what it repairs and says so, what it refuses and why.
+
+**What it found.**
+- **Two false accepts, four meshes, one cause.** A model 0.5 mm across, 1.5 m from the origin (coordinates rounded at 0.5 per cent of a triangle), with a vertex pushed through its surface, or two overlapping boxes, was accepted as valid with
+  the warning "triangles rest on others without passing through them". The self-intersection pass forgives a touch by the coordinates' resolution times the triangle's lever, and at that size the resolution covers every crossing, so
+  nothing was ever "crossing"; and two sheets lying on each other count only when they share a square of a thousand resolutions, which a model under four thousand across has none of. Both are now an **unfinished check**
+  (`self_intersection_check_limited`, an error, the part not verified) whenever there are touches and the resolution is more than 0.5 % of a typical triangle or the model is under four thousand resolutions across.
+- **One repair that did not hold.** The union of two overlapping bodies, turned, left slivers thinner than the weld distance (degenerate triangles, an edge used four times), and the planner then went on to a lattice rebuild and refused: turned overlapping
+  boxes were refused where unturned ones were repaired. The union's own output (ours to clean) now has vertices within the weld distance joined and the triangles that collapse dropped; both are then repaired and planned.
+
+**Counts after:** 130 valid controls accepted, 108 invalid refused, 2 too coarse to decide and not accepted: **0 false rejects, 0 false accepts**; the planner repairs 7 of its meshes (a triangle wound the wrong way, a triangle twice, two boxes
+overlapping, unturned and turned, and a post resting on a box unturned) saying what it did, and refuses 7 (every triangle wound the wrong way, a missing triangle, a fin, unturned and turned, and the post resting on a box *turned*) with the subcode
+`unrepairable` or `repair_refused`, never as a success; a NaN is refused at the door (`std::invalid_argument`).
+**Performance:** the 240 meshes take 0.56 s in all, the slowest 7 ms; a 250,000-triangle sphere's preflight is covered by `preflight_aDenseMeshIsCheckedInBoundedTime` (steps 025 and 027).
+61/61 CTest; both 39-shape sets and the 208 fixtures unchanged (178 successes, none failing).
+
+**Not done.** *Remove duplicate helpers only after shared consumers pass*: not done, nothing was removed (the preflight's helpers are still used by the direct Mold's preparation too, whose own controls are outside this campaign);
+a post resting on a box, **turned**, is refused (the union of faces that lie on each other, rounded to float32, leaves a crossing the preflight finds): a repair gap, refused and not accepted; tiny models far from the origin that only touch are now
+refused as unverified (a model 0.5 mm across at 1.5 m cannot be judged, and says so); the controls are boxes, spheres and tori at three sizes, not a corpus of real models (the 208 fixtures and the generated sets stand for those).
+
 ## After close-out: ledger re-scored (2026-12-02)
 
-Re-scored against the work since close-out (report addenda 1-19). Changed: 065 FAIL to PASS (vents), 056 FAIL to PASS (failure outcomes round-trip through worker and panel, tested), 011 FAIL to PASS (ownership and kernel contract), 022 FAIL to PASS (independent triangle oracle), 024 FAIL to PASS (one triangle tree), 028 FAIL to PASS (frame, precision, metamorphic controls), 031 FAIL to PASS (surface rebuild lattice and stop). Notes updated, status unchanged: 049-055, 066, 075, 087, 097. Everything else is as at close-out. Counts: 49 PASS, 49 FAIL, 2 BLOCKED of 100 steps.
+Re-scored against the work since close-out (report addenda 1-19). Changed: 065 FAIL to PASS (vents), 056 FAIL to PASS (failure outcomes round-trip through worker and panel, tested), 011 FAIL to PASS (ownership and kernel contract), 022 FAIL to PASS (independent triangle oracle), 024 FAIL to PASS (one triangle tree), 028 FAIL to PASS (frame, precision, metamorphic controls), 031 FAIL to PASS (surface rebuild lattice and stop), 032 FAIL to PASS (preparation campaign). Notes updated, status unchanged: 049-055, 066, 075, 087, 097. Everything else is as at close-out. Counts: 50 PASS, 48 FAIL, 2 BLOCKED of 100 steps.
 
 ## Steps
 
@@ -664,7 +690,7 @@ Re-scored against the work since close-out (report addenda 1-19). Changed: 065 F
 | 029 | BLOCKED | duplicates and reversed faces repaired with change metrics; closing holes needs the owner's decision; degenerate-face removal and safe welds not added |
 | 030 | BLOCKED | the boat needs a mesh arrangement (new algorithm or library: approval needed); current refusal shown to be correct |
 | 031 | PASS | lattice edge from the error budget (a policy in the profile) and the thinnest wall, cells counted before the work and capped, the cap said when it binds; the stop is a labelled budget heuristic plus an extrapolation estimate, not one model's rule; the deviation is called sampled everywhere (tested); synthetic crossings at three sizes (`tst_master_repair`): the same cells and 0.79 of a cell of deviation at each. Limited: the lattice is uniform (no adaptive refinement), one geometry family, the real boat not re-measured, and a budget under a cell cannot be met on a model with sharp edges, so the default budget refuses most rebuilds above about 35 mm |
-| 032 | FAIL | not started as a campaign; no false accept/reject counts for the new predicate beyond the fixture controls |
+| 032 | PASS | labelled controls (valid, invalid, legal and near contact, thin walls, tiny features, multiple and nested shells, open surface, real intersection, repaired meshes) at three sizes, turned and far: 130 valid accepted, 108 invalid refused, 2 too coarse to decide and not accepted; 0 false rejects, 0 false accepts, counted by the test; found and fixed two false-accept cases (a tiny far model, touches taken for no crossing: now an unfinished check) and one repair that failed turned; timing recorded. Limited: no duplicate helper was removed; a turned post resting on a box is refused; controls are generated shapes, not real models |
 | 033-045 | FAIL | not started |
 | 046 | FAIL | not started |
 | 047 | FAIL | hotspot located from stage traces and code reading (heap polygon per triangle and vertex); no instrumented profile of allocations or leaf counts. Done ahead of order, as the largest measured cost |
