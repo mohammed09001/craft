@@ -4,6 +4,10 @@
 #include <QtTest>
 
 #include <chrono>
+#include <thread>
+#include <mutex>
+#include <condition_variable>
+#include <atomic>
 #include <cstdio>
 #include <fstream>
 
@@ -13,6 +17,7 @@
 #include "master/MasterCoverage.h"
 #include "master/MasterGuard.h"
 #include "master/MasterPieces.h"
+#include "master/MasterSweep.h"
 #include "master/MasterSplit.h"
 
 using namespace craft;
@@ -33,6 +38,65 @@ std::string describe(const SplitProposal& p) {
   }
   return s;
 }
+
+/// An engine that does what the real one does and watches how it is used: it counts every call, holds back the first sweep prism until it is told to go on, and counts the
+/// calls made on the ORIGINAL object after `returned` is set (the sweep that used it has given up and returned; the caller may destroy it at any moment).
+class ObservedEngine final : public IMeshGeometryEngine {
+ public:
+  struct Shared {
+    std::mutex mutex;
+    std::condition_variable changed;
+    bool open = true;                  // false: hold back sweep prisms
+    std::atomic<int> held{0}, intersects{0};
+    std::atomic<bool> returned{false};
+    std::atomic<int> lateCalls{0};     // calls on the original after `returned`
+    std::atomic<int> copies{0};
+  };
+  ObservedEngine(std::unique_ptr<IMeshGeometryEngine> inner, std::shared_ptr<Shared> shared, bool original) : inner_(std::move(inner)), shared_(std::move(shared)), original_(original) {}
+  std::string implementation() const override { return inner_->implementation(); }
+  std::unique_ptr<IMeshGeometryEngine> makeThreadCopy() const override {
+    ++shared_->copies;
+    return std::make_unique<ObservedEngine>(inner_->makeThreadCopy(), shared_, false);
+  }
+  SolidPtr solidFromMesh(const MeshPayload& mesh, double tolerance, const std::string& operation) override {
+    touch();
+    if (operation == "Sweep prism") {
+      std::unique_lock<std::mutex> lock(shared_->mutex);
+      if (!shared_->open) {
+        ++shared_->held;
+        shared_->changed.wait(lock, [&] { return shared_->open; });
+      }
+    }
+    return inner_->solidFromMesh(mesh, tolerance, operation);
+  }
+  SolidPtr box(const Bounds3& b) override { touch(); return inner_->box(b); }
+  SolidPtr asOriginal(const SolidPtr& a) override { touch(); return inner_->asOriginal(a); }
+  SolidPtr cylinder(double r, double h, int n, const Point3& axis, const Point3& origin) override { touch(); return inner_->cylinder(r, h, n, axis, origin); }
+  SolidPtr unionOf(const std::vector<SolidPtr>& v) override { touch(); return inner_->unionOf(v); }
+  std::pair<SolidPtr, SolidPtr> splitByPlane(const SolidPtr& a, const Point3& n, double o) override { touch(); return inner_->splitByPlane(a, n, o); }
+  SolidPtr translate(const SolidPtr& a, double x, double y, double z) override { touch(); return inner_->translate(a, x, y, z); }
+  SolidPtr rotate(const SolidPtr& a, double x, double y, double z) override { touch(); return inner_->rotate(a, x, y, z); }
+  SolidPtr extrudePolygon(const std::vector<std::pair<double, double>>& p, double h, bool c) override { touch(); return inner_->extrudePolygon(p, h, c); }
+  SolidPtr transform(const SolidPtr& a, const std::array<double, 12>& m) override { touch(); return inner_->transform(a, m); }
+  SolidPtr sphere(double r, int n, const Point3& c) override { touch(); return inner_->sphere(r, n, c); }
+  double sliceOverlapArea(const SolidPtr& a, double za, const SolidPtr& b, double zb) override { touch(); return inner_->sliceOverlapArea(a, za, b, zb); }
+  SolidPtr subtract(const SolidPtr& a, const SolidPtr& b) override { touch(); return inner_->subtract(a, b); }
+  SolidPtr intersect(const SolidPtr& a, const SolidPtr& b) override { touch(); ++shared_->intersects; return inner_->intersect(a, b); }
+  std::vector<SolidPtr> decompose(const SolidPtr& a) override { touch(); return inner_->decompose(a); }
+  SolidPtr simplify(const SolidPtr& a, double t) override { touch(); return inner_->simplify(a, t); }
+  SolidPtr minkowskiSphere(const SolidPtr& a, double r, int n) override { touch(); return inner_->minkowskiSphere(a, r, n); }
+  SolidPtr levelSet(const std::function<double(const Point3&)>& f, const Bounds3& b, double e, double l, double t) override { touch(); return inner_->levelSet(f, b, e, l, t); }
+  MeshPayload meshFromSolid(const SolidPtr& a, const std::map<std::int64_t, FaceRole>& r, const std::string& op) override { touch(); return inner_->meshFromSolid(a, r, op); }
+
+ private:
+  void touch() const {
+    if (original_ && shared_->returned.load()) ++shared_->lateCalls;
+  }
+  std::unique_ptr<IMeshGeometryEngine> inner_;
+  std::shared_ptr<Shared> shared_;
+  bool original_;
+};
+
 
 }  // namespace
 
@@ -76,6 +140,66 @@ class TstMasterSplit : public QObject {
     // The same process plans the next part while the abandoned thread may still be running.
     const MasterMoldOutcome next = planTwoPartMasters(*engine_, seedFor(box(30, 20, 40), "after-stall"));
     QVERIFY2(next.success(), "a plan after a stalled sweep must still work");
+  }
+  void aSweepThreadThatIsGivenUpOnNeverTouchesTheCallersEngineAgain() {
+    // A kernel call that does not finish is abandoned, not waited for, and its thread runs on. The caller owns the engine and may destroy it the moment the sweep returns;
+    // so the thread must hold an engine of its own. The engine here holds the first sweep prism back, the sweep gives up (kernelStalled) and returns, the prism is let go, and
+    // the thread finishes its chunk: every call it makes must be on its own copy, none on the original.
+    auto shared = std::make_shared<ObservedEngine::Shared>();
+    shared->open = false;
+    ObservedEngine engine(createManifoldMeshEngine(), shared, true);
+    const SolidPtr moving = engine.box({{0, 0, 0}, {10, 10, 10}});
+    const MeshPayload movingMesh = engine.meshFromSolid(moving, {}, "moving");
+    const MeshPayload obstacle = engine.meshFromSolid(engine.box({{0, 0, 20}, {10, 10, 30}}), {}, "obstacle");  // its underside opposes a motion up
+    MasterProcessProfile profile;
+    profile.sweepTimeoutMs = 300;
+    const planner::SweepOutcome outcome = planner::verifySweep(engine, moving, movingMesh, 1, {&obstacle}, profile, 5e-7, 1e-3, {}, 0);
+    QVERIFY2(outcome.kernelStalled, outcome.note.c_str());
+    QVERIFY(shared->held.load() >= 1);  // the thread was inside the engine when the sweep gave up
+    shared->returned = true;
+    {
+      std::lock_guard<std::mutex> lock(shared->mutex);
+      shared->open = true;
+    }
+    shared->changed.notify_all();
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    while (shared->intersects.load() == 0 && std::chrono::steady_clock::now() < until) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    QVERIFY2(shared->intersects.load() >= 1, "the abandoned thread did not finish its chunk");
+    QVERIFY(shared->copies.load() >= 1);  // it works on a copy
+    QCOMPARE(shared->lateCalls.load(), 0);  // and never on the caller's engine
+  }
+  void aSolidSharedBetweenThreadsGivesTheAnswersOneThreadDoes() {
+    // Evidence for the kernel's contract (Manifold 3.5.1, built without TBB): a Boolean result is evaluated lazily, on the first thing that asks it for anything, and
+    // the library guards that with a lock on the node; copies of a solid share the node. Here one lazily evaluated solid is queried and used as an operand from eight threads
+    // at once, many times over, and every answer is the answer one thread gets.
+    const SolidPtr cube = engine_->box({{-10, -10, -10}, {10, 10, 10}});
+    std::vector<double> volumes, areas;
+    const int rounds = 12, threads = 8;
+    for (int round = 0; round < rounds; ++round) {
+      const SolidPtr shared = engine_->subtract(cube, engine_->sphere(7 + 0.1 * round, 48, {0, 0, 0}));  // not yet evaluated
+      std::vector<SolidPtr> own;
+      for (int t = 0; t < threads; ++t) own.push_back(engine_->box({{-12.0 + t, -12, -12}, {2.0 + t, 12, 12}}));
+      std::vector<double> got(threads * 2, -1);
+      std::atomic<int> start{0};
+      std::vector<std::thread> pool;
+      for (int t = 0; t < threads; ++t)
+        pool.emplace_back([&, t] {
+          ++start;
+          while (start.load() < threads) std::this_thread::yield();
+          got[2 * t] = shared->volume();                                       // the first of them evaluates it
+          const SolidPtr cut = engine_->intersect(shared, own[t]);             // and each uses it as an operand
+          got[2 * t + 1] = cut->isEmpty() ? 0.0 : cut->volume();
+        });
+      for (std::thread& th : pool) th.join();
+      const SolidPtr reference = engine_->subtract(cube, engine_->sphere(7 + 0.1 * round, 48, {0, 0, 0}));
+      const double referenceVolume = reference->volume();
+      for (int t = 0; t < threads; ++t) {
+        const SolidPtr cut = engine_->intersect(reference, own[t]);
+        const double expected = cut->isEmpty() ? 0.0 : cut->volume();
+        QCOMPARE(got[2 * t], referenceVolume);
+        QCOMPARE(got[2 * t + 1], expected);
+      }
+    }
   }
   void cancellingDuringAReleaseSweepStopsThePlan() {
     CancellationToken token;

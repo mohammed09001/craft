@@ -163,7 +163,8 @@ SweepOutcome verifySweepCore(IMeshGeometryEngine& engine, const SolidPtr& moving
       std::vector<Face> faces;
       SolidPtr moving;
       MeshPayload movingMesh;
-      IMeshGeometryEngine* engine = nullptr;
+      std::unique_ptr<IMeshGeometryEngine> ownEngine;  // the threads' own engine (when the kernel adapter can make one): a thread that is given up on outlives the caller's
+      IMeshGeometryEngine* engine = nullptr;           // ownEngine, or the caller's when there is no copy (the application then ends the process after a stall)
       double dz = 1, sMin = 0, toleranceMm = 0;
       std::size_t chunkCount = 0;
       std::vector<SolidPtr> pieces;
@@ -178,7 +179,8 @@ SweepOutcome verifySweepCore(IMeshGeometryEngine& engine, const SolidPtr& moving
     job->faces = faces;
     job->moving = moving;
     job->movingMesh = movingMesh;
-    job->engine = &engine;
+    job->ownEngine = engine.makeThreadCopy();
+    job->engine = job->ownEngine ? job->ownEngine.get() : &engine;
     job->dz = dz;
     job->sMin = sMin;
     job->toleranceMm = toleranceMm;

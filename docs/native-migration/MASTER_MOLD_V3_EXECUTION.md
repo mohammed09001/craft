@@ -447,9 +447,62 @@ unchanged. 55/56 CTest in the full run, the one app-hover failure passed alone. 
 ## After close-out: three-piece molds (stage two)
 
 Acceptance rule 1 changed by the owner: A and B, plus up to three side cores. Built and verified for axis-aligned parts; a rotated part is refused. Step statuses unchanged.
+## Ownership and the kernel's thread-safety contract (step 011)
+
+**Who owns what, and who may outlive whom**
+
+```
+app process (UI thread)                    geometry worker process (one per job; ends after the job, or is killed)
+  AppController                              planTwoPartMasters(engine, seed, profile, hooks)          [job thread]
+   WorkerProcess  --- request bytes --->      |  engine: one IMeshGeometryEngine, owned by the job; its makePreciseTwin() for
+   (kills the worker on cancel/timeout)       |  three-piece builds, owned by the planning call that made it
+                  <--- result bytes ---       |  solids (SolidPtr = shared_ptr<ISolid> over a Manifold): copies share one node
+                                              |
+                                              +- direction scan: up to 4 threads, joined before the scan returns (no solids shared)
+                                              +- release sweeps: run one after another (the six at once crashed the kernel, see below);
+                                                 each sweep starts up to 8 chunk threads over ONE shared ChunkJob
+                                                   ChunkJob (shared_ptr, held by every thread and by the sweep call):
+                                                     faces, movingMesh, moving solid, pieces[], errors[], flags, mutexes
+                                                     ownEngine  <- engine.makeThreadCopy()   (own object; the threads use this one)
+                                                   each thread: its own private copy of the moving solid; when it cannot make one it
+                                                   locks `sharedSolid` around its use of the shared solid
+                                                 on a time limit the sweep sets `stop`, DETACHES its threads, returns kernelStalled and
+                                                 the plan ends; the threads run on holding only ChunkJob (and so only their own engine)
+```
+
+- **Lifetimes.** The chunk threads are joined before a sweep returns, except after a stall, when they are detached: then everything they touch is owned by the
+  `ChunkJob` they hold. Until this change that included a raw pointer to the caller's engine, which the caller may destroy as soon as the call returns; the
+  adapter can now give each job its own engine (`makeThreadCopy`), and a thread that is given up on never touches the caller's. A kernel adapter that cannot make one
+  (none exists) falls back to the caller's engine; the application is safe either way, because the worker process ends after a stall.
+- **Lazy evaluation.** A Boolean result is not computed when it is made but when it is first asked for anything. The sweep threads force it (`volume()`) on their own
+  thread, so the work and its failures are on the thread that owns them, not on the caller's later.
+- **Not shared between processes.** Nothing from the kernel crosses the worker boundary: only bytes (request, result).
+
+**The kernel's contract, read from Manifold v3.5.1 (the source in `deps\fetchcontent\manifold-src`, unmodified, `MANIFOLD_PAR=OFF`, no TBB)**
+
+- There is no prose statement of thread safety in the README or the documentation; the contract is in the code and its comments. A `Manifold` guards its CSG node with
+  a mutex (`pNodeMutex_`), takes it in the copy constructor, assignment, `LoadPNode` and `GetCsgLeafNode`; a leaf node guards its lazily realised mesh with its own
+  mutex; an operation node publishes its cached result under its guard ("a concurrent eval of a shared op node can't tear it"); the execution context is read and
+  written with atomic shared pointers. Copies of one solid share the node, so concurrent reads and concurrent use as an operand are meant to be safe.
+- Global state: the circular-segment settings are plain statics; this code never calls them and always gives its own segment counts. `QuickHull` is documented as safe
+  only with one instance per thread; hulls are not used.
+- Two things were not found in the source and are only evidence: that **two threads evaluating Booleans against one shared solid** are safe in practice, and that
+  six sweeps at once are. The first is covered by a stress test (below); the second **crashed** (an access violation in the kernel, on a thin-column fixture, 3 of 3 runs, also
+  with private copies of the moving solid), and the cause was **not found**. The sweeps therefore run one after another, and a chunk that has to share a solid takes a lock.
+  Read the contract as "reads and copies of a shared solid are guarded", not as "any concurrent use is safe".
+
+**Evidence**
+
+- `aSolidSharedBetweenThreadsGivesTheAnswersOneThreadDoes`: a lazily evaluated solid, queried and used as an operand from eight threads at once, 12 rounds; every answer
+  equals the one-thread answer. 30 repeated runs, no failure.
+- `aSweepThreadThatIsGivenUpOnNeverTouchesTheCallersEngineAgain`: an engine that holds a sweep prism back until told to go on; the sweep gives up and returns; the
+  prism is let go; the thread finishes its chunk. With the change: 0 calls on the caller's engine after the return. With the thread using the caller's engine again
+  (the earlier code): **4 calls** on it, so the hazard was real, and the test fails.
+- Not covered: a destroyed engine actually being called (the test counts calls on a live one); the kernel's behaviour under memory exhaustion in a detached thread.
+
 ## After close-out: ledger re-scored (2026-12-02)
 
-Re-scored against the work since close-out (report addenda 1-19). Changed: 065 FAIL to PASS (vents), 056 FAIL to PASS (failure outcomes round-trip through worker and panel, tested). Notes updated, status unchanged: 049-055, 066, 075, 087, 097. Everything else is as at close-out. Counts: 54 FAIL, 44 PASS, 2 BLOCKED of 100 steps.
+Re-scored against the work since close-out (report addenda 1-19). Changed: 065 FAIL to PASS (vents), 056 FAIL to PASS (failure outcomes round-trip through worker and panel, tested), 011 FAIL to PASS (ownership and kernel contract). Notes updated, status unchanged: 049-055, 066, 075, 087, 097. Everything else is as at close-out. Counts: 53 FAIL, 45 PASS, 2 BLOCKED of 100 steps.
 
 ## Steps
 
@@ -465,10 +518,10 @@ Re-scored against the work since close-out (report addenda 1-19). Changed: 065 F
 | 008 | FAIL | reused `CRAFT_MASTER_TRACE`, added external measuring script. Missing: per-process-tree figures, sweep/prism/Boolean/candidate counters, export size |
 | 009 | PASS | table above. Limited: load not controlled; no cold-cache run; app plus worker not measured |
 | 010 | PASS | ranking above. Limited: transport, viewport and per-sweep costs not measured |
-| 011 | FAIL | ownership traced (detached threads, raw engine pointer, shared-solid fallback) and fixed; kernel thread-safety contract not checked against its documentation |
+| 011 | PASS | ownership diagram and the kernel's contract in the section above; the detached sweep threads held a raw pointer to the caller's engine, now each job has its own engine (`makeThreadCopy`), with a test that counts the calls on the caller's engine after the sweep returns (4 before, 0 now) and a stress test of a shared lazily evaluated solid from eight threads (30 runs). Limited: the kernel has no written thread-safety statement, only its code; the crash of six simultaneous sweeps is unexplained and avoided; a destroyed engine being called is not tested directly |
 | 012 | PASS | cancel, reset, input change, timeout and controller destruction leave no worker process (fifth round). Limited: window close and CPU sampling not done |
 | 013 | PASS | one budget: deadline, memory limit, sweep thread cap, cancel; defaults from the app's timeout and free memory (fifth round). Limited: thread cap covers sweeps only |
-| 014 | PASS | joined threads; `LOG\019-sweep-fault-*.txt`; planner stops on a stall. Limited: an engine reference can outlive its owner for a stalled thread until exit |
+| 014 | PASS | joined threads; `LOG\019-sweep-fault-*.txt`; planner stops on a stall. Limited: the stalled thread keeps running until the process ends (it no longer uses the caller's engine, see 011) |
 | 015 | PASS | shared solid serialised; sweeps stable over the fixture suite. Limited: no dedicated repeated race test |
 | 016 | PASS | cancel and deadline checked in ranking, voxel and ray loops, refinement, surface rebuild and sweeps; tests above. Limited: preflight and single kernel calls are not interruptible (worker kill covers them) |
 | 017 | PASS | low-budget tests give structured resource errors, never a success; `bad_alloc` no longer a geometry failure. Limited: see the fifth round's limits |

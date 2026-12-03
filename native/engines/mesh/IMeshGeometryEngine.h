@@ -49,6 +49,11 @@ class IMeshGeometryEngine {
   /// single precision a rotated part's faces are a millionth of a millimetre apart and leave sheets of no volume.
   virtual std::unique_ptr<IMeshGeometryEngine> makePreciseTwin() const { return nullptr; }
 
+  /// An engine object of the same kind and precision that shares no state with this one, or null when there is none. Solids made by either are interchangeable. For
+  /// threads that may outlive the call that started them (a kernel call that does not finish is abandoned, not waited for): they hold their own engine and never touch
+  /// the caller's, which the caller may destroy as soon as the call returns.
+  virtual std::unique_ptr<IMeshGeometryEngine> makeThreadCopy() const { return nullptr; }
+
   /// Welds within `tolerance` and builds a solid. Throws craft::CodedError
   /// ("mesh_not_manifold" etc.) when the mesh is not a valid closed solid.
   virtual SolidPtr solidFromMesh(const MeshPayload& mesh, double tolerance,

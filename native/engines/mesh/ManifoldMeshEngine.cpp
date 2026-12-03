@@ -199,6 +199,7 @@ class ManifoldMeshEngine final : public IMeshGeometryEngine {
   explicit ManifoldMeshEngine(bool precise = false) : precise_(precise) {}
   std::string implementation() const override { return precise_ ? "manifold-cpp-3.5.1 (double precision)" : "manifold-cpp-3.5.1"; }
   std::unique_ptr<IMeshGeometryEngine> makePreciseTwin() const override { return precise_ ? nullptr : std::make_unique<ManifoldMeshEngine>(true); }
+  std::unique_ptr<IMeshGeometryEngine> makeThreadCopy() const override { return std::make_unique<ManifoldMeshEngine>(precise_); }
 
   SolidPtr solidFromMesh(const MeshPayload& mesh, double tolerance,
                          const std::string& operation) override {
