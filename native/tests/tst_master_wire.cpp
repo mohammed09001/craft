@@ -7,6 +7,7 @@
 #include <QtTest>
 
 #include <cstring>
+#include <set>
 
 #include "ManifoldMeshEngine.h"
 #include "master/MasterMoldStore.h"
@@ -151,6 +152,65 @@ class TstMasterWire : public QObject {
     QCOMPARE(back.outcome.failure->subcode, std::string("swept_overlap"));
     QVERIFY(back.outcome.failure->region.has_value());
     QCOMPARE(back.outcome.failure->region->max.z, 6.0);
+  }
+
+  void everyOutcomeCodeStageAndSubcodeRoundTripsAndStaysDistinct() {
+    // Every failure the planner can report, in every release stage, with each subcode it can carry, a region on some of them and diagnostics: nothing is lost, merged or
+    // invented on the way through the wire (the worker and the panel read the same fields).
+    const std::vector<std::string> subcodes = {"", "not_single_closed_solid", "kernel", "printer_volume", "swept_overlap", "registration_keys", "no_inlet", "kernel_fault", "containment",
+                                               "assembly_overlap", "thin_seam_overlap", "side_cores", "seam_field", "readback_overlap", "preflight_incomplete", "no_top_face",
+                                               "exported_overlap", "cancelled", "memory", "deadline", "kernel_stalled", "needs_side_core", "sweep_interval", "repair_refused", "ambiguous",
+                                               "census_trapped", "search_exhausted"};
+    const std::vector<MasterOutcomeCode> codes = {MasterOutcomeCode::InvalidInput, MasterOutcomeCode::NoFeasiblePlan, MasterOutcomeCode::BlockedRelease,
+                                                  MasterOutcomeCode::UnresolvedVerification, MasterOutcomeCode::ResourceLimit, MasterOutcomeCode::InternalError,
+                                                  MasterOutcomeCode::WitnessedObstruction, MasterOutcomeCode::ConstructionFailure};
+    const std::vector<MasterReleaseStage> stages = {MasterReleaseStage::None, MasterReleaseStage::MasterToWorkingMold, MasterReleaseStage::WorkingMoldAssembly, MasterReleaseStage::ProductRelease};
+    int n = 0;
+    for (const MasterOutcomeCode code : codes)
+      for (const MasterReleaseStage stage : stages)
+        for (const std::string& subcode : subcodes) {
+          MasterMoldResult result;
+          result.operationId = "master-mold:" + std::to_string(++n);
+          result.generationVersion = n;
+          MasterFailure f;
+          f.code = code;
+          f.stage = stage;
+          f.subcode = subcode;
+          f.message = std::string("message for ") + masterOutcomeCodeName(code) + "/" + subcode;
+          f.diagnostics = {"first " + subcode, "second \xC2\xB5m"};
+          if (n % 3 == 0) f.region = Bounds3{{-1.5, 2.25, 3}, {4, 5.5, 6.75}};
+          result.outcome = makeMasterFailure(f, 7);
+          const MasterMoldResult back = decodeMasterMoldResult(span(encodeMasterMoldResult(result)));
+          QVERIFY(!back.outcome.success());
+          QCOMPARE(back.outcome.code, code);
+          const MasterFailure& g = *back.outcome.failure;
+          QCOMPARE(g.code, code);
+          QCOMPARE(g.stage, stage);
+          QCOMPARE(g.subcode, subcode);
+          QCOMPARE(g.message, f.message);
+          QCOMPARE(g.diagnostics, f.diagnostics);
+          QCOMPARE(g.region.has_value(), f.region.has_value());
+          if (f.region) {
+            QCOMPARE(g.region->min.x, f.region->min.x);
+            QCOMPARE(g.region->max.z, f.region->max.z);
+          }
+        }
+    // The names and the panel's labels tell the codes apart, and a name gives its code back.
+    std::set<std::string> names, labels;
+    for (const MasterOutcomeCode code : codes) {
+      QCOMPARE(masterOutcomeCodeFromName(masterOutcomeCodeName(code)), code);
+      names.insert(masterOutcomeCodeName(code));
+      labels.insert(masterOutcomeCategoryLabel(code));
+    }
+    QCOMPARE(names.size(), codes.size());
+    QCOMPARE(labels.size(), codes.size());
+    // What the panel does with a result: a blocked status carries the failure's own message; an error carries the error's.
+    MasterFailure shown;
+    shown.code = MasterOutcomeCode::NoFeasiblePlan;
+    shown.message = "no plan";
+    QCOMPARE(deriveMasterMoldUiState("blocked", shown, std::nullopt).kind, std::string("blocked"));
+    QCOMPARE(deriveMasterMoldUiState("blocked", shown, std::nullopt).message.value_or(""), std::string("no plan"));
+    QCOMPARE(deriveMasterMoldUiState("error", std::nullopt, std::string("it broke")).message.value_or(""), std::string("it broke"));
   }
 
   void aForgedSuccessIsRefused() {

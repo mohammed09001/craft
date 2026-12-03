@@ -449,7 +449,7 @@ unchanged. 55/56 CTest in the full run, the one app-hover failure passed alone. 
 Acceptance rule 1 changed by the owner: A and B, plus up to three side cores. Built and verified for axis-aligned parts; a rotated part is refused. Step statuses unchanged.
 ## After close-out: ledger re-scored (2026-12-02)
 
-Re-scored against the work since close-out (report addenda 1-19). Changed: 065 FAIL to PASS (vents). Notes updated, status unchanged: 049-055, 066, 075, 087, 097. Everything else is as at close-out. Counts: 55 FAIL, 43 PASS, 2 BLOCKED of 100 steps.
+Re-scored against the work since close-out (report addenda 1-19). Changed: 065 FAIL to PASS (vents), 056 FAIL to PASS (failure outcomes round-trip through worker and panel, tested). Notes updated, status unchanged: 049-055, 066, 075, 087, 097. Everything else is as at close-out. Counts: 54 FAIL, 44 PASS, 2 BLOCKED of 100 steps.
 
 ## Steps
 
@@ -492,7 +492,7 @@ Re-scored against the work since close-out (report addenda 1-19). Changed: 065 F
 | 047 | FAIL | hotspot located from stage traces and code reading (heap polygon per triangle and vertex); no instrumented profile of allocations or leaf counts. Done ahead of order, as the largest measured cost |
 | 048 | PASS | speed-up table above, identical outcomes. Limited: memory limit not enforced; seam algorithm itself unchanged |
 | 049-055 | FAIL | the ordered two-domain search (the directive's route to two halves that leave in different directions) is **not built**: a two-half mold still leaves both halves along one axis, and the census only says whether such a pair exists. What exists instead, by the owner's change of acceptance rule 1, is a three-piece mold (half A, up to three side cores, half B) for products whose two release directions are square to each other and whose faces are square to them, including turned ones (report addenda 9-19); it needs a third component, which the directive's 053 rejects. 049: the moved-apart overlap check on adaptive seams bounds one residual by amount (addendum 4); no general geometric bound. 054: each piece's own print orientation and inversion are planned and checked in the three-piece build. 055: no budget rebalancing; the side-core attempt has a 60 s and 24-pair cap |
-| 056 | FAIL | structured outcomes exist from earlier work; new subcodes not checked through worker and UI |
+| 056 | PASS | each outcome carries its code, release stage, subcode, message, diagnostics and region; the messages name the motion class tried, the candidate count and that a bounded search is not proof. Round trips, each with a test that fails when the subcode is dropped from the wire: every code x every stage x every subcode the planner can emit (`tst_master_wire`), four different failures through the worker process with every field equal to the same job run here (`tst_geometry_worker`), and a failure in the panel with its category label, code, subcode and message (`tst_app_workflow`). Limited: the panel shows the category label and message in the banner, and the subcode only as a field; the failure of a three-piece attempt is text inside a no-plan message; no manual UI session |
 | 057-061 | FAIL | not started |
 | 062 | PASS | ray prefilter, identical inlets, thin/small/tapered/rotated/organic fixtures including `no_inlet` cases. Limited: sites not ranked by wall thickness |
 | 063 | PASS | keys covered by single-body and release checks; one-way assembly control. Limited: fixed corner sites, zero draft |

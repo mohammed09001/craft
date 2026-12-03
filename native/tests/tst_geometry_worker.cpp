@@ -4,6 +4,7 @@
 #include <QJsonObject>
 #include <QSignalSpy>
 #include <QtTest>
+#include <set>
 
 #ifdef Q_OS_WIN
 #include <windows.h>
@@ -150,6 +151,55 @@ class TstGeometryWorker : public QObject {
     const craft::MasterMoldResult result = craft::decodeMasterMoldResult({reinterpret_cast<const std::uint8_t*>(outcome.result.constData()), static_cast<std::size_t>(outcome.result.size())});
     QCOMPARE(result.outcome.code, craft::MasterOutcomeCode::ResourceLimit);
     QCOMPARE(result.outcome.failure->subcode, std::string("memory"));
+  }
+
+  void distinctMasterMoldFailuresComeBackFromTheWorkerWithEveryField() {
+    // Four different reasons for there being no mold, each run in the worker process: what comes back (code, stage, subcode, message, diagnostics, region) is what the same job
+    // gives here, and no two of them are the same outcome.
+    struct Row {
+      const char* name;
+      bool open;               // a hole in the sphere: not a solid
+      bool smallPrinter;       // a build volume the masters do not fit
+      const char* controls;    // extra job controls
+      craft::MasterOutcomeCode code;
+      const char* subcode;     // expected; empty: whatever the planner says
+    };
+    const Row rows[] = {{"printer too small", false, true, "", craft::MasterOutcomeCode::ResourceLimit, "printer_volume"},
+                        {"time budget", false, false, ",\"budgetMs\":1", craft::MasterOutcomeCode::ResourceLimit, "deadline"},
+                        {"memory limit", false, false, ",\"memoryLimitMb\":8", craft::MasterOutcomeCode::ResourceLimit, "memory"},
+                        {"not a solid", true, false, "", craft::MasterOutcomeCode::InvalidInput, ""}};
+    std::set<std::string> seen;
+    for (const Row& row : rows) {
+      craft::MeshPayload mesh = craft::testing::masterTestSphere(row.controls[0] ? 30 : 20, row.controls[0] ? 120 : 12, row.controls[0] ? 240 : 32);
+      if (row.open) mesh.indices.resize(mesh.indices.size() - 3);
+      const craft::MasterMoldRequest request = craft::testing::masterRequestForMesh(mesh, row.name, row.smallPrinter ? std::optional<craft::Point3>{craft::Point3{10, 10, 10}} : std::nullopt);
+      const std::vector<std::uint8_t> payload = craft::encodeMasterMoldRequest(request);
+      WorkerProcess worker(QStringLiteral(CRAFT_WORKER_EXE));
+      QVERIFY2(worker.start(QStringLiteral(R"({"kind":"master-mold"%1})").arg(QString::fromLatin1(row.controls)).toUtf8(),
+                            QByteArray(reinterpret_cast<const char*>(payload.data()), static_cast<qsizetype>(payload.size()))),
+               row.name);
+      const WorkerOutcome outcome = runToEnd(worker, 120000);
+      QVERIFY2(outcome.state == WorkerOutcome::State::Succeeded, row.name);
+      const craft::MasterMoldResult there = craft::decodeMasterMoldResult({reinterpret_cast<const std::uint8_t*>(outcome.result.constData()), static_cast<std::size_t>(outcome.result.size())});
+      QVERIFY2(!there.outcome.success() && there.outcome.failure.has_value(), row.name);
+      const craft::MasterFailure& f = *there.outcome.failure;
+      QVERIFY2(f.code == row.code, row.name);
+      if (row.subcode[0]) QCOMPARE(f.subcode, std::string(row.subcode));
+      QVERIFY2(!f.message.empty(), row.name);
+      if (!row.controls[0]) {  // a job without a budget is deterministic: the same job here gives the same failure
+        auto engine = craft::createManifoldMeshEngine();
+        const craft::MasterMoldResult here = craft::evaluateMasterMoldGeneration(*engine, request);
+        QVERIFY2(!here.outcome.success(), row.name);
+        QCOMPARE(f.code, here.outcome.failure->code);
+        QCOMPARE(f.stage, here.outcome.failure->stage);
+        QCOMPARE(f.subcode, here.outcome.failure->subcode);
+        QCOMPARE(f.message, here.outcome.failure->message);
+        QCOMPARE(f.diagnostics, here.outcome.failure->diagnostics);
+        QCOMPARE(f.region.has_value(), here.outcome.failure->region.has_value());
+      }
+      QVERIFY2(seen.insert(std::string(craft::masterOutcomeCodeName(f.code)) + "/" + f.subcode).second, row.name);  // distinct from every other row
+    }
+    QCOMPARE(seen.size(), std::size_t{4});
   }
 
   void aMissingRequestIsReportedWithACode() {

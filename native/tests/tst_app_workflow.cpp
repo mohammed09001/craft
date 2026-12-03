@@ -2870,6 +2870,27 @@ class WorkflowTest : public QObject {
     QVERIFY(waitFor([&] { return app->masterMold().value("status").toString() != "generating" && !app->busy(); }, 120000));
   }
 
+  void masterMoldFailureReachesThePanelWithItsCodeSubcodeAndMessage() {
+    // The job runs in the worker; what the panel shows must say which kind of failure it is (the category label, the code, the subcode) and carry the planner's message, so that
+    // a failure of one kind cannot be read as another. A printer too small for the masters is a resource limit with the subcode printer_volume.
+    auto app = makeApp();
+    app->importStlFile(bracket());
+    QVERIFY(waitFor([&] { return app->modelPhase() == "ready"; }));
+    app->setPrinterVolume(5, 5, 5);
+    app->generateMasterMold();
+    QVERIFY(waitFor([&] { return app->masterMold().value("status").toString() != "generating" && !app->busy(); }, 120000));
+    const QVariantMap panel = app->masterMold();
+    QCOMPARE(panel.value("status").toString(), QStringLiteral("blocked"));
+    QCOMPARE(panel.value("uiKind").toString(), QStringLiteral("blocked"));
+    QVERIFY(panel.value("bannerIsError").toBool());
+    QCOMPARE(panel.value("failureCode").toString(), QStringLiteral("resource_limit"));
+    QCOMPARE(panel.value("failureCategory").toString(), QStringLiteral("Resource limit"));
+    QCOMPARE(panel.value("failureSubcode").toString(), QStringLiteral("printer_volume"));
+    QVERIFY2(panel.value("banner").toString().startsWith(QStringLiteral("Resource limit: ")), qPrintable(panel.value("banner").toString()));
+    QVERIFY2(panel.value("banner").toString().contains(QStringLiteral("printer build volume")), qPrintable(panel.value("banner").toString()));
+    QVERIFY(!panel.value("canExport").toBool());
+  }
+
   void masterMoldCancellationAndModelChange() {
     auto app = makeApp();
     app->importStlFile(bracket());
