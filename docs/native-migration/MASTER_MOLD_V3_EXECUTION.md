@@ -693,6 +693,26 @@ assumed a plan that "takes several seconds" and gave it 1.5 s, which the faster 
 
 Not done: the voxelisation is already 2 ms; the seam search itself (the 23 to 40 % that remains in the curved-seam plans is the per-axis height-field solve and the construction that follows), and the progressive scheduling (044).
 
+## Phase 7 begun: the read-back of the exported meshes (070, 078 in part)
+
+The fourth round ended with the owner's decision that the release **sweep** (the film rule) stays as it is, and this step does not touch it or any verdict. What it takes up is the other half of release verification on a curved seam: the plan's own
+exported meshes are read back and five overlaps are measured (each half with the product, each cast half with its master, the two halves with each other). After the census change this was **45 to 50 % of every curved-seam plan** (1.2 s of 2.4 s;
+2.4 s of 5.4 s).
+
+**Profile (070, for this stage; `tst_master_planning_bench::theReadBackOfAnExportedPlanOperationByOperation`, the same operations in the same frames as the stage, so that the sum is the stage's own time: 2,365 ms against 2,376 ms).** Plan of 14,880
+triangles: building a solid from an exported mesh is 18 to 20 ms (about 5 % in all); the five Booleans are the rest, all of them between surfaces that touch, with overlaps of 1e-8 mm^3 and less: master and cast half 645 and 634 ms,
+half and product 363 and 376 ms, the two halves 217 ms. Plan of 2,496 triangles: 354 and 333 ms, 69 and 68 ms, 205 ms. (Peak memory per Boolean not measured.)
+
+**Change.** The five overlaps are independent, so each is now built from the meshes alone by whichever thread takes it, on that thread's own copy of the engine (no solid is shared between threads: the rule the sweeps follow), up to three at once (six at once crashed the kernel,
+unexplained), fewer where the job caps its threads or memory is short, one on the caller's engine where the adapter cannot make a copy. Kernel faults are caught per pair. The answer is **read in the order the checks have always been made**, so the first refusal and its words
+are what they were; a pair that refuses or fails stops the pairs after it that have not started (early exit, part of 078). Verdicts are decided by the same volumes against the same limits.
+
+**Result.** Whole plans, one thread against default threads: 2,496 triangles 2,952 to 1,775 ms; 14,880 triangles 5,864 to 3,976 ms (32 to 40 % less); the pieces are identical to the last coordinate and index
+(`theReadBackOnThreadsGivesTheSamePlanAsOnOneThread`). 62/62 CTest (the suite took 2,852 s against 3,158 s), both 39-shape sets (35 verified, 4 refusals, 0 false successes) and the 208 fixtures unchanged (178 successes).
+
+**Not done, and said plainly.** The Booleans themselves are as slow as they were (a third of a second each on touching surfaces); the speed comes from running them side by side, which is limited to three threads and is no help on one core. Not tested: that a refusal
+from each of the five overlaps is reported as before (they are decided by the same code in the same order, but there is no fixture that makes each fail). No change to the sweeps (the other 20 % of a plan) and no new verification method: 068, 071 to 077 and 079 and 080 stand as they were scored.
+
 ## After close-out: ledger re-scored (2026-12-02)
 
 Re-scored against the work since close-out (report addenda 1-19). Changed: 065 FAIL to PASS (vents), 056 FAIL to PASS (failure outcomes round-trip through worker and panel, tested), 011 FAIL to PASS (ownership and kernel contract), 022 FAIL to PASS (independent triangle oracle), 024 FAIL to PASS (one triangle tree), 028 FAIL to PASS (frame, precision, metamorphic controls), 031 FAIL to PASS (surface rebuild lattice and stop), 032 FAIL to PASS (preparation campaign), 035 FAIL to PASS (axis scan, Phase 4 begun). Notes updated, status unchanged: 049-055, 066, 075, 087, 097. Everything else is as at close-out. Counts: 51 PASS, 47 FAIL, 2 BLOCKED of 100 steps.
@@ -749,13 +769,14 @@ Re-scored against the work since close-out (report addenda 1-19). Changed: 065 F
 | 066 | FAIL | closed manifold, printer volume, key draft, thickness and support warnings; the mold block's outer sides are now drafted 2 degrees on flat seams (addendum 6), curved seams and three-piece molds stay straight and say so; thickness and support are warnings, not checks; the eighth-round fixture regression is gone (fixtures unchanged) |
 | 067-068 | FAIL | not started |
 | 069 | PASS | continuous check with analytic controls, including an obstruction far along the motion and legal contact (fourth round). Limited: not wired into `MasterIndependentCheck`; no initial-overlap detection |
-| 070 | FAIL | thin-rim disagreement reproduced and explained (see 075); per-sweep faces and time traced; unions, intersections and per-sweep memory not counted |
+| 070 | FAIL | thin-rim disagreement reproduced and explained (see 075); per-sweep faces and time traced; the read-back stage is now profiled operation by operation (section above); unions and intersections of the sweeps and all memory still not counted |
 | 071 | PASS | box-tree pruning in the continuous check. Limited: test code, not the production verifier |
 | 072 | FAIL | translation predicate with analytic cases and agreement with the sweep; initial overlap not handled |
 | 073 | FAIL | two bounded designs measured and rejected (fourth round) |
 | 074 | FAIL | not started |
 | 075 | FAIL | separate-body lumps refused; the thin-rim disagreement is resolved: lens #5 is no longer a false success (the moved-apart overlap check refuses it on that axis and it succeeds on another, addendum 4), with the allowance unchanged and that check no longer independent of the independent one; a sheet thinner than the contact limit in an obstacle no longer blocks a three-piece sweep (addendum 17). Fused hook still open; no new real thin-hook control |
-| 076-078 | FAIL | not started |
+| 076-077 | FAIL | not started |
+| 078 | FAIL | the read-back now stops at the first refusal or failure, caps its threads by the job cap and memory, and catches kernel faults per pair; the sweeps already had this; no timeout on the read-back (a looping kernel call would still hang it, as before) and no stress tests |
 | 079 | PASS | 1,076-sweep differential, one disagreement left open (fourth round) |
 | 080 | FAIL | the new verifier is not proven for the film rule, so it was not enabled; the performance gate is unmet |
 | 081 | PASS | mean and sampled maximum separated and labelled; lost-pin control. Limited: sampled, not bounded; compared with the prepared part, not the source |

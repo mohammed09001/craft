@@ -298,6 +298,83 @@ class TstMasterPlanningBench : public QObject {
     qInfo("grid %d x %d x %d = %zu voxels: voxelise %.1f ms; one direction's sweep %.1f ms (x102 = %.0f ms); one pair's popcount %.3f ms (x5,400 pairs = %.0f ms) [%g %llu]", g.n[0], g.n[1], g.n[2], total, voxeliseMs, sweepMs, 102 * sweepMs, popMs, 5400 * popMs, sink, static_cast<unsigned long long>(n));
   }
 
+  void theReadBackOfAnExportedPlanOperationByOperation() {
+    // Step 070 for the read-back stage (curved seams): each solid built from an exported mesh and each intersection the stage makes, with the size of what goes in and what the kernel takes to do it.
+    // The same operations in the same order as MasterConstruction's read-back; nothing here changes a verdict.
+    for (const int n : {24, 60}) {
+      const MeshPayload part = wavyPlate(20, n, 4, 6, 3);
+      const MasterMoldOutcome o = planTwoPartMasters(*engine_, seedFor(part, "readback"));
+      QVERIFY2(o.success(), describe(o).c_str());
+      const auto lap = [](std::chrono::steady_clock::time_point since) { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - since).count(); };
+      double total = 0;
+      const auto report = [&](const char* what, std::size_t triangles, double ms, double result) {
+        total += ms;
+        qInfo("   %-40s %8zu triangles %8.1f ms  -> %.6g", what, triangles, ms, result);
+      };
+      qInfo("wavy plate, %zu triangles, read-back operation by operation:", part.triangleCount());
+      auto t = std::chrono::steady_clock::now();
+      const SolidPtr product = engine_->solidFromMesh(part, 5e-7, "Product read back");
+      report("solid from the product", part.triangleCount(), lap(t), product->volume());
+      SolidPtr halves[2];
+      for (std::size_t i = 0; i < 2; ++i) {
+        t = std::chrono::steady_clock::now();
+        halves[i] = engine_->solidFromMesh(o.plan->halves[i].mesh, 5e-7, "half");
+        report("solid from a working half", o.plan->halves[i].mesh.triangleCount(), lap(t), halves[i]->volume());
+        t = std::chrono::steady_clock::now();
+        const SolidPtr both = engine_->intersect(halves[i], product);
+        report("half  x product", o.plan->halves[i].mesh.triangleCount() + part.triangleCount(), lap(t), both->isEmpty() ? 0.0 : both->volume());
+        t = std::chrono::steady_clock::now();
+        const SolidPtr master = engine_->solidFromMesh(o.plan->masters[i].mesh, 5e-7, "master");
+        report("solid from a master", o.plan->masters[i].mesh.triangleCount(), lap(t), master->volume());
+        t = std::chrono::steady_clock::now();
+        // the cast half is judged where it is poured: in the master's own (print) frame
+        MeshPayload inPrint = o.plan->halves[i].mesh;
+        const std::array<double, 16>& m = o.plan->masters[i].printFromModel;  // column-major
+        for (std::size_t v = 0; v < inPrint.vertexCount(); ++v) {
+          const double x = inPrint.positions[3 * v], y = inPrint.positions[3 * v + 1], z = inPrint.positions[3 * v + 2];
+          inPrint.positions[3 * v] = m[0] * x + m[4] * y + m[8] * z + m[12];
+          inPrint.positions[3 * v + 1] = m[1] * x + m[5] * y + m[9] * z + m[13];
+          inPrint.positions[3 * v + 2] = m[2] * x + m[6] * y + m[10] * z + m[14];
+        }
+        const SolidPtr cast = engine_->solidFromMesh(inPrint, 5e-7, "cast half");
+        report("solid from the cast half (as the stage does)", o.plan->halves[i].mesh.triangleCount(), lap(t), cast->volume());
+        t = std::chrono::steady_clock::now();
+        const SolidPtr mc = engine_->intersect(master, cast);
+        report("master x cast half", o.plan->masters[i].mesh.triangleCount() + o.plan->halves[i].mesh.triangleCount(), lap(t), mc->isEmpty() ? 0.0 : mc->volume());
+      }
+      t = std::chrono::steady_clock::now();
+      const SolidPtr hh = engine_->intersect(halves[0], halves[1]);
+      report("half A x half B", o.plan->halves[0].mesh.triangleCount() + o.plan->halves[1].mesh.triangleCount(), lap(t), hh->isEmpty() ? 0.0 : hh->volume());
+      qInfo("   total of the operations %.0f ms", total);
+    }
+  }
+
+  void theReadBackOnThreadsGivesTheSamePlanAsOnOneThread() {
+    // The read-back's five overlaps on up to three threads or on one: the same verdict, the same pieces to the last coordinate, and the time of each. Curved seams only (that is where the read-back is made).
+    for (const int n : {24, 60}) {
+      const MeshPayload part = wavyPlate(20, n, 4, 6, 3);
+      const auto plan = [&](int maxThreads, double& ms) {
+        MasterMoldEngineHooks hooks;
+        hooks.maxThreads = maxThreads;
+        const auto t0 = std::chrono::steady_clock::now();
+        MasterMoldOutcome o = planTwoPartMasters(*engine_, seedFor(part, "readback threads"), {}, hooks);
+        ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        return o;
+      };
+      double oneMs = 0, manyMs = 0;
+      const MasterMoldOutcome one = plan(1, oneMs), many = plan(0, manyMs);
+      QVERIFY2(one.success() && many.success(), (describe(one) + " | " + describe(many)).c_str());
+      for (std::size_t i = 0; i < 2; ++i) {
+        QVERIFY(one.plan->halves[i].mesh.positions == many.plan->halves[i].mesh.positions);
+        QVERIFY(one.plan->halves[i].mesh.indices == many.plan->halves[i].mesh.indices);
+        QVERIFY(one.plan->masters[i].mesh.positions == many.plan->masters[i].mesh.positions);
+        QCOMPARE(one.plan->masters[i].fillVolumeMm3, many.plan->masters[i].fillVolumeMm3);
+      }
+      QCOMPARE(one.plan->warnings.size(), many.plan->warnings.size());
+      qInfo("wavy plate, %zu triangles: whole plan on one thread %.0f ms, default threads %.0f ms, the same pieces", part.triangleCount(), oneMs, manyMs);
+    }
+  }
+
   void theFlatAxisScanAlone() {
     // 173 candidate axes judged on every triangle: the scan's cost per (axis x triangle), at growing sizes, and per thread count of the planner (it is serial inside scanAxis).
     for (const int rings : {24, 100, 240, 480}) {
