@@ -33,7 +33,7 @@ Statements below are measurements or observations unless marked **inferred** or 
 
 ## 3. What changed
 
-**Input.** An unfinished self-intersection check refuses the mesh; overlap beyond a shared vertex or edge is detected; large triangles use a box tree;
+**Input.** An unfinished self-intersection check refuses the mesh; overlap beyond a shared vertex or edge is detected; large triangles use the shared triangle tree;
 duplicate faces and a minority of reversed faces are repaired without moving a point; far-off models are planned in a local frame.
 
 **Search.** The seam solver no longer allocates a polygon per triangle and vertex; the direction scan uses up to four threads; one job budget (time, memory,
@@ -108,7 +108,7 @@ a separate script (it does not test self-intersection).
 - **Boat** (needs a mesh arrangement: new algorithm or library). **Single-triangle holes** are refused, pending a decision.
 - Vents; draft on containment walls; caching; large-model speed and memory; piece planner removal.
 
-**Update, 2 Dec 2026:** vents (two-part, addendum 8), drafted outer sides on flat seams (addendum 6) and three-piece molds with side cores for products whose two directions are square (addenda 9-19) have been done since this list was written; the ledger has been re-scored (65, 056, 011 and 022 now PASS, 46 PASS in all; 056: distinct failures round-trip through the wire, the worker process and the panel, with tests that fail if the subcode is lost). Still open: the ordered two-domain search of steps 050-053 in the form the directive asks for (two connected halves, no third component), steps 029 and 030 (owner decisions), caching, large-model speed and memory, piece planner removal, curved-seam draft, thickness and support as checks, and physical validation.
+**Update, 2 Dec 2026:** vents (two-part, addendum 8), drafted outer sides on flat seams (addendum 6) and three-piece molds with side cores for products whose two directions are square (addenda 9-19) have been done since this list was written; the ledger has been re-scored (65, 056, 011, 022 and 024 now PASS, 47 PASS in all; 056: distinct failures round-trip through the wire, the worker process and the panel, with tests that fail if the subcode is lost). Still open: the ordered two-domain search of steps 050-053 in the form the directive asks for (two connected halves, no third component), steps 029 and 030 (owner decisions), caching, large-model speed and memory, piece planner removal, curved-seam draft, thickness and support as checks, and physical validation.
 - Physical validation.
 
 **Proposals, not done:** print and cast the kit before further geometry work; draft the containment walls; investigate why the planner misses the cup and

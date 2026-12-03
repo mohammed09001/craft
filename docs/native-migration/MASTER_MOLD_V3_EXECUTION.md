@@ -193,7 +193,7 @@ No test expectation was changed. A volume threshold between (a) and (b) would be
 
 ## Third round: preflight broad phase (025)
 
-Large triangles (over 2,048 grid cells) were compared with every triangle. They are now looked up in `core/geometry/BoxTree` (closed boxes, so the same
+Large triangles (over 2,048 grid cells) were compared with every triangle. They are now looked up in `core/geometry/TriangleTree` (it replaced `BoxTree`; closed boxes, so the same
 overlapping pairs are tested). Preflight alone, generated closed meshes (`LOG\gen_tiers.py`; one run each; `LOG\025-*.txt`):
 
 | Mesh | Triangles | Frozen baseline | Before this change | After |
@@ -313,7 +313,7 @@ existing test states that closing is a choice and requires refusal. Left as refu
 
 ## Seventh round: inlet, keys, print checks (062-066)
 
-**Inlet (062).** The search built a cylinder and intersected it with the product for every position. Vertical rays over a `BoxTree` of the triangle footprints
+**Inlet (062).** The search built a cylinder and intersected it with the product for every position. Vertical rays over a `TriangleTree` of the triangle footprints
 now skip positions whose disc centre or rim lies outside the product; an unsure ray defers to the Boolean, which still decides. Over the development, dense and
 first holdout fixtures (91 searches, temporary counter): 12.8 s -> 0.17 s, worst 650 -> 24 ms, identical answer in all 91. Position order and sizes unchanged
 (radius floor 1.2 mm).
@@ -531,9 +531,32 @@ the labelled test tries them untilted at sizes that are whole numbers.
 
 Test: the oracle test fails if the predicate is wrong (with Cross answered as Touch it reports 32,638 disagreements and the labelled pair at 0.01).
 
+## One triangle tree (step 024)
+
+**Before.** Two trees were built separately over the same triangles. `BoxTree` held boxes the caller had made (48 bytes a triangle, kept by the caller) and answered only "which boxes
+overlap this box" (the self-intersection pass's large triangles, the inlet search, thin features, and two test helpers). `SignedDistanceField` had its own tree over a private copy
+of every triangle (72 bytes a triangle) with the closest-point and ray queries inlined in it, and no cancellation point.
+
+**Now.** `core/geometry/TriangleTree.h`: one immutable tree over a mesh's triangles, read-only after it is built, so any number of threads may query it. It holds nodes and an order
+(48 bytes a triangle at most, 40 measured) and **no copy of the mesh**: it reads the caller's positions and indices (float or double). Queries: `queryBox` (closed boxes), `nearest`
+(exact closest point of a triangle, with an optional bound, answers "nothing nearer" distinctly), `rayCast` (both sides of each triangle, forward only, with a minimum distance), and
+a build `checkpoint` that is called about every thousand nodes and may throw (cancellation, time and memory limits). Visitors return false to stop. `SignedDistanceField` is now a
+thin layer over it (it keeps only the float32-quantised coordinates the reference's attribute holds); the self-intersection pass, the inlet search and thin-feature search use it
+directly; `BoxTree` is gone. Results do not depend on a tree's shape (a minimum, a sorted set of crossings, a set of overlaps), so the move leaves them unchanged.
+
+**Evidence** (`tst_triangle_tree`): a cube whose distances, ray crossings and touching boxes are known from the picture; brute-force agreement on three soups of 3,000 triangles of
+mixed sizes (boxes that touch exactly: 900 box queries, 900 nearest queries with and without a bound, 600 ray queries, a stopping visitor); the single precision form against the double
+form over the same numbers; eight threads querying one tree; a build stopped by a throwing checkpoint (and that a 20,000-triangle build asks at least eight times); the memory per
+triangle; an empty tree. 58/58 CTest, 208 fixtures unchanged (177 successes, only knife-edge #1 failing), the reference equivalence of the signed distance unchanged; test times within
+noise of before (`tst_master_twopart` 243 to 253 s, `tst_master_split` 71 to 72 s, `tst_reference_equivalence` 2.3 to 2.0 s; one run each).
+
+**Not done.** The self-intersection pass keeps its uniform grid for small triangles (the tree is for the large ones: step 025's measurement); no query needs a "nearest along a ray" or a
+tree over moving geometry; cancellation inside a single query is by the visitor returning false, not a callback; the geometry kernel's own bounding-volume hierarchy (inside Manifold's
+Booleans) is not ours to share.
+
 ## After close-out: ledger re-scored (2026-12-02)
 
-Re-scored against the work since close-out (report addenda 1-19). Changed: 065 FAIL to PASS (vents), 056 FAIL to PASS (failure outcomes round-trip through worker and panel, tested), 011 FAIL to PASS (ownership and kernel contract), 022 FAIL to PASS (independent triangle oracle). Notes updated, status unchanged: 049-055, 066, 075, 087, 097. Everything else is as at close-out. Counts: 52 FAIL, 46 PASS, 2 BLOCKED of 100 steps.
+Re-scored against the work since close-out (report addenda 1-19). Changed: 065 FAIL to PASS (vents), 056 FAIL to PASS (failure outcomes round-trip through worker and panel, tested), 011 FAIL to PASS (ownership and kernel contract), 022 FAIL to PASS (independent triangle oracle), 024 FAIL to PASS (one triangle tree). Notes updated, status unchanged: 049-055, 066, 075, 087, 097. Everything else is as at close-out. Counts: 51 FAIL, 47 PASS, 2 BLOCKED of 100 steps.
 
 ## Steps
 
@@ -562,7 +585,7 @@ Re-scored against the work since close-out (report addenda 1-19). Changed: 065 F
 | 021 | FAIL | not started |
 | 022 | PASS | an exact-integer oracle that shares no code with the predicates, checked by labelled pairs and by a second exact implementation in Python (150,000 pairs, no difference); documented contact semantics in the section above: exact for every segment and area contact, not exact at an isolated point (a property of the reference's rules, kept). Limited: integer corners 0 to 3 only (the oracle is exact only for small integers); the nearly-coplanar tolerance cases are covered by the earlier labelled tests, not by this oracle |
 | 023 | PASS | the 37-triangle input is not available: recorded as not reproducible; general classes tested |
-| 024 | FAIL | a box-overlap tree was added for the broad phase; it is not yet one shared service with `SignedDistance`'s tree (no ray or nearest queries, no cancellation) |
+| 024 | PASS | one `TriangleTree` (box overlap, nearest with a bound, ray cast, checkpointed build, no copy of the mesh) replaces `BoxTree` and the signed distance's own tree; every caller moved; verified against brute force and a labelled cube, single and double precision, concurrent queries (`tst_triangle_tree`). Limited: the preflight keeps its grid for small triangles (025); cancellation inside one query is the visitor's; the kernel's own hierarchy is separate |
 | 025 | PASS | table above and the differential test. Limited: the uniform grid is kept for small triangles; memory not re-measured |
 | 026 | PASS | seven labelled neighbour pairs at 0.01x, 1x and 1000x, plain and tilted, both argument orders; exact oracle on the boat and duck. Limited: no independent re-derivation of the non-neighbour classification |
 | 027 | PASS | `preflight_anIncompleteIntersectionCheckNeverAcceptsAMesh` |

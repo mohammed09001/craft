@@ -22,7 +22,7 @@
 #include <optional>
 #include <thread>
 #include <tuple>
-#include "geometry/BoxTree.h"
+#include "geometry/TriangleTree.h"
 #include "geometry/GeometryTolerance.h"
 #include "geometry/MeshAnalysis.h"
 #include "geometry/SignedDistance.h"

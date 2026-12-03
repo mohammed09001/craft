@@ -19,7 +19,7 @@
 
 #include <fstream>
 
-#include "geometry/BoxTree.h"
+#include "geometry/TriangleTree.h"
 #include "geometry/MeshAnalysis.h"
 #include "stl/Stl.h"
 #include "tooling/MasterToolingExport.h"
@@ -597,32 +597,6 @@ class TstMasterTwoPart : public QObject {
     QVERIFY(mean < MasterProcessProfile{}.fidelityToleranceMm);  // the average passes the declared tolerance
     QVERIFY(sampled > 1.8 && sampled < 2.1);
     QVERIFY(sampledSurfaceDeviationMm(a, a) < 1e-5);
-  }
-  void boxTree_findsExactlyTheOverlappingBoxes() {
-    // Differential against brute force, on boxes of very mixed sizes: mostly tiny, some long and thin, a few covering most of the space.
-    std::uint64_t state = 0x9E3779B97F4A7C15ull;
-    const auto next = [&] { state ^= state << 13; state ^= state >> 7; state ^= state << 17; return static_cast<double>(state >> 11) / 9007199254740992.0; };
-    std::vector<AlignedBox> boxes;
-    for (int i = 0; i < 3000; ++i) {
-      AlignedBox b;
-      for (std::size_t a = 0; a < 3; ++a) {
-        const double size = i % 97 == 0 ? 80 : (i % 13 == 0 && a == 0 ? 60 : 1.5 * next());
-        b.lo[a] = std::floor(100 * next());  // whole numbers, so that boxes touch exactly now and then
-        b.hi[a] = b.lo[a] + std::floor(size);
-      }
-      boxes.push_back(b);
-    }
-    const BoxTree tree(boxes);
-    for (std::size_t q = 0; q < boxes.size(); q += 7) {
-      std::set<std::uint32_t> found, expected;
-      tree.query(boxes[q], [&](std::uint32_t i) { found.insert(i); return true; });
-      for (std::uint32_t i = 0; i < boxes.size(); ++i)
-        if (boxes[i].overlaps(boxes[q])) expected.insert(i);
-      QVERIFY(found == expected);
-    }
-    int visits = 0;
-    tree.query(boxes[0], [&](std::uint32_t) { ++visits; return false; });
-    QCOMPARE(visits, 1);  // a visitor can stop the search
   }
   void clearance_analyticMotionsAreClearOrBlockedByTheirKnownAmount() {
     const auto meshOf = [&](const SolidPtr& s) { return engine_->meshFromSolid(s, {}, "clearance"); };

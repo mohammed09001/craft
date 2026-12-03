@@ -4,7 +4,7 @@
 #include <cmath>
 #include <limits>
 
-#include "geometry/BoxTree.h"
+#include "geometry/TriangleTree.h"
 
 namespace craft {
 
@@ -22,6 +22,25 @@ struct Face {
   AlignedBox box() const {
     return {{std::min({x[0], x[1], x[2]}), std::min({y[0], y[1], y[2]}), std::min({z[0], z[1], z[2]})},
             {std::max({x[0], x[1], x[2]}), std::max({y[0], y[1], y[2]}), std::max({z[0], z[1], z[2]})}};
+  }
+};
+
+/// A tree over some faces: their corners are copied once into one array (a Face keeps its x, y and z apart) and the tree reads them there.
+struct FaceTree {
+  std::vector<double> positions;
+  std::vector<std::uint32_t> indices;
+  TriangleTree<double> tree;
+  static std::vector<double> corners(const std::vector<Face>& faces) {
+    std::vector<double> p;
+    p.reserve(9 * faces.size());
+    for (const Face& f : faces)
+      for (std::size_t k = 0; k < 3; ++k) p.insert(p.end(), {f.x[k], f.y[k], f.z[k]});
+    return p;
+  }
+  explicit FaceTree(const std::vector<Face>& faces) : positions(corners(faces)), indices(3 * faces.size()), tree(positions.data(), fill(indices), faces.size()) {}
+  static const std::uint32_t* fill(std::vector<std::uint32_t>& v) {
+    std::iota(v.begin(), v.end(), std::uint32_t{0});
+    return v.data();
   }
 };
 
@@ -103,23 +122,19 @@ TranslationClearance translationClearance(const MeshPayload& moving, const std::
   for (const MeshPayload* mesh : obstacles) collect(*mesh, dir, 1.0, slidingSine, ahead);
   collect(moving, dir, -1.0, slidingSine, trailing);
   if (ahead.empty() || trailing.empty()) return result;
-  std::vector<AlignedBox> boxes;
-  boxes.reserve(ahead.size());
-  for (const Face& f : ahead) boxes.push_back(f.box());
-  const BoxTree tree(boxes);
+  const FaceTree aheadTree(ahead);
+  const TriangleTree<double>& tree = aheadTree.tree;
   // The moving body's whole surface, to measure how much of it a line holds below a height: sum over its faces under that line of (leaving ? + : -) min(z, h).
   std::vector<Face> surface = trailing;
   const std::size_t entering = surface.size();
   collect(moving, dir, 1.0, 0.0, surface);
-  std::vector<AlignedBox> surfaceBoxes;
-  surfaceBoxes.reserve(surface.size());
-  for (const Face& f : surface) surfaceBoxes.push_back(f.box());
-  const BoxTree surfaceTree(surfaceBoxes);
+  const FaceTree surfaceFaces(surface);
+  const TriangleTree<double>& surfaceTree = surfaceFaces.tree;
   const double inf = std::numeric_limits<double>::infinity();
   const auto materialBelow = [&](double x, double y, double h) {
     double length = 0;
     int balance = 0;  // a line through a closed body leaves it as often as it enters
-    surfaceTree.query({{x, y, -inf}, {x, y, inf}}, [&](std::uint32_t j) {
+    surfaceTree.queryBox({{x, y, -inf}, {x, y, inf}}, [&](std::uint32_t j) {
       const Face& f = surface[j];
       const double turn = (f.x[1] - f.x[0]) * (f.y[2] - f.y[0]) - (f.y[1] - f.y[0]) * (f.x[2] - f.x[0]);
       for (std::size_t e = 0; e < 3; ++e) {
@@ -141,9 +156,9 @@ TranslationClearance translationClearance(const MeshPayload& moving, const std::
     const Face& s = trailing[g];
     AlignedBox query = s.box();
     query.hi[2] = std::numeric_limits<double>::infinity();  // every obstacle face over this footprint that reaches past the face's rearmost point
-    tree.query(query, [&](std::uint32_t i) {
+    tree.queryBox(query, [&](std::uint32_t i) {
       const Face& o = ahead[i];
-      const double reach = boxes[i].hi[2] - query.lo[2];  // the most this pair could penetrate
+      const double reach = o.box().hi[2] - query.lo[2];  // the most this pair could penetrate
       if (!(reach > result.thicknessMm) && !(reach > result.depthMm) && !(reach > result.columnThicknessMm)) return true;
       ++result.pairsTested;
       const Polygon poly = footprintOverlap(o, s);

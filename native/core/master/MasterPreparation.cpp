@@ -22,7 +22,7 @@
 #include <optional>
 #include <thread>
 #include <tuple>
-#include "geometry/BoxTree.h"
+#include "geometry/TriangleTree.h"
 #include "geometry/GeometryTolerance.h"
 #include "geometry/MeshAnalysis.h"
 #include "geometry/SignedDistance.h"
@@ -177,7 +177,6 @@ SurfaceTopology surfaceTopology(const MeshPayload& mesh) {
 ThinFeatures findThinFeatures(const MeshPayload& part, double limitMm) {
   ThinFeatures out;
   const std::size_t count = part.triangleCount();
-  std::vector<AlignedBox> boxes(count);
   std::vector<V3> normals(count);
   const auto corner = [&](std::size_t t, std::size_t k) {
     const std::size_t v = part.indices[3 * t + k];
@@ -185,14 +184,10 @@ ThinFeatures findThinFeatures(const MeshPayload& part, double limitMm) {
   };
   for (std::size_t t = 0; t < count; ++t) {
     const V3 a = corner(t, 0), b = corner(t, 1), c = corner(t, 2);
-    for (std::size_t d = 0; d < 3; ++d) {
-      boxes[t].lo[d] = std::min({a[d], b[d], c[d]});
-      boxes[t].hi[d] = std::max({a[d], b[d], c[d]});
-    }
     const V3 n = cross(sub(b, a), sub(c, a));
     normals[t] = norm(n) > 0 ? unit(n) : V3{0, 0, 0};
   }
-  const BoxTree tree(boxes);
+  const TriangleTree<double> tree(part.positions.data(), part.indices.data(), count);
   const std::size_t stride = std::max<std::size_t>(1, count / 20000);
   for (std::size_t t = 0; t < count; t += stride) {
     if (norm(normals[t]) == 0) continue;
@@ -207,7 +202,7 @@ ThinFeatures findThinFeatures(const MeshPayload& part, double limitMm) {
         reach.hi[d] = std::max(from[d], from[d] + limitMm * dir[d]);
       }
       double nearest = limitMm;
-      tree.query(reach, [&](std::uint32_t other) {
+      tree.queryBox(reach, [&](std::uint32_t other) {
         if (other == t || dot(normals[other], normals[t]) > -0.7) return true;  // only a surface that faces back
         const V3 a = corner(other, 0), e1 = sub(corner(other, 1), a), e2 = sub(corner(other, 2), a), p = cross(dir, e2);
         const double det = dot(e1, p);

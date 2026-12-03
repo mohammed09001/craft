@@ -7,7 +7,7 @@
 #include <unordered_map>
 #include <unordered_set>
 
-#include "geometry/BoxTree.h"
+#include "geometry/TriangleTree.h"
 #include "geometry/GeometryTolerance.h"
 #include "geometry/MeshAnalysis.h"
 #include "master/MasterContract.h"
@@ -478,10 +478,10 @@ MeshPreflightResult runMeshPreflight(const std::vector<float>& positions, const 
       }
     }
     if (!large.empty() && !limited) {
-      const BoxTree tree(boxes);
+      const TriangleTree<float> tree(positions.data(), indices.data(), triangleCount);
       for (const std::uint32_t big : large) {
         if (limited) break;
-        tree.query(boxes[big], [&](std::uint32_t other) {
+        tree.queryBox(boxes[big], [&](std::uint32_t other) {
           if (other == big || (other < big && std::binary_search(large.begin(), large.end(), other))) return true;  // a pair of large triangles once
           testPair(big, other);
           return !limited;

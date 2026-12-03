@@ -21,7 +21,7 @@
 #include <optional>
 #include <thread>
 #include <tuple>
-#include "geometry/BoxTree.h"
+#include "geometry/TriangleTree.h"
 #include "geometry/GeometryTolerance.h"
 #include "geometry/MeshAnalysis.h"
 #include "geometry/SignedDistance.h"
@@ -94,21 +94,11 @@ std::optional<Inlet> findInlet(IMeshGeometryEngine& engine, const SolidPtr& part
   std::optional<Inlet> inlet;
   // A cheap test before the Boolean: a disc wholly inside the product has its centre and rim inside it. Vertical rays over a tree of the triangles' footprints
   // answer that; a ray that grazes an edge proves nothing and lets the Boolean decide. This only ever skips positions the Boolean would refuse.
-  std::vector<AlignedBox> boxes(partMesh.triangleCount());
-  for (std::size_t t = 0; t < boxes.size(); ++t)
-    for (std::size_t k = 0; k < 3; ++k) {
-      const std::size_t v = partMesh.indices[3 * t + k];
-      for (std::size_t a = 0; a < 3; ++a) {
-        const double x = partMesh.positions[3 * v + a];
-        boxes[t].lo[a] = k == 0 ? x : std::min(boxes[t].lo[a], x);
-        boxes[t].hi[a] = k == 0 ? x : std::max(boxes[t].hi[a], x);
-      }
-    }
-  const BoxTree tree(boxes);
+  const TriangleTree<double> tree(partMesh.positions.data(), partMesh.indices.data(), partMesh.triangleCount());
   const auto surelyOutside = [&](double x, double y, double z) {
     int above = 0;
     bool unsure = false;
-    tree.query({{x, y, z}, {x, y, kInf}}, [&](std::uint32_t t) {
+    tree.queryBox({{x, y, z}, {x, y, kInf}}, [&](std::uint32_t t) {
       const double* a = &partMesh.positions[3 * partMesh.indices[3 * t]];
       const double* b = &partMesh.positions[3 * partMesh.indices[3 * t + 1]];
       const double* c = &partMesh.positions[3 * partMesh.indices[3 * t + 2]];
