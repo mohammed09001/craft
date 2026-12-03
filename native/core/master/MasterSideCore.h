@@ -41,6 +41,6 @@ ShadowSplit splitByShadows(IMeshGeometryEngine& engine, const SolidPtr& part, co
 
 /// `positions` / `indices`: the product in the model frame. `margin`: mold thickness around its bounds. Throws CodedError("cancelled").
 SideCoreSplit analyzeSideCore(IMeshGeometryEngine& engine, const std::vector<float>& positions, const std::vector<std::uint32_t>& indices, double margin, double toleranceMm,
-                              const Point3& u, const Point3& v, const MasterMoldEngineHooks& hooks);
+                              const Point3& u, const Point3& v, const MasterMoldEngineHooks& hooks, double minResolutionMm = 0);
 
 }  // namespace craft

@@ -15,6 +15,10 @@ inline constexpr double kContactLumpFloorMm = 0.01;
 inline constexpr double kSeamTouchMm = 1e-3;
 /// A disconnected body of working mold smaller than this on a refined seam is a speck of the Boolean, not mold anyone could fill: removed, counted, reported.
 inline constexpr double kSeamSpeckMm3 = 1e-3;
+/// The largest connected stretch of mold the pieces may leave where the product is, or fill where it is not (a pin eaten away, a hole left open or plugged), in the
+/// reproduction check: 0.05 mm^3, the same bound as the overlap of the independent check. The mean deviation over the product's whole area, and a sample of surface
+/// distances, can both miss a hole 1.2 mm across.
+inline constexpr double kLostFeatureMm3 = 5e-2;
 
 /// The most mold or product that may overlap once a part of a thin-column plan has actually been moved along its release (the film rule bounds how thick an
 /// overlap is, not how much of it there is).

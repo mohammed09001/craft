@@ -180,7 +180,8 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
 
   const GeometryTolerancePolicy policy = buildGeometryTolerancePolicy(seed.sourceBounds, 0);
   const TriSet tris = buildTriSet(seed.sourceMesh.positions, seed.sourceMesh.indices);
-  const double planeTol = inputResolution(tris);
+  // The input's rounding is that of the coordinates it came in with: a model planned in a frame at its centre has small coordinates now but was rounded at its true distance.
+  const double planeTol = std::max(inputResolution(tris), 2e-7 * seed.coordinateScaleMm);
 
   throwIfCancelled(hooks);
   emit("searching_release_axes", "judging every candidate release axis on every triangle");
@@ -192,7 +193,7 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
     std::atomic<std::size_t> next{0};
     const auto judge = [&] {
       for (std::size_t i = next.fetch_add(1); i < axes.size() && !jobStopCode(hooks); i = next.fetch_add(1))
-        candidates[i] = {axes[i], evaluateFromScan(scanAxis(tris, axes[i], profile.slidingSine), axes[i], planeTol), static_cast<int>(i)};
+        candidates[i] = {axes[i], evaluateFromScan(scanAxis(tris, axes[i], profile.slidingSine, planeTol), axes[i], planeTol), static_cast<int>(i)};
     };
     std::size_t threads = tris.count() < 20000 ? 1 : std::clamp<std::size_t>(std::thread::hardware_concurrency(), 1, 4);
     if (hooks.maxThreads > 0) threads = std::min<std::size_t>(threads, static_cast<std::size_t>(hooks.maxThreads));
@@ -651,7 +652,7 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
           for (const double sense : {1.0, -1.0}) {
             if (split.valid || halfAFails || attempts >= 24 || elapsed() - sideCoreStart > 60000) break;
             ++attempts;
-            split = analyzeSideCore(exact, seed.sourceMesh.positions, seed.sourceMesh.indices, moldMargin, policy.booleanToleranceMm, distinct[i], {sense * distinct[j].x, sense * distinct[j].y, sense * distinct[j].z}, hooks);
+            split = analyzeSideCore(exact, seed.sourceMesh.positions, seed.sourceMesh.indices, moldMargin, policy.booleanToleranceMm, distinct[i], {sense * distinct[j].x, sense * distinct[j].y, sense * distinct[j].z}, hooks, planeTol);
             if (!split.valid && tried.size() < 700) tried += (tried.empty() ? "" : " | ") + split.note;
             halfAFails = !split.valid && split.note.rfind("half A does not leave", 0) == 0;
           }
@@ -769,6 +770,7 @@ MasterMoldOutcome planTwoPartMasters(IMeshGeometryEngine& engine, const MasterSe
   MasterSeedSnapshot local;
   if (shifted) {
     local = input;
+    for (const float c : input.sourceMesh.positions) local.coordinateScaleMm = std::max(local.coordinateScaleMm, std::fabs(static_cast<double>(c)));
     for (std::size_t i = 0; i < local.sourceMesh.positions.size(); ++i) local.sourceMesh.positions[i] = static_cast<float>(static_cast<double>(local.sourceMesh.positions[i]) - origin[i % 3]);
     shiftBounds(local.sourceBounds, {-origin[0], -origin[1], -origin[2]});
     shiftBounds(local.sourceMesh.bounds, {-origin[0], -origin[1], -origin[2]});

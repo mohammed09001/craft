@@ -48,6 +48,8 @@ struct MasterSeedSnapshot {
   MasterSeedSourceMesh sourceMesh;
   std::array<double, 16> sourceTransform{};
   Bounds3 sourceBounds;
+  double coordinateScaleMm = 0;  // planner-internal: the largest coordinate of the model as it was received, when it is planned in a frame at its own centre. The input's float32 rounding
+                                 // is that of the coordinates it came in, not of the shifted ones; 0: the coordinates of the mesh itself
   std::optional<Point3> printerBuildVolume;
   MasterProcessProfile processProfile;
   std::string sourceProjectRevision;

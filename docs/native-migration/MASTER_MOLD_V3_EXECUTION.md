@@ -554,9 +554,52 @@ noise of before (`tst_master_twopart` 243 to 253 s, `tst_master_split` 71 to 72 
 tree over moving geometry; cancellation inside a single query is by the visitor returning false, not a callback; the geometry kernel's own bounding-volume hierarchy (inside Manifold's
 Booleans) is not ours to share.
 
+## Computation frame, precision and metamorphic controls (step 028)
+
+**What the directive asks.** Use a stable local origin and explicit units; avoid unnecessary float conversions; investigate the kernel's Float64 interface, otherwise isolate the Float32
+ingress and validate the loss; keep transforms and output units accurate. Gate: translated, rotated and scaled equivalent fixtures, no lost small features.
+
+**Kernel precision, decided.** Manifold has `MeshGL64`. The adapter's double-precision twin (`makePreciseTwin`, used by the three-piece mold) runs the whole of `tst_master_metamorphic` as
+the single-precision engine does, to the same verdicts (155 s single, 132 s double on this machine; one run each). There is nothing in these controls that double precision fixes and single
+does not, so the planner keeps the reference's single-precision engine and the twin stays for the shadow construction that needs faces to coincide exactly. The loss is at the ingress: the
+model arrives as float32 (an STL), rounded at its own distance from the origin.
+
+**What the controls found** (`tst_master_metamorphic`: six shapes moved 2.5 m, turned, and turned and moved 1.2 m; at half and double size; a plate with a pin 1.2 mm across and a hole 1.2 mm
+across, probed at the middle of each, at nine placements; and the existing far-origin test). Five defects, none in the shapes' as-made plans:
+1. *Planned in a frame at the centre, judged at the wrong resolution.* A model more than 500 mm out is planned in a frame at its centre, whose coordinates are small, and the input's rounding was
+   then taken from the small coordinates: a turned mushroom 1.2 m away was refused (`blocked_release`, 4.4 mm^3). The seed now carries the largest coordinate of the model as received
+   (`coordinateScaleMm`) and the input resolution is the larger of the two (2e-7 of it: 2.4e-4 mm at 1.2 m).
+2. *Specks of no volume in a working half.* The removal of disconnected specks (under 1e-3 mm^3, one of -4e-10 mm^3 and 0.2 mm across was found) ran only on curved seams of the adaptive kind; it now runs for
+   every seam, and says so in the plan.
+3. *Flat faces taken for air traps.* A vertex was a "high point of the cavity" if every neighbour was lower, however little: on a flat face that was turned or far away, rounding makes some vertices that,
+   and each got an air vent through the mold. A plate's hole 1.2 mm across was swallowed by one (a vent 2 mm across through the plug: the hole came out of the cast as a stem). A high point now has to be
+   higher than its neighbours by the input's resolution. The vents' places are now in the plan's notes.
+4. *Tipped walls taken for undercuts.* A pin 0.8 mm high is tipped by about 1e-4 of an angle by the rounding of a turned plate 300 mm from the origin; the fixed limit for "parallel to the motion" is 1e-5, so
+   both the axis search and the release sweeps took its walls for opposing faces: no release axis (search exhausted) or a blocked release. A wall that leans by less than the input's resolution over its own
+   height (and is within 0.1 of square to the motion) now counts as parallel, in the scan and in the sweep.
+5. *A reproduction tolerance finer than the input.* The declared tolerance (1e-3 mm) is below what a float32 coordinate holds beyond about 5 m; a plan there was refused as "reproduction deviates beyond the declared tolerance"
+   (`internal_error`). The tolerance of such a plan is now the resolution of its input, and the plan says so.
+
+**A check that was missing.** The independent check and the plan's fidelity measure (the mean over the area, and sampled distances) did not notice the plate's lost hole. Every plan now
+measures the largest connected piece of the difference between what the pieces reproduce and the product with its inlet and vents; one of 0.05 mm^3 or more that is not a film (twice its volume
+over its surface more than 20 times the input's resolution) refuses the candidate as `lost_feature`, with its box. (On a plan whose total difference is below 0.05 mm^3 the two differences are
+not taken: on a 500,000-triangle plan they cost 20 s.)
+
+**Measured after.** All six shapes agree in verdict under every rigid motion and at half and double size (the pieces' volumes agree within 5 % under a translation: the seam may sit at another
+equally good height), and every success passes the independent check; the plate keeps its pin and its hole at all nine placements, including turned and 1.2 m away, on both precisions. 59/59 CTest.
+Both 39-shape sets unchanged (35 verified successes, 4 refusals, 0 false). The 208 fixtures: **178 successes and no failing fixture**: knife-edge lens #1, which had stalled the kernel, now passes (a
+side effect of the walls that count as parallel; the cause was not isolated, and it is one fixture).
+
+**The far-origin test was redesigned.** It asserted that a model 10 km out plans as the same numbers at the origin. They no longer do, on purpose: the far plan judges at the resolution the coordinates were
+rounded at, the near one at a finer resolution than the same numbers have, and the near one can fail where the far one succeeds (a film of 0.004 mm^3). The test now checks that the far plan succeeds whenever the
+near one does, that its halves are where the model is and its print transforms agree, and compares the two only when they chose the same axis and kind of seam.
+
+**Not done.** No real model larger than the fixtures was tried far from the origin; a scale metamorphic set for the three-piece molds; an unrounded (double) input path from the file, which the application's
+STL import does not offer; plans beyond 100 m were not measured (the far-origin test goes to 100 km, one box and one torus).
+
 ## After close-out: ledger re-scored (2026-12-02)
 
-Re-scored against the work since close-out (report addenda 1-19). Changed: 065 FAIL to PASS (vents), 056 FAIL to PASS (failure outcomes round-trip through worker and panel, tested), 011 FAIL to PASS (ownership and kernel contract), 022 FAIL to PASS (independent triangle oracle), 024 FAIL to PASS (one triangle tree). Notes updated, status unchanged: 049-055, 066, 075, 087, 097. Everything else is as at close-out. Counts: 51 FAIL, 47 PASS, 2 BLOCKED of 100 steps.
+Re-scored against the work since close-out (report addenda 1-19). Changed: 065 FAIL to PASS (vents), 056 FAIL to PASS (failure outcomes round-trip through worker and panel, tested), 011 FAIL to PASS (ownership and kernel contract), 022 FAIL to PASS (independent triangle oracle), 024 FAIL to PASS (one triangle tree), 028 FAIL to PASS (frame, precision, metamorphic controls). Notes updated, status unchanged: 049-055, 066, 075, 087, 097. Everything else is as at close-out. Counts: 50 FAIL, 48 PASS, 2 BLOCKED of 100 steps.
 
 ## Steps
 
@@ -589,7 +632,7 @@ Re-scored against the work since close-out (report addenda 1-19). Changed: 065 F
 | 025 | PASS | table above and the differential test. Limited: the uniform grid is kept for small triangles; memory not re-measured |
 | 026 | PASS | seven labelled neighbour pairs at 0.01x, 1x and 1000x, plain and tilted, both argument orders; exact oracle on the boat and duck. Limited: no independent re-derivation of the non-neighbour classification |
 | 027 | PASS | `preflight_anIncompleteIntersectionCheckNeverAcceptsAMesh` |
-| 028 | FAIL | local frame for far models, with controls (sixth round); `MeshGL64` exists and is not adopted (shared with direct Mold); no scale metamorphic set of its own |
+| 028 | PASS | local frame for far models (sixth round) now judged at the resolution the coordinates were rounded at; the double-precision engine tried and found no better, so the float32 ingress is kept and its loss is measured; metamorphic controls for translation, rotation and scale (`tst_master_metamorphic`) found and fixed five defects; a lost-feature check (0.05 mm^3, not a film) added; a plate's pin and hole survive nine placements. Limited: six shapes and one plate; scale only 0.5x and 2x; no metamorphic set of its own for three-piece molds; the stalled knife-edge lens passing is unexplained |
 | 029 | BLOCKED | duplicates and reversed faces repaired with change metrics; closing holes needs the owner's decision; degenerate-face removal and safe welds not added |
 | 030 | BLOCKED | the boat needs a mesh arrangement (new algorithm or library: approval needed); current refusal shown to be correct |
 | 031 | FAIL | lattice size is now reserved against the memory budget and the sampled deviation is labelled; resolution is not chosen from feature size and the early stop is still a heuristic from one model |

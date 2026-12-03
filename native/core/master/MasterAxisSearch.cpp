@@ -33,7 +33,7 @@
 
 namespace craft::planner {
 
-AxisScan scanAxis(const TriSet& t, const V3& u, double sine) {
+AxisScan scanAxis(const TriSet& t, const V3& u, double sine, double resolutionMm) {
   AxisScan s;
   const std::size_t tc = t.count();
   for (std::size_t i = 0; i < tc; ++i) {
@@ -44,6 +44,7 @@ AxisScan scanAxis(const TriSet& t, const V3& u, double sine) {
     s.minProj = std::min(s.minProj, lo);
     s.maxProj = std::max(s.maxProj, hi);
     const double nu = t.n[3 * i] * u[0] + t.n[3 * i + 1] * u[1] + t.n[3 * i + 2] * u[2];
+    if (resolutionMm > 0 && std::fabs(nu) < 0.1 && (hi - lo) * std::fabs(nu) <= resolutionMm) continue;  // a wall, parallel to the resolution of the input
     if (nu < -sine) s.lower = std::max(s.lower, hi);
     else if (nu > sine) s.upper = std::min(s.upper, lo);
   }
@@ -185,7 +186,7 @@ AxisCandidate refineAxis(const TriSet& t, AxisCandidate best, double sine, doubl
       const V3 cand = unit({best.u[0] + f.row[0][0] * std::tan(dx) + f.row[1][0] * std::tan(dy), best.u[1] + f.row[0][1] * std::tan(dx) + f.row[1][1] * std::tan(dy),
                             best.u[2] + f.row[0][2] * std::tan(dx) + f.row[1][2] * std::tan(dy)});
       ++evaluations;
-      const PlanarAxisEvaluation e = evaluateFromScan(scanAxis(t, cand, sine), cand, planeTol);
+      const PlanarAxisEvaluation e = evaluateFromScan(scanAxis(t, cand, sine, planeTol), cand, planeTol);
       if (e.widthMm > best.e.widthMm + 1e-12) {
         best.u = cand;
         best.e = e;
@@ -307,7 +308,7 @@ using namespace planner;
 PlanarAxisEvaluation evaluatePlanarAxis(const std::vector<float>& positions, const std::vector<std::uint32_t>& indices, const Point3& axis, double slidingSine) {
   const TriSet t = buildTriSet(positions, indices);
   const V3 u = unit(toV3(axis));
-  return evaluateFromScan(scanAxis(t, u, slidingSine), u, inputResolution(t));
+  return evaluateFromScan(scanAxis(t, u, slidingSine, inputResolution(t)), u, inputResolution(t));
 }
 
 }  // namespace craft

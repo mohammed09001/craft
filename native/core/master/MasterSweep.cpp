@@ -96,7 +96,10 @@ SweepOutcome verifySweepCore(IMeshGeometryEngine& engine, const SolidPtr& moving
       if (tMax <= sMin + reachMm) continue;                    // lies entirely behind the moving body's trailing end: can never be reached
       if (lo[0] > mb.max.x || hi[0] < mb.min.x || lo[1] > mb.max.y || hi[1] < mb.min.y) continue;  // outside its footprint
       const double nd = dz * cr[2] / len;
-      if (nd < -profile.slidingSine) {
+      // A wall that is parallel to the motion to the resolution of the input (it leans by less than reachMm over its own height) slides: the rounding of a model that was turned or
+      // lies far from the origin tips a wall 0.8 mm high by 1e-4 of an angle, and as an "opposing face" it extrudes into a prism that the moving body overlaps by a film.
+      const bool parallelToResolution = std::fabs(nd) < 0.1 && (tMax - tMin) * std::fabs(nd) <= reachMm;
+      if (nd < -profile.slidingSine && !parallelToResolution) {
         int i0, i1, j0, j1;
         cellRange(lo[0], hi[0], lo[1], hi[1], i0, i1, j0, j1);
         bool reachable = false;
@@ -105,7 +108,7 @@ SweepOutcome verifySweepCore(IMeshGeometryEngine& engine, const SolidPtr& moving
             if (colMin[static_cast<std::size_t>(a * kCells + b)] < tMax - reachMm) { reachable = true; break; }
         if (!reachable) continue;
         faces.push_back({p[0], p[1], p[2], tMax, nd});
-      } else if (std::fabs(nd) <= profile.slidingSine && tMin < sMax) {
+      } else if ((std::fabs(nd) <= profile.slidingSine || parallelToResolution) && tMin < sMax) {
         out.slidingAreaMm2 += 0.5 * len;
       }
     }

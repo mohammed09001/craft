@@ -124,7 +124,7 @@ ShadowSplit splitByShadows(IMeshGeometryEngine& engine, const SolidPtr& part, co
 }
 
 SideCoreSplit analyzeSideCore(IMeshGeometryEngine& engine, const std::vector<float>& positions, const std::vector<std::uint32_t>& indices, double margin, double toleranceMm,
-                              const Point3& censusU, const Point3& censusV, const MasterMoldEngineHooks& hooks) {
+                              const Point3& censusU, const Point3& censusV, const MasterMoldEngineHooks& hooks, double minResolutionMm) {
   SideCoreSplit out;
   out.tried = true;
   const Point3 uModel = alignedToParallelWalls(positions, indices, censusU), vModel = alignedToParallelWalls(positions, indices, censusV);
@@ -150,7 +150,7 @@ SideCoreSplit analyzeSideCore(IMeshGeometryEngine& engine, const std::vector<flo
     const Bounds3 pb = part->bounds();
     const SolidPtr env = engine.box(boundsFromCorners(pb.min.x - margin, pb.min.y - margin, pb.min.z - margin, pb.max.x + margin, pb.max.y + margin, pb.max.z + margin));
     const MeshPayload partMesh = exportMesh(engine, part, "Product");
-    const ShadowSplit split = splitByShadows(engine, part, partMesh, env, u, toleranceMm, inputResolution(buildTriSet(positions, indices)), hooks);
+    const ShadowSplit split = splitByShadows(engine, part, partMesh, env, u, toleranceMm, std::max(inputResolution(buildTriSet(positions, indices)), minResolutionMm), hooks);
     const V3 up{u.x, u.y, u.z}, side{v.x, v.y, v.z}, down{-u.x, -u.y, -u.z};
     const double reach = split.reach;
     const SolidPtr &mold = split.mold, &a = split.a, &b = split.b, &core = split.core;

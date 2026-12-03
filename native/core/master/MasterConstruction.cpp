@@ -35,8 +35,10 @@
 
 namespace craft::planner {
 
-/// Strict local maxima of the cavity ceiling: places where trapped air could collect other than at the inlet.
-std::vector<V3> localCeilingMaxima(const MeshPayload& m, const V3& inletXY, double inletRadius) {
+/// Strict local maxima of the cavity ceiling: places where trapped air could collect other than at the inlet. "Strict" is by the input's own resolution: a vertex is a maximum
+/// only when every neighbour is lower by more than `resolutionMm`. A face that is flat and turned, or far from the origin, has vertices that differ by the rounding of the
+/// coordinates, and some of them are then "higher than all their neighbours" by a hair; each of those used to get a vent, through the mold at the middle of a flat face.
+std::vector<V3> localCeilingMaxima(const MeshPayload& m, const V3& inletXY, double inletRadius, double resolutionMm) {
   std::map<std::tuple<double, double, double>, std::uint32_t> ids;
   std::vector<V3> pos;
   std::vector<std::uint32_t> canon(m.vertexCount());
@@ -57,8 +59,8 @@ std::vector<V3> localCeilingMaxima(const MeshPayload& m, const V3& inletXY, doub
       const std::uint32_t a = canon[m.indices[3 * t + static_cast<std::size_t>(k)]], b = canon[m.indices[3 * t + static_cast<std::size_t>((k + 1) % 3)]];
       if (a == b) continue;
       hasNeighbour[a] = hasNeighbour[b] = 1;
-      if (pos[b][2] >= pos[a][2]) isMax[a] = 0;
-      if (pos[a][2] >= pos[b][2]) isMax[b] = 0;
+      if (pos[b][2] > pos[a][2] - resolutionMm) isMax[a] = 0;
+      if (pos[a][2] > pos[b][2] - resolutionMm) isMax[b] = 0;
     }
   }
   std::vector<V3> out;
@@ -85,6 +87,27 @@ bool fitsPrintBed(double width, double depth, double height, const Point3& build
 double workingWallFor(const MasterProcessProfile& profile, const Bounds3& b) {
   const double extent = std::max({b.max.x - b.min.x, b.max.y - b.min.y, b.max.z - b.min.z});
   return profile.workingWallMm.value_or(std::clamp(0.15 * extent, 10.0, 25.0));
+}
+
+/// The largest connected piece of the difference between what the pieces reproduce (`recon`) and what they should (`reference`), both ways, with its box; 0 when the difference
+/// as a whole (`xorVolume`) is below the bound and so can hold no piece above it. A piece that is a film (its mean thickness, twice its volume over its surface, is no more than
+/// `filmMm`) is the rounding of the faces where two things meet, over a whole face, and is not a feature however much volume it adds up to; a pin, a hole or a lip is not thin.
+/// The two differences are only taken when they might matter: on a 500,000-triangle plan they cost 20 s.
+double largestMismatchMm3(IMeshGeometryEngine& engine, const SolidPtr& recon, const SolidPtr& reference, double xorVolume, double filmMm, Bounds3& where) {
+  if (!(xorVolume > kLostFeatureMm3)) return 0;
+  double largest = 0;
+  for (const SolidPtr& difference : {engine.subtract(recon, reference), engine.subtract(reference, recon)}) {
+    if (difference->isEmpty()) continue;
+    for (const SolidPtr& body : engine.decompose(difference)) {
+      const double v = body->isEmpty() ? 0.0 : std::fabs(body->volume());
+      if (!(v > largest) || !(v > kLostFeatureMm3)) continue;
+      const double surface = meshArea(exportMesh(engine, body, "Reproduction mismatch"));
+      if (2 * v <= filmMm * surface) continue;
+      largest = v;
+      where = body->bounds();
+    }
+  }
+  return largest;
 }
 
 /// A point near the top of the product and a radius such that the final-cast inlet channel's base disc lies wholly inside the product (see the comment where it is used).
@@ -361,7 +384,7 @@ BuildResult buildCandidateUnguarded(IMeshGeometryEngine& engine, const MasterSee
     // Air vents: a narrow channel through half A over each other high point of the cavity, highest first. As for the inlet, the base disc lies wholly inside the
     // product, so everything under the channel is product or channel and it can hold no hook; and nothing of the product may lie above the point, so the
     // channel runs through mold only. A point too sharp or narrow for the disc is left unvented and reported.
-    std::vector<V3> highPoints = localCeilingMaxima(partMesh, {ax, ay, 0}, sprueRActual);
+    std::vector<V3> highPoints = localCeilingMaxima(partMesh, {ax, ay, 0}, sprueRActual, reachMm);
     std::stable_sort(highPoints.begin(), highPoints.end(), [](const V3& a, const V3& b) { return a[2] > b[2]; });
     std::vector<SolidPtr> vents;
     std::vector<V3> vented;
@@ -443,9 +466,10 @@ BuildResult buildCandidateUnguarded(IMeshGeometryEngine& engine, const MasterSee
 
     int slivers = 0;
     double sliverVolume = 0;
-    if (curved && cand.field->adaptive) {
-      // Where the seam passes within the thin-column tolerance of a knife edge the Boolean leaves disconnected specks (down to 1e-9 mm^3) of mold on the wrong side
-      // of it. They are not mold anyone could fill, so they are dropped, counted and reported; anything that is not a speck still fails the single-solid check.
+    {
+      // The Boolean leaves disconnected specks (down to 1e-9 mm^3, some of no volume: a sheet 0.1 mm across) of mold on the wrong side of the seam: where it passes within
+      // the thin-column tolerance of a knife edge, and also where a model that was turned or lies far from the origin has faces that are only nearly in one plane. They are
+      // not mold anyone could fill, so they are dropped, counted and reported; anything that is not a speck still fails the single-solid check.
       for (SolidPtr* half : {&wa, &wb}) {
         const MeshPayload before = exportMesh(engine, *half, "Working half");
         int dropped = 0;
@@ -642,12 +666,24 @@ BuildResult buildCandidateUnguarded(IMeshGeometryEngine& engine, const MasterSee
     const SolidPtr both = engine.intersect(recon, reference);
     const double volumeOfBoth = both->isEmpty() ? 0.0 : both->volume();
     const double xorVolume = std::max(0.0, (recon->isEmpty() ? 0.0 : recon->volume()) + (reference->isEmpty() ? 0.0 : reference->volume()) - 2 * volumeOfBoth);
-    plan.fidelity.toleranceMm = profile.fidelityToleranceMm;
+    // A plan cannot reproduce a model better than the model's coordinates are known: far from the origin a float32 coordinate is rounded by more than the declared tolerance, and
+    // the declared tolerance is then that resolution (and says so).
+    plan.fidelity.toleranceMm = std::max(profile.fidelityToleranceMm, reachMm);
     plan.fidelity.meanDeviationMm = xorVolume / std::max(meshArea(partMesh), 1e-12);
     if (!recon->isEmpty() && !reference->isEmpty())
       plan.fidelity.sampledMaxDeviationMm = sampledSurfaceDeviationMm(exportMesh(engine, recon, "Fidelity reproduction"), exportMesh(engine, reference, "Fidelity reference"), kFidelitySamples);
     plan.fidelity.measured = true;
     plan.fidelity.method = "xor-volume-per-product-area (assembled halves vs product + inlet, excluding the flange keys)";
+    {
+      Bounds3 where;
+      const double lost = largestMismatchMm3(engine, recon, reference, xorVolume, std::max(1e-3, 20 * reachMm), where);
+      if (lost > kLostFeatureMm3) {
+        MasterFailure f = failureOf(MasterOutcomeCode::ConstructionFailure, MasterReleaseStage::None,
+                                    "the assembled halves do not reproduce the product: a connected stretch of " + fmt(lost) + " mm^3 is mold where the product has none, or open where it has material (a pin, a hole or a lip lost to this seam).", {}, "lost_feature");
+        f.region = where;
+        return {std::nullopt, f};
+      }
+    }
 
     // ---- assemble the contract ----
     const Affine fromModel = fromFrame(frame);
@@ -764,8 +800,14 @@ BuildResult buildCandidateUnguarded(IMeshGeometryEngine& engine, const MasterSee
       }
       if (downArea > 1e-9) plan.warnings.push_back(std::string(masterToolName(static_cast<MasterToolId>(i))) + ": " + fmt(downArea) + " mm^2 of downward-facing surface above the print bed could trap air while filling.");
     }
-    if (!vents.empty())
-      plan.warnings.push_back(std::to_string(vents.size()) + " air vent(s) of " + fmt(2 * ventR) + " mm diameter run through half A. Each leaves a thin stem on the cast product to trim, and a thin post on Master A that can break.");
+    if (!vents.empty()) {
+      std::string where;
+      for (const V3& v : vented) {
+        const V3 m = toModel(v);
+        where += std::string(where.empty() ? "" : "; ") + "(" + fmt(m[0]) + ", " + fmt(m[1]) + ", " + fmt(m[2]) + ")";
+      }
+      plan.warnings.push_back(std::to_string(vents.size()) + " air vent(s) of " + fmt(2 * ventR) + " mm diameter run through half A, at " + where + " mm in the model's frame. Each leaves a thin stem on the cast product to trim, and a thin post on Master A that can break.");
+    }
     if (unvented > 0)
       plan.warnings.push_back(std::to_string(unvented) + " local high point(s) of the product cavity are served by neither the inlet nor a vent; air could be trapped there during the final cast.");
     if (straightened > 0)
@@ -780,6 +822,8 @@ BuildResult buildCandidateUnguarded(IMeshGeometryEngine& engine, const MasterSee
         "The working-mold material, the master print material and the final cast material are three separate roles; none is assumed flexible."};
     if (curved && profile.sideDraftDeg > 0)
       plan.residualUncertainty.push_back("The mold block's outer sides are straight (no draft) on a curved parting surface.");
+    if (reachMm > profile.fidelityToleranceMm)
+      plan.residualUncertainty.push_back("The model's coordinates are known to about " + fmt(reachMm) + " mm (float32, at its distance from the origin), so that is the reproduction tolerance of this plan, not the declared " + fmt(profile.fidelityToleranceMm) + " mm.");
     if (matingContact > 0)
       plan.residualUncertainty.push_back(fmt(matingContact) + " mm^3 of overlap between the assembled halves and the product was counted as contact (films up to " + fmt(std::max(2 * toleranceMm, thinFilm)) + " mm).");
     if (plan.fidelity.sampledMaxDeviationMm >= 0)
@@ -790,6 +834,8 @@ BuildResult buildCandidateUnguarded(IMeshGeometryEngine& engine, const MasterSee
                                          std::to_string(cand.field->residualVertices) + " grid vertices the seam cannot clear the product's surface on both sides, by up to " + fmt(cand.field->residualGapMm) + " mm (target " +
                                          fmt(profile.thinColumnToleranceMm) + " mm, accepted up to " + fmt(2 * profile.thinColumnToleranceMm) + " mm at the finest cell): there it cuts through the surface by up to half of that. " + std::to_string(slivers) + " disconnected speck(s) of mold, " + fmt(sliverVolume) +
                                          " mm^3 in all, were removed from the working halves.");
+    if (slivers > 0 && !(curved && cand.field->adaptive))
+      plan.residualUncertainty.push_back(std::to_string(slivers) + " disconnected speck(s) of mold, " + fmt(sliverVolume) + " mm^3 in all (each under " + fmt(kSeamSpeckMm3) + " mm^3), were removed from the working halves.");
     plan.fingerprint = "master-plan:" + finishHash(hashText(seed.seedId + "|" + seed.sourceGeometryVersion + "|" + axisText(cand.axis) + "|" + fmt(c) + "|" + fmt(mA.fillVolume) + "|" + fmt(mB.fillVolume)));
     result.plan = std::move(plan);
   } catch (const CodedError& error) {
@@ -1322,12 +1368,24 @@ BuildResult buildThreePieceUnguarded(IMeshGeometryEngine& engine, const MasterSe
     const SolidPtr both = engine.intersect(recon, reference);
     const double volumeOfBoth = both->isEmpty() ? 0.0 : both->volume();
     const double xorVolume = std::max(0.0, (recon->isEmpty() ? 0.0 : recon->volume()) + (reference->isEmpty() ? 0.0 : reference->volume()) - 2 * volumeOfBoth);
-    plan.fidelity.toleranceMm = profile.fidelityToleranceMm;
+    // A plan cannot reproduce a model better than the model's coordinates are known: far from the origin a float32 coordinate is rounded by more than the declared tolerance, and
+    // the declared tolerance is then that resolution (and says so).
+    plan.fidelity.toleranceMm = std::max(profile.fidelityToleranceMm, reachMm);
     plan.fidelity.meanDeviationMm = xorVolume / std::max(meshArea(partMesh), 1e-12);
     if (!recon->isEmpty() && !reference->isEmpty())
       plan.fidelity.sampledMaxDeviationMm = sampledSurfaceDeviationMm(exportMesh(engine, recon, "Fidelity reproduction"), exportMesh(engine, reference, "Fidelity reference"), kFidelitySamples);
     plan.fidelity.measured = true;
     plan.fidelity.method = "xor-volume-per-product-area (the pieces taken from the envelope one at a time vs product + inlet)";
+    {
+      Bounds3 where;
+      const double lost = largestMismatchMm3(engine, recon, reference, xorVolume, std::max(1e-3, 20 * reachMm), where);
+      if (lost > kLostFeatureMm3) {
+        MasterFailure f = failureOf(MasterOutcomeCode::ConstructionFailure, MasterReleaseStage::None,
+                                    "the pieces do not reproduce the product: a connected stretch of " + fmt(lost) + " mm^3 is mold where the product has none, or open where it has material (a pin, a hole or a lip lost).", {}, "lost_feature");
+        f.region = where;
+        return {std::nullopt, f};
+      }
+    }
 
     // ---- the contract ----
     const Affine fromModel = fromFrame(frame);
@@ -1374,6 +1432,8 @@ BuildResult buildThreePieceUnguarded(IMeshGeometryEngine& engine, const MasterSe
         "Air entrapment is not assessed for a three-piece mold and no vents are generated beyond the inlet.",
         "The working-mold material, the master print material and the final cast material are three separate roles; none is assumed flexible.",
         "The mold's outer sides are straight (no draft) on a three-piece mold."};
+    if (reachMm > profile.fidelityToleranceMm)
+      plan.residualUncertainty.push_back("The model's coordinates are known to about " + fmt(reachMm) + " mm (float32, at its distance from the origin), so that is the reproduction tolerance of this plan, not the declared " + fmt(profile.fidelityToleranceMm) + " mm.");
     if (matingContact > 0) plan.residualUncertainty.push_back(fmt(matingContact) + " mm^3 of overlap between the assembled pieces and the product was counted as contact.");
     if (plan.fidelity.sampledMaxDeviationMm >= 0)
       plan.residualUncertainty.push_back("Farthest sampled point between the reproduced and source surfaces: " + fmt(plan.fidelity.sampledMaxDeviationMm) + " mm (finite samples, not a bound).");

@@ -42,7 +42,10 @@ struct SeamAxis {
   std::vector<SeamOffset> offsets;  // best first
 };
 
-AxisScan scanAxis(const TriSet& t, const V3& u, double sine);
+/// A face counts as opposing the motion (looking down or up along `u`) when its normal makes more than `sine` with the plane square to `u`. With `resolutionMm` > 0 a wall that is
+/// within that distance of parallel over its own height along `u` also counts as parallel: the input's rounding tips a wall 0.8 mm high by a few 1e-5 mm, an angle of 1e-4
+/// that the fixed `sine` of 1e-5 would take for an undercut (and a pin or a hole on a plate that was turned or moved 300 mm from the origin then had no release axis at all).
+AxisScan scanAxis(const TriSet& t, const V3& u, double sine, double resolutionMm = 0);
 PlanarAxisEvaluation evaluateFromScan(const AxisScan& s, const V3& u, double planeTol);
 std::vector<V3> candidateAxes(const TriSet& t, const std::vector<float>& positions);
 /// The directions the shape itself suggests: the normals of its (up to three) largest flat faces covering at least `minFaceShare` of the surface, then its
