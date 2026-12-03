@@ -58,22 +58,50 @@ std::optional<MasterSeedSnapshot> mergeOverlappingBodies(IMeshGeometryEngine& en
 // A surface that crosses itself inside one connected body (a boat hull with a deck or fittings pushed through it) cannot be merged by a union. Rebuild its
 // outer skin instead: sample the inside/outside field of the surface (a ray vote, which does not care that triangles cross) on a fine lattice and extract
 // the boundary as one clean, non-self-intersecting solid. Features thinner than about 1/200 of the model's longest side are rounded off.
-std::optional<MasterSeedSnapshot> remeshSkin(IMeshGeometryEngine& engine, const MasterSeedSnapshot& seed, const MasterMoldEngineHooks& hooks, double divisor) {
+double latticeCells(const Bounds3& b, double edge) {
+  return std::ceil((b.max.x - b.min.x + 4 * edge) / edge + 1) * std::ceil((b.max.y - b.min.y + 4 * edge) / edge + 1) * std::ceil((b.max.z - b.min.z + 4 * edge) / edge + 1);
+}
+
+RepairLattice chooseRepairLattice(const Bounds3& bounds, double budgetMm, double thinnestFeatureMm, double cellCap) {
+  RepairLattice lattice;
+  double wanted = kRepairLatticeShareOfBudget * budgetMm;
+  std::string why = "from the error budget " + fmt(budgetMm) + " mm";
+  if (thinnestFeatureMm > 0 && 0.5 * thinnestFeatureMm < wanted) {
+    wanted = 0.5 * thinnestFeatureMm;
+    why = "from the thinnest feature, " + fmt(thinnestFeatureMm) + " mm";
+  }
+  if (wanted < kRepairLatticeFloorMm) {
+    wanted = kRepairLatticeFloorMm;
+    why += ", raised to the floor";
+  }
+  lattice.edgeMm = wanted;
+  lattice.cells = latticeCells(bounds, wanted);
+  if (lattice.cells > cellCap) {
+    double edge = wanted;
+    while (latticeCells(bounds, edge) > cellCap) edge *= 1.02;
+    lattice.edgeMm = edge;
+    lattice.cells = latticeCells(bounds, edge);
+    lattice.meetsBudget = false;
+    why += "; that would take " + fmt(latticeCells(bounds, wanted)) + " cells, past the cap of " + fmt(cellCap) + ", so " + fmt(edge) + " mm is the finest the cap allows";
+  }
+  lattice.note = "cell edge " + fmt(lattice.edgeMm) + " mm (" + why + "), " + fmt(lattice.cells) + " cells";
+  return lattice;
+}
+
+std::optional<MasterSeedSnapshot> remeshSkin(IMeshGeometryEngine& engine, const MasterSeedSnapshot& seed, const MasterMoldEngineHooks& hooks, double edge) {
   try {
     const MeshPayload payload = payloadOf(seed);
     Bounds3 b;
     const std::size_t vertexCount = seed.sourceMesh.positions.size() / 3;
     b = boundsOfPositions(seed.sourceMesh.positions, vertexCount);
     const double longest = std::max({b.max.x - b.min.x, b.max.y - b.min.y, b.max.z - b.min.z});
-    if (!(longest > 0) || !std::isfinite(longest)) return std::nullopt;
-    // Resolution follows the longest side, but a squat or cubic model would then need a lattice of tens of millions of samples: cap it near 1.5 million.
-    const double edge = std::max({longest / divisor, std::cbrt(std::max(1e-12, (b.max.x - b.min.x) * (b.max.y - b.min.y) * (b.max.z - b.min.z)) / 1.5e6), 0.3});  // never finer than 0.3 mm: a small piece would otherwise get a mesh of hundreds of thousands of triangles
+    if (!(longest > 0) || !std::isfinite(longest) || !(edge > 0) || !std::isfinite(edge)) return std::nullopt;
     const SignedDistanceField field(payload, 1e-7);
     const double band = 4 * edge, level = -0.6 * edge, margin = 0.08 * edge;
     Bounds3 grid = b;
     grid.min = {b.min.x - 2 * edge, b.min.y - 2 * edge, b.min.z - 2 * edge};
     grid.max = {b.max.x + 2 * edge, b.max.y + 2 * edge, b.max.z + 2 * edge};
-    const double samples = std::ceil((grid.max.x - grid.min.x) / edge + 1) * std::ceil((grid.max.y - grid.min.y) / edge + 1) * std::ceil((grid.max.z - grid.min.z) / edge + 1);
+    const double samples = latticeCells(b, edge);
     throwIfCancelled(hooks, static_cast<std::uint64_t>(samples * 2 * sizeof(double)));  // the lattice holds about two values per cell
     std::atomic<std::size_t> evaluations{0};
     const auto sdf = [&](const Point3& p) {

@@ -597,9 +597,37 @@ near one does, that its halves are where the model is and its print transforms a
 **Not done.** No real model larger than the fixtures was tried far from the origin; a scale metamorphic set for the three-piece molds; an unrounded (double) input path from the file, which the application's
 STL import does not offer; plans beyond 100 m were not measured (the far-origin test goes to 100 km, one box and one torus).
 
+## The surface rebuild: lattice from the error budget, cost before work, a stop that is labelled (step 031)
+
+**Before.** A source that crosses itself was rebuilt on a lattice of 320 cells along its longest side, then 240, then 420, whatever the model was; a cap of about 1.5 million cells (and a floor of
+0.3 mm) was folded into the same formula; the third attempt and the stop after a miss of more than twice the budget came from one body (the boat), and nothing said which.
+
+**Now.**
+- The cell edge is **0.6 of the error budget** (`kRepairLatticeShareOfBudget`), or half the thinnest wall where that is finer, never under 0.3 mm (`chooseRepairLattice`), and the cells it makes are
+  **counted before any work** (`latticeCells`: the grid is two cells wider on every side). Where the cap of 1.5 million cells binds, the finest edge the cap allows is used, and the log says that the budget
+  is not what set it. The budget is a process-profile policy now (`repairBudgetShareOfLongestSide` 0.005, `repairBudgetFloorMm` 0.2: the same values as before), carried in the wire.
+- **What the data say.** On a box with a patch of its top pushed through its bottom, at 20, 60 and 180 mm, with a budget of 3 % of the longest side: the same 145,119 cells at every size (edges
+  0.36, 1.08 and 3.24 mm), and a sampled deviation of **0.79 of a cell** at every size (0.284, 0.851, 2.554 mm). A lattice rounds a sharp convex edge by about one cell on its own, whatever the crossing is
+  (0.78 to 0.93 of a cell at the default budget, on the lattices the cap and the floor gave). So with sharp edges **a budget under a cell cannot be met by a rebuild**, which is what the default budget
+  (0.5 %, 0.2 mm) is wherever the cap or the floor fixes the cell (every model over about 35 mm); the shallow crossing, 0.07 mm deep at 20 mm, is refused at the default budget at all three sizes for that reason alone,
+  and the refusal now says so.
+- **The stop is no longer one model's rule.** A second, finer lattice (0.7 of the first edge, or the finest the cap allows) is tried when the first misses the budget by less than twice (still a **budget
+  heuristic**, labelled in the refusal: it saved attempts of 25 to 45 s on the boat); a third only on an **estimate**: a straight line through the two (edge, deviation) samples, extended to the finest
+  lattice the cap allows, must reach the budget, and a refusal that stops there says "an estimate from two samples". If no finer lattice is affordable it says so and how many cells that is.
+- The deviation is **sampled** in every message and log ("sampled, budget ..."); no message calls it a maximum or certified (tested).
+
+**Tests** (`tst_master_repair`): the lattice rule at several sizes (small model gets the floor and meets the budget; 60 to 1620 mm all get the cap's cells, in proportion to the model; the thinnest feature sets
+the edge when finer; a tight cap; the cell count); the shallow crossing refused at the default budget at three sizes with the reason; rebuilt at a 3 % budget at three sizes with the lattice and deviation
+logged, the plan's note saying "sampled", the deviation 0.5 to 1.1 of a cell and 145,119 cells at each; a deep crossing refused at three sizes with the figures. 60/60 CTest; both 39-shape sets and the 208
+fixtures unchanged (178 successes, none failing).
+
+**Not done.** *Adapting only where necessary*: the lattice is uniform (a refinement near sharp edges and thin walls would reach a budget under a cell without 3.7e7 cells); the real boat (MBK-161) was not
+re-measured, its file is not in the repository; one geometry family (a box with a patch pushed through) for the synthetic cases; and the rebuilt surface of a 3 % budget is then refused by the planner for
+a different reason (no flat seam on a surface of marching tetrahedra), which is not a defect of the rebuild.
+
 ## After close-out: ledger re-scored (2026-12-02)
 
-Re-scored against the work since close-out (report addenda 1-19). Changed: 065 FAIL to PASS (vents), 056 FAIL to PASS (failure outcomes round-trip through worker and panel, tested), 011 FAIL to PASS (ownership and kernel contract), 022 FAIL to PASS (independent triangle oracle), 024 FAIL to PASS (one triangle tree), 028 FAIL to PASS (frame, precision, metamorphic controls). Notes updated, status unchanged: 049-055, 066, 075, 087, 097. Everything else is as at close-out. Counts: 50 FAIL, 48 PASS, 2 BLOCKED of 100 steps.
+Re-scored against the work since close-out (report addenda 1-19). Changed: 065 FAIL to PASS (vents), 056 FAIL to PASS (failure outcomes round-trip through worker and panel, tested), 011 FAIL to PASS (ownership and kernel contract), 022 FAIL to PASS (independent triangle oracle), 024 FAIL to PASS (one triangle tree), 028 FAIL to PASS (frame, precision, metamorphic controls), 031 FAIL to PASS (surface rebuild lattice and stop). Notes updated, status unchanged: 049-055, 066, 075, 087, 097. Everything else is as at close-out. Counts: 49 PASS, 49 FAIL, 2 BLOCKED of 100 steps.
 
 ## Steps
 
@@ -635,7 +663,7 @@ Re-scored against the work since close-out (report addenda 1-19). Changed: 065 F
 | 028 | PASS | local frame for far models (sixth round) now judged at the resolution the coordinates were rounded at; the double-precision engine tried and found no better, so the float32 ingress is kept and its loss is measured; metamorphic controls for translation, rotation and scale (`tst_master_metamorphic`) found and fixed five defects; a lost-feature check (0.05 mm^3, not a film) added; a plate's pin and hole survive nine placements. Limited: six shapes and one plate; scale only 0.5x and 2x; no metamorphic set of its own for three-piece molds; the stalled knife-edge lens passing is unexplained |
 | 029 | BLOCKED | duplicates and reversed faces repaired with change metrics; closing holes needs the owner's decision; degenerate-face removal and safe welds not added |
 | 030 | BLOCKED | the boat needs a mesh arrangement (new algorithm or library: approval needed); current refusal shown to be correct |
-| 031 | FAIL | lattice size is now reserved against the memory budget and the sampled deviation is labelled; resolution is not chosen from feature size and the early stop is still a heuristic from one model |
+| 031 | PASS | lattice edge from the error budget (a policy in the profile) and the thinnest wall, cells counted before the work and capped, the cap said when it binds; the stop is a labelled budget heuristic plus an extrapolation estimate, not one model's rule; the deviation is called sampled everywhere (tested); synthetic crossings at three sizes (`tst_master_repair`): the same cells and 0.79 of a cell of deviation at each. Limited: the lattice is uniform (no adaptive refinement), one geometry family, the real boat not re-measured, and a budget under a cell cannot be met on a model with sharp edges, so the default budget refuses most rebuilds above about 35 mm |
 | 032 | FAIL | not started as a campaign; no false accept/reject counts for the new predicate beyond the fixture controls |
 | 033-045 | FAIL | not started |
 | 046 | FAIL | not started |

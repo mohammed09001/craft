@@ -115,10 +115,37 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
     // Overlapping bodies (and the non-manifold edges where they touch) are the only errors that can be repaired here; every other error (open surface, flipped faces, ...) stays a failure.
     const bool onlySelfIntersection = std::all_of(preflight.issues.begin(), preflight.issues.end(), [](const MeshPreflightIssue& i) { return i.severity != "error" || i.code == "self_intersection" || i.code == "non_manifold_edge"; });
     if (onlySelfIntersection) {
+      // The rebuild's lattice comes from the error budget and the thinnest feature (chooseRepairLattice), and its cells are counted before any work. A second, finer lattice is tried
+      // only if the first misses the budget by less than twice (a BUDGET HEURISTIC, measured on one body: a surface that crosses itself so that every pitch misses by more than that took
+      // 25 to 45 s an attempt to be refused); a third only if the two deviations, taken as a straight line in the cell edge, reach the budget at the finest edge the cell cap allows (an
+      // ESTIMATE from two samples of a sampled deviation, not a bound).
+      const Bounds3 sourceBounds = boundsOfPositions(seed.sourceMesh.positions, seed.sourceMesh.positions.size() / 3);
+      const double budget = std::max(profile.repairBudgetFloorMm, profile.repairBudgetShareOfLongestSide * std::max({sourceBounds.max.x - sourceBounds.min.x, sourceBounds.max.y - sourceBounds.min.y, sourceBounds.max.z - sourceBounds.min.z}));
+      const double finestEdge = chooseRepairLattice(sourceBounds, 0, 0).edgeMm;  // the finest the cell cap allows
+      double edge1 = 0, deviation1 = 0, edge2 = 0, deviation2 = 0;
+      int lattices = 0;
       for (int attempt = 0; attempt < 4 && preflight.status == "invalid-for-master-mold"; ++attempt) {
         throwIfCancelled(hooks);
+        double edge = 0;
+        std::string latticeNote;
+        if (attempt > 0) {
+          if (lattices == 0) {
+            const RepairLattice first = chooseRepairLattice(sourceBounds, budget, findThinFeatures(payloadOf(seed), kThinFeatureLimitMm).thinnestWallMm);
+            edge = first.edgeMm;
+            latticeNote = first.note;
+            if (!first.meetsBudget) repairRefusal = "the lattice that the error budget and the thinnest feature ask for needs more cells than the cap allows, so the rebuild is made at the finest the cap allows";
+          } else {
+            edge = lattices == 1 ? std::max(finestEdge, 0.7 * edge1) : finestEdge;
+            if (!(edge < 0.99 * (lattices == 1 ? edge1 : edge2))) {
+              repairRefusal += (repairRefusal.empty() ? "" : "; ") + std::string("no finer lattice is affordable (") + fmt(latticeCells(sourceBounds, finestEdge)) + " cells at " + fmt(finestEdge) + " mm is the cap)";
+              break;
+            }
+            latticeNote = "cell edge " + fmt(edge) + " mm, " + fmt(latticeCells(sourceBounds, edge)) + " cells";
+          }
+          searchLog.push_back("surface rebuild lattice: " + latticeNote);
+        }
         emit("analyzing_geometry", attempt == 0 ? "merging overlapping bodies of the source mesh" : "rebuilding the self-intersecting surface of the source mesh");
-        std::optional<MasterSeedSnapshot> repaired = attempt == 0 ? mergeOverlappingBodies(engine, seed) : remeshSkin(engine, seed, hooks, attempt == 1 ? 320.0 : attempt == 2 ? 240.0 : 420.0);
+        std::optional<MasterSeedSnapshot> repaired = attempt == 0 ? mergeOverlappingBodies(engine, seed) : remeshSkin(engine, seed, hooks, edge);
         if (!repaired) continue;
         const MeshPreflightResult again = runMeshPreflight(repaired->sourceMesh.positions, repaired->sourceMesh.indices);
         if (again.status == "invalid-for-master-mold") continue;
@@ -129,18 +156,29 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
           // 0.2 mm. Otherwise the repair would be changing the model, and the source is refused instead, with the reason. The deviation is SAMPLED (not a bound).
           // Original points far from the rebuilt skin are not all buried overlap: on the measured boat three quarters lay on its true outer surface (gaps
           // narrower than the lattice filled in), so they count.
-          const Bounds3 sb = boundsOfPositions(seed.sourceMesh.positions, seed.sourceMesh.positions.size() / 3);
-          const double budget = std::max(kRepairBudgetFloorMm, kRepairBudgetShareOfLongestSide * std::max({sb.max.x - sb.min.x, sb.max.y - sb.min.y, sb.max.z - sb.min.z}));
           const double deviation = sampledSurfaceDeviationMm(payloadOf(seed), payloadOf(*repaired));
-          searchLog.push_back("surface rebuild " + std::to_string(attempt) + " on a lattice of " + fmt(attempt == 1 ? 320.0 : attempt == 2 ? 240.0 : 420.0) + " cells along the longest side deviates " + fmt(deviation) + " mm (budget " + fmt(budget) + " mm), after " + fmt(elapsed() / 1000) + " s");
+          searchLog.push_back("surface rebuild " + std::to_string(attempt) + " on cells " + fmt(edge) + " mm across deviates " + fmt(deviation) + " mm (budget " + fmt(budget) + " mm), after " + fmt(elapsed() / 1000) + " s");
+          ++lattices;
+          (lattices == 1 ? edge1 : edge2) = edge;
+          (lattices == 1 ? deviation1 : deviation2) = deviation;
           if (deviation > budget) {
-            repairRefusal = "the surface of the source crosses itself and a rebuilt surface deviates from it by " + fmt(deviation) + " mm (budget " + fmt(budget) + " mm), so it was not used";
-            // More than twice the budget is the model's own crossing, not the lattice pitch: on the one body measured (MBK-161) lattices of 240, 320 and 420 cells gave
-            // 2.08, 1.83 and 1.70 mm against a 0.85 mm budget, a pitch that would reach the budget costs many times the 25 to 45 s an attempt takes, and the other
-            // lattices were only ever tried one after another to the same refusal. Stop here.
-            if (deviation > 2 * budget) {
-              repairRefusal += "; at more than twice the budget it is the surface's own crossing, so no other lattice was tried";
+            repairRefusal = "the surface of the source crosses itself and a rebuilt surface deviates from it by " + fmt(deviation) + " mm (sampled, budget " + fmt(budget) + " mm), so it was not used";
+            // What a lattice does on its own: it rounds a sharp convex edge by up to about one cell (measured 0.78 to 0.93 of the cell on a box at 20, 60 and 180 mm), whatever the crossing is. A
+            // deviation of that size against a budget below it says that the lattice, not the model, missed the budget.
+            if (deviation <= 1.3 * edge && budget < edge)
+              repairRefusal += "; a lattice of cells " + fmt(edge) + " mm across rounds a sharp edge by about one cell on its own (the cell cap is " + fmt(kRepairLatticeMaxCells) + " cells), so the budget is below what a rebuild of a model with sharp edges can reach at this size";
+            if (lattices == 1 && deviation > 2 * budget) {
+              repairRefusal += "; at more than twice the budget on the first lattice it is taken to be the surface's own crossing and no finer lattice was tried (a budget heuristic: on the one body measured, cells of 0.7, 0.7 and 1.0 times these gave 2.08, 1.83 and 1.70 mm against a 0.85 mm budget, and each attempt took 25 to 45 s)";
               break;
+            }
+            if (lattices == 2) {
+              // A straight line through the two samples, to the finest edge the cap allows: the deviation it predicts there (an estimate, from two samples of a sampled figure).
+              const double slope = (deviation1 - deviation2) / (edge1 - edge2);
+              const double predicted = deviation2 - slope * (edge2 - finestEdge);
+              if (!(slope > 0) || !(predicted <= budget)) {
+                repairRefusal += "; the two lattices, taken as a straight line, " + std::string(slope > 0 ? "predict " + fmt(predicted) + " mm at the finest lattice the cell cap allows (" + fmt(finestEdge) + " mm), over the budget" : "show no gain from a finer lattice") + " (an estimate from two samples), so no finer lattice was tried";
+                break;
+              }
             }
             continue;
           }

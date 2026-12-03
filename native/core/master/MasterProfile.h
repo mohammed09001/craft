@@ -32,6 +32,8 @@ struct MasterProcessProfile {
   double wasteMargin = 0.10;                // added to each fill volume for the material estimate
   std::optional<double> workingMoldDensityGPerCm3;  // mass is reported only when this is known
   double fidelityToleranceMm = 1e-3;
+  double repairBudgetShareOfLongestSide = 0.005;  // how far a rebuilt surface (a source that crosses itself, rebuilt on a lattice) may lie from the original, as a share of its longest side...
+  double repairBudgetFloorMm = 0.2;               // ...and never less than this
   int maxConstructedCandidates = 6;
   double sweepTimeoutMs = 60000;           // one release sweep may take this long before the kernel is taken to be looping and the release is reported not certified
   int maxSweepPrisms = 12000;               // beyond this the sweep is reported unverified instead of being cut short

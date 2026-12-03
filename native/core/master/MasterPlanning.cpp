@@ -65,7 +65,7 @@ std::string profileJson(const MasterProcessProfile& p) {
          ",\"freeboardMm\":" + num(p.freeboardMm) + ",\"sideDraftDeg\":" + num(p.sideDraftDeg) + ",\"allowSideCores\":" + std::string(p.allowSideCores ? "true" : "false") + ",\"ventRadiusMm\":" + num(p.ventRadiusMm) + ",\"maxVents\":" + std::to_string(p.maxVents) + ",\"keyRadiusMm\":" + num(p.keyRadiusMm) + ",\"keyHeightMm\":" + num(p.keyHeightMm) +
          ",\"keyClearanceMm\":" + num(p.keyClearanceMm) + ",\"keyDraftDeg\":" + num(p.keyDraftDeg) + ",\"slidingSine\":" + num(p.slidingSine) + ",\"blockedVolumeMm3\":" + num(p.blockedVolumeMm3) +
          ",\"clearVolumeMm3\":" + num(p.clearVolumeMm3) + ",\"wasteMargin\":" + num(p.wasteMargin) + ",\"density\":" + optNum(p.workingMoldDensityGPerCm3) +
-         ",\"fidelityToleranceMm\":" + num(p.fidelityToleranceMm) + ",\"maxConstructedCandidates\":" + num(p.maxConstructedCandidates) +
+         ",\"fidelityToleranceMm\":" + num(p.fidelityToleranceMm) + ",\"repairBudgetShareOfLongestSide\":" + num(p.repairBudgetShareOfLongestSide) + ",\"repairBudgetFloorMm\":" + num(p.repairBudgetFloorMm) + ",\"maxConstructedCandidates\":" + num(p.maxConstructedCandidates) +
          ",\"maxSweepPrisms\":" + num(p.maxSweepPrisms) + ",\"maxCurvedAxes\":" + num(p.maxCurvedAxes) + ",\"curvedSeamResolutions\":" + curvedResolutionsJson(p) + ",\"coverageResolution\":" + num(p.coverageResolution) + ",\"coverageDirections\":" + num(p.coverageDirections) + "}";
 }
 

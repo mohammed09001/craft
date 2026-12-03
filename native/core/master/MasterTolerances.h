@@ -35,6 +35,11 @@ inline constexpr double kExportedHalfOverlapMm3 = 5e-2;
 /// The rebuilt surface may deviate (sampled, both ways) by this share of the longest side, and never by less than the floor being allowed.
 inline constexpr double kRepairBudgetShareOfLongestSide = 0.005;
 inline constexpr double kRepairBudgetFloorMm = 0.2;
+/// The lattice a surface rebuild is made on: its cell edge is this share of the error budget (the rebuilt surface lies within about half a cell of the field's level, and the field's
+/// own sign is a vote of rays), but no finer than the floor, and never more cells than the cap (two values of 8 bytes each: about 24 MB).
+inline constexpr double kRepairLatticeShareOfBudget = 0.6;
+inline constexpr double kRepairLatticeFloorMm = 0.3;
+inline constexpr double kRepairLatticeMaxCells = 1.5e6;
 
 // --- print constraints -----------------------------------------------------------------------------------------------------------------------
 inline constexpr double kThinFeatureLimitMm = 1.2;  // about three nozzle widths of a filament printer
