@@ -651,9 +651,33 @@ overlapping, unturned and turned, and a post resting on a box unturned) saying w
 a post resting on a box, **turned**, is refused (the union of faces that lie on each other, rounded to float32, leaves a crossing the preflight finds): a repair gap, refused and not accepted; tiny models far from the origin that only touch are now
 refused as unverified (a model 0.5 mm across at 1.5 m cannot be judged, and says so); the controls are boxes, spheres and tori at three sizes, not a corpus of real models (the 208 fixtures and the generated sets stand for those).
 
+## Phase 4 begun: where flat planning spends its time, and the axis scan (035)
+
+**Baseline** (`tst_master_planning_bench`, the stage events a plan emits; one run each on the machine of this report, before this step). Share of a plan by stage:
+
+| Shape (triangles) | Plan | Source check | Axis scan | Seam choice | Halves + masters | Release verification |
+|---|---:|---:|---:|---:|---:|---:|
+| sphere (2,208) | 0.34 s | 4 % | 7 % | 1 % | 14 % | about 40 % |
+| sphere (39,600) | 4.5 s | 6 % | 6 % | 1 % | 12 % | about 45 % |
+| sphere (229,440) | 26.2 s | 7 % | 5 % | 1 % | 12 % | about 45 % |
+| wavy plate, curved seam (2,496) | 3.4 s | 0.4 % | 1 % | **40 %** | 6 % | 45 % |
+| wavy plate, curved seam (14,880) | 6.8 s | 1 % | 3 % | **23 %** | 6 % | 55 % |
+
+So the discovery of a flat seam (axis scan, offsets, ranking) is 5 to 7 % of a flat plan, and release verification is about half of every plan (Phase 7's subject, not this phase's). Where a flat seam does not exist the
+curved-seam search is a quarter to two fifths (steps 039 to 042 and 044 are for that case). The axis scan itself ran at **32 to 35 ns per axis and triangle** (173 axes), at every size from 2,000 to 920,000 triangles.
+
+**Step 035.** That cost was not memory (reading the triangles once per block of axes instead of once per axis changed nothing) but **branches**: the test of which way a face looks is unpredictable on a curved surface and
+cost most of the time. The scan is now written without them (both comparisons are made for every triangle and the figures selected) and runs in blocks of eight axes over chunks of triangles. **4.5 ns per axis and triangle:
+7 times faster** (229,440 triangles: scan 1,374 ms to 271 ms in a plan; 39,600: 256 to 42 ms; 9,216-triangle torus 95 to 14 ms). Held to the old scan: 4,554 axis scans (nine shapes, smooth, flat-faced, walls and turned, three input
+resolutions) give the **same four figures bit for bit** (the reference copy of the old scan is kept in the test). 62/62 CTest, both 39-shape sets and the 208 fixtures unchanged (178 successes).
+Not done in this step: SIMD by hand (the compiler's own is enough at this speed), a coarser proxy (034), the scan of the refined axes (they use the same function).
+
+**What is next, by what the baseline says.** The cost that is left in flat planning is the verification and the construction (Phases 6 and 7). In Phase 4 proper the cost is in the curved-seam search and the census when flat planning fails: 039 to 042 and 044 are
+where the time is; 033, 034, 036 to 038 and 045 are a smaller share and are for correctness and ranking. Step rows below are split to say so.
+
 ## After close-out: ledger re-scored (2026-12-02)
 
-Re-scored against the work since close-out (report addenda 1-19). Changed: 065 FAIL to PASS (vents), 056 FAIL to PASS (failure outcomes round-trip through worker and panel, tested), 011 FAIL to PASS (ownership and kernel contract), 022 FAIL to PASS (independent triangle oracle), 024 FAIL to PASS (one triangle tree), 028 FAIL to PASS (frame, precision, metamorphic controls), 031 FAIL to PASS (surface rebuild lattice and stop), 032 FAIL to PASS (preparation campaign). Notes updated, status unchanged: 049-055, 066, 075, 087, 097. Everything else is as at close-out. Counts: 50 PASS, 48 FAIL, 2 BLOCKED of 100 steps.
+Re-scored against the work since close-out (report addenda 1-19). Changed: 065 FAIL to PASS (vents), 056 FAIL to PASS (failure outcomes round-trip through worker and panel, tested), 011 FAIL to PASS (ownership and kernel contract), 022 FAIL to PASS (independent triangle oracle), 024 FAIL to PASS (one triangle tree), 028 FAIL to PASS (frame, precision, metamorphic controls), 031 FAIL to PASS (surface rebuild lattice and stop), 032 FAIL to PASS (preparation campaign), 035 FAIL to PASS (axis scan, Phase 4 begun). Notes updated, status unchanged: 049-055, 066, 075, 087, 097. Everything else is as at close-out. Counts: 51 PASS, 47 FAIL, 2 BLOCKED of 100 steps.
 
 ## Steps
 
@@ -691,7 +715,9 @@ Re-scored against the work since close-out (report addenda 1-19). Changed: 065 F
 | 030 | BLOCKED | the boat needs a mesh arrangement (new algorithm or library: approval needed); current refusal shown to be correct |
 | 031 | PASS | lattice edge from the error budget (a policy in the profile) and the thinnest wall, cells counted before the work and capped, the cap said when it binds; the stop is a labelled budget heuristic plus an extrapolation estimate, not one model's rule; the deviation is called sampled everywhere (tested); synthetic crossings at three sizes (`tst_master_repair`): the same cells and 0.79 of a cell of deviation at each. Limited: the lattice is uniform (no adaptive refinement), one geometry family, the real boat not re-measured, and a budget under a cell cannot be met on a model with sharp edges, so the default budget refuses most rebuilds above about 35 mm |
 | 032 | PASS | labelled controls (valid, invalid, legal and near contact, thin walls, tiny features, multiple and nested shells, open surface, real intersection, repaired meshes) at three sizes, turned and far: 130 valid accepted, 108 invalid refused, 2 too coarse to decide and not accepted; 0 false rejects, 0 false accepts, counted by the test; found and fixed two false-accept cases (a tiny far model, touches taken for no crossing: now an unfinished check) and one repair that failed turned; timing recorded. Limited: no duplicate helper was removed; a turned post resting on a box is refused; controls are generated shapes, not real models |
-| 033-045 | FAIL | not started |
+| 033-034 | FAIL | not started; baseline recorded (section above): flat discovery is 5 to 7 % of a plan, so a shared immutable context and a coarse proxy are for ownership and for the curved search, not for flat speed |
+| 035 | PASS | the axis scan without branches, in blocks of eight over chunks of triangles: 32-35 ns to 4.5 ns per axis and triangle (7 times), a plan's scan 1,374 ms to 271 ms at 229,440 triangles; 4,554 scans bit-identical to the old scan (kept as the reference in `tst_master_planning_bench`). Limited: no hand SIMD; the scan of refined axes uses the same function |
+| 036-045 | FAIL | not started; baseline recorded: where flat planning fails the curved-seam search is 23 to 40 % of the plan (039-042, 044 are aimed there) |
 | 046 | FAIL | not started |
 | 047 | FAIL | hotspot located from stage traces and code reading (heap polygon per triangle and vertex); no instrumented profile of allocations or leaf counts. Done ahead of order, as the largest measured cost |
 | 048 | PASS | speed-up table above, identical outcomes. Limited: memory limit not enforced; seam algorithm itself unchanged |

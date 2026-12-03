@@ -33,21 +33,50 @@
 
 namespace craft::planner {
 
+// The scan of a block of axes over the same triangles, triangles in chunks and the whole block run over each chunk, so that the triangle data (96 bytes a triangle) is read from memory
+// once per block and not once per axis: one axis at a time was bound by memory (35 ns for 12 flops), the block by the arithmetic. Each axis's figures are the minimum and maximum of
+// the same values as one axis alone gives, taken in the same order of triangles, so a block gives exactly what the axes would one by one.
+void scanAxisBlock(const TriSet& t, const V3* axes, std::size_t count, double sine, double resolutionMm, AxisScan* out) {
+  constexpr std::size_t kChunk = 256;  // 24 kB of triangles: stays in the first-level cache across the block
+  const std::size_t tc = t.count();
+  for (std::size_t k = 0; k < count; ++k) out[k] = AxisScan{};
+  for (std::size_t begin = 0; begin < tc; begin += kChunk) {
+    const std::size_t end = std::min(tc, begin + kChunk);
+    for (std::size_t k = 0; k < count; ++k) {
+      const V3& u = axes[k];
+      double minProj = out[k].minProj, maxProj = out[k].maxProj, lower = out[k].lower, upper = out[k].upper;
+      const double ux = u[0], uy = u[1], uz = u[2];
+      const bool tolerant = resolutionMm > 0;
+      for (std::size_t i = begin; i < end; ++i) {
+        const double* v = &t.v[i * 9];
+        const double* n = &t.n[3 * i];
+        const double p0 = v[0] * ux + v[1] * uy + v[2] * uz;
+        const double p1 = v[3] * ux + v[4] * uy + v[5] * uz;
+        const double p2 = v[6] * ux + v[7] * uy + v[8] * uz;
+        const double lo = p0 < p1 ? (p0 < p2 ? p0 : p2) : (p1 < p2 ? p1 : p2);
+        const double hi = p0 > p1 ? (p0 > p2 ? p0 : p2) : (p1 > p2 ? p1 : p2);
+        minProj = lo < minProj ? lo : minProj;
+        maxProj = hi > maxProj ? hi : maxProj;
+        const double nu = n[0] * ux + n[1] * uy + n[2] * uz;
+        const double magnitude = nu < 0 ? -nu : nu;
+        // a wall, parallel to the resolution of the input, counts as neither (no branch: both comparisons are made for every triangle and the figures chosen)
+        const bool wall = tolerant && magnitude < 0.1 && (hi - lo) * magnitude <= resolutionMm;
+        const bool down = !wall && nu < -sine;
+        const bool up = !wall && !down && nu > sine;
+        lower = down && hi > lower ? hi : lower;
+        upper = up && lo < upper ? lo : upper;
+      }
+      out[k].minProj = minProj;
+      out[k].maxProj = maxProj;
+      out[k].lower = lower;
+      out[k].upper = upper;
+    }
+  }
+}
+
 AxisScan scanAxis(const TriSet& t, const V3& u, double sine, double resolutionMm) {
   AxisScan s;
-  const std::size_t tc = t.count();
-  for (std::size_t i = 0; i < tc; ++i) {
-    const double p0 = t.v[i * 9] * u[0] + t.v[i * 9 + 1] * u[1] + t.v[i * 9 + 2] * u[2];
-    const double p1 = t.v[i * 9 + 3] * u[0] + t.v[i * 9 + 4] * u[1] + t.v[i * 9 + 5] * u[2];
-    const double p2 = t.v[i * 9 + 6] * u[0] + t.v[i * 9 + 7] * u[1] + t.v[i * 9 + 8] * u[2];
-    const double lo = std::min({p0, p1, p2}), hi = std::max({p0, p1, p2});
-    s.minProj = std::min(s.minProj, lo);
-    s.maxProj = std::max(s.maxProj, hi);
-    const double nu = t.n[3 * i] * u[0] + t.n[3 * i + 1] * u[1] + t.n[3 * i + 2] * u[2];
-    if (resolutionMm > 0 && std::fabs(nu) < 0.1 && (hi - lo) * std::fabs(nu) <= resolutionMm) continue;  // a wall, parallel to the resolution of the input
-    if (nu < -sine) s.lower = std::max(s.lower, hi);
-    else if (nu > sine) s.upper = std::min(s.upper, lo);
-  }
+  scanAxisBlock(t, &u, 1, sine, resolutionMm, &s);
   return s;
 }
 

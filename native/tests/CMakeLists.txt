@@ -84,6 +84,8 @@ craft_add_test(tst_master_wire SOURCES tst_master_wire.cpp LIBS craft_mold craft
 craft_add_test(tst_triangle_oracle SOURCES tst_triangle_oracle.cpp LIBS craft_mold Qt6::Core)
 craft_add_test(tst_triangle_tree SOURCES tst_triangle_tree.cpp LIBS craft_mold Qt6::Core)
 craft_add_test(tst_master_preparation SOURCES tst_master_preparation.cpp LIBS craft_mold craft_mesh_manifold Qt6::Core)
+craft_add_test(tst_master_planning_bench SOURCES tst_master_planning_bench.cpp LIBS craft_mold craft_mesh_manifold Qt6::Core)
+set_tests_properties(tst_master_planning_bench PROPERTIES TIMEOUT 1800 ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=1500000")
 craft_add_test(tst_master_repair SOURCES tst_master_repair.cpp LIBS craft_mold craft_mesh_manifold Qt6::Core)
 set_tests_properties(tst_master_repair PROPERTIES TIMEOUT 1800 ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=1500000")
 craft_add_test(tst_master_metamorphic SOURCES tst_master_metamorphic.cpp LIBS craft_mold craft_mesh_manifold Qt6::Core)

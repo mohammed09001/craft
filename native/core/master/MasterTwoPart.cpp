@@ -228,10 +228,16 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
     const std::vector<V3> axes = candidateAxes(tris, seed.sourceMesh.positions);
     candidates.resize(axes.size());
     // Each axis is judged on its own from the same read-only triangles and written to its own slot, so the answer does not depend on the threads.
+    // The axes are taken in blocks of eight: the triangles are read once per block and not once per axis (scanAxisBlock), and a block is still one thread's work on its own slots.
+    constexpr std::size_t kBlock = 8;
     std::atomic<std::size_t> next{0};
     const auto judge = [&] {
-      for (std::size_t i = next.fetch_add(1); i < axes.size() && !jobStopCode(hooks); i = next.fetch_add(1))
-        candidates[i] = {axes[i], evaluateFromScan(scanAxis(tris, axes[i], profile.slidingSine, planeTol), axes[i], planeTol), static_cast<int>(i)};
+      for (std::size_t first = kBlock * next.fetch_add(1); first < axes.size() && !jobStopCode(hooks); first = kBlock * next.fetch_add(1)) {
+        const std::size_t count = std::min(kBlock, axes.size() - first);
+        AxisScan scans[kBlock];
+        scanAxisBlock(tris, &axes[first], count, profile.slidingSine, planeTol, scans);
+        for (std::size_t k = 0; k < count; ++k) candidates[first + k] = {axes[first + k], evaluateFromScan(scans[k], axes[first + k], planeTol), static_cast<int>(first + k)};
+      }
     };
     std::size_t threads = tris.count() < 20000 ? 1 : std::clamp<std::size_t>(std::thread::hardware_concurrency(), 1, 4);
     if (hooks.maxThreads > 0) threads = std::min<std::size_t>(threads, static_cast<std::size_t>(hooks.maxThreads));
