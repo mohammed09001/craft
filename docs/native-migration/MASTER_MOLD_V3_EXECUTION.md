@@ -715,7 +715,7 @@ from each of the five overlaps is reported as before (they are decided by the sa
 
 ## After close-out: ledger re-scored (2026-12-02)
 
-Re-scored against the work since close-out (report addenda 1-19). Changed: 065 FAIL to PASS (vents), 056 FAIL to PASS (failure outcomes round-trip through worker and panel, tested), 011 FAIL to PASS (ownership and kernel contract), 022 FAIL to PASS (independent triangle oracle), 024 FAIL to PASS (one triangle tree), 028 FAIL to PASS (frame, precision, metamorphic controls), 031 FAIL to PASS (surface rebuild lattice and stop), 032 FAIL to PASS (preparation campaign), 035 FAIL to PASS (axis scan, Phase 4 begun). Notes updated, status unchanged: 049-055, 066, 075, 087, 097. Everything else is as at close-out. Counts: 51 PASS, 47 FAIL, 2 BLOCKED of 100 steps.
+Re-scored against the work since close-out (report addenda 1-19). Changed: 065 FAIL to PASS (vents), 056 FAIL to PASS (failure outcomes round-trip through worker and panel, tested), 011 FAIL to PASS (ownership and kernel contract), 022 FAIL to PASS (independent triangle oracle), 024 FAIL to PASS (one triangle tree), 028 FAIL to PASS (frame, precision, metamorphic controls), 031 FAIL to PASS (surface rebuild lattice and stop), 032 FAIL to PASS (preparation campaign), 035 FAIL to PASS (axis scan, Phase 4 begun), 068 FAIL to PASS (verification semantics). Notes updated, status unchanged: 049-055, 066, 075, 087, 097. Everything else is as at close-out. Counts: 52 PASS, 46 FAIL, 2 BLOCKED of 100 steps.
 
 ## Steps
 
@@ -767,7 +767,8 @@ Re-scored against the work since close-out (report addenda 1-19). Changed: 065 F
 | 064 | PASS | verified existing: one body per master, matching fill volume, independent seating check |
 | 065 | PASS | containment and trapped-pocket check on every master, with controls; air vents generated for the high points of a two-part cavity the inlet does not serve (addendum 8, `construction_aSecondPeakOfTheCavityGetsAnAirVent`); fill volume checked against the piece within 1e-6 relative. Limited: no vents on adaptive seams (a kernel stall) or on three-piece molds (inlet only, said in the plan); no fluid simulation; not physically tested |
 | 066 | FAIL | closed manifold, printer volume, key draft, thickness and support warnings; the mold block's outer sides are now drafted 2 degrees on flat seams (addendum 6), curved seams and three-piece molds stay straight and say so; thickness and support are warnings, not checks; the eighth-round fixture regression is gone (fixtures unchanged) |
-| 067-068 | FAIL | not started |
+| 067 | FAIL | not started |
+| 068 | PASS | the model written down (`MASTER_MOLD_V3_VERIFICATION_SEMANTICS.md`) and seven cases with analytic answers run against the production sweep (`tst_master_verification_semantics`): unbounded motion, thin and distant obstacles, contact behind, beside and ahead, zero-draft sliding with its area, the overlap volume, mirrored motion, the unverified band. Limited: the sweep only (not initial overlap, the stage order or the film rule), small boxes only |
 | 069 | PASS | continuous check with analytic controls, including an obstruction far along the motion and legal contact (fourth round). Limited: not wired into `MasterIndependentCheck`; no initial-overlap detection |
 | 070 | FAIL | thin-rim disagreement reproduced and explained (see 075); per-sweep faces and time traced; the read-back stage is now profiled operation by operation (section above); unions and intersections of the sweeps and all memory still not counted |
 | 071 | PASS | box-tree pruning in the continuous check. Limited: test code, not the production verifier |
