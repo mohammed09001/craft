@@ -49,6 +49,9 @@ std::vector<std::uint8_t> voxelise(const Grid& g, const std::vector<float>& posi
 
 /// Voxels whose ray along `d` leaves the grid without meeting a solid voxel, found layer by layer from the far end. The ray between two layers may pass
 /// through either of the two voxels it lies between (in each of the other two axes), which leans the answer toward "free".
+///
+/// The sweep visits every voxel of the grid once per direction, a hundred times in a census, so its inner loop is written for speed: the three axes' strides are fixed once, the indices of the (at
+/// most four) voxels a ray may pass through are the voxel's own index plus a constant, and only the layers' edges, where a ray can slip out of the grid sideways, test the bounds.
 std::vector<std::uint8_t> freeAlong(const Grid& g, const std::vector<std::uint8_t>& solid, const std::array<double, 3>& d) {
   int major = 0;
   for (int a = 1; a < 3; ++a)
@@ -58,31 +61,45 @@ std::vector<std::uint8_t> freeAlong(const Grid& g, const std::vector<std::uint8_
   const double slopeA = d[static_cast<std::size_t>(minorA)] / std::fabs(d[static_cast<std::size_t>(major)]), slopeB = d[static_cast<std::size_t>(minorB)] / std::fabs(d[static_cast<std::size_t>(major)]);
   const int offA[2] = {static_cast<int>(std::floor(slopeA)), static_cast<int>(std::ceil(slopeA))}, offB[2] = {static_cast<int>(std::floor(slopeB)), static_cast<int>(std::ceil(slopeB))};
   const int countA = offA[0] == offA[1] ? 1 : 2, countB = offB[0] == offB[1] ? 1 : 2;
+  const std::ptrdiff_t stride[3] = {1, static_cast<std::ptrdiff_t>(g.n[0]), static_cast<std::ptrdiff_t>(g.n[0]) * static_cast<std::ptrdiff_t>(g.n[1])};
+  const std::ptrdiff_t sM = stride[major], sA = stride[minorA], sB = stride[minorB];
+  const int nM = g.n[major], nA = g.n[minorA], nB = g.n[minorB];
+  // The neighbours' offsets from a voxel's own index, with the sideways steps they take.
+  struct Step { std::ptrdiff_t delta; int da, db; };
+  Step steps[4];
+  int stepCount = 0;
+  for (int ia = 0; ia < countA; ++ia)
+    for (int ib = 0; ib < countB; ++ib) steps[stepCount++] = {sign * sM + offA[ia] * sA + offB[ib] * sB, offA[ia], offB[ib]};
   std::vector<std::uint8_t> freeVox(g.count(), 0);
-  const int start = sign > 0 ? g.n[major] - 1 : 0, stop = sign > 0 ? -1 : g.n[major];
+  const int start = sign > 0 ? nM - 1 : 0, stop = sign > 0 ? -1 : nM;
   for (int k = start; k != stop; k -= sign) {
-    for (int b = 0; b < g.n[minorB]; ++b)
-      for (int a = 0; a < g.n[minorA]; ++a) {
-        int c[3];
-        c[major] = k;
-        c[minorA] = a;
-        c[minorB] = b;
-        const std::size_t here = g.index(c[0], c[1], c[2]);
-        if (solid[here]) continue;
-        const int nk = k + sign;
-        bool freeRay = nk < 0 || nk >= g.n[major];
-        for (int ia = 0; ia < countA && !freeRay; ++ia)
-          for (int ib = 0; ib < countB && !freeRay; ++ib) {
-            const int na = a + offA[ia], nb = b + offB[ib];
-            if (na < 0 || na >= g.n[minorA] || nb < 0 || nb >= g.n[minorB]) { freeRay = true; break; }  // slipped out of the grid sideways: escaped
-            int n[3];
-            n[major] = nk;
-            n[minorA] = na;
-            n[minorB] = nb;
-            if (freeVox[g.index(n[0], n[1], n[2])]) freeRay = true;
+    const bool lastLayer = k + sign < 0 || k + sign >= nM;  // nothing beyond it: every mold voxel here is free
+    const std::ptrdiff_t layer = static_cast<std::ptrdiff_t>(k) * sM;
+    for (int b = 0; b < nB; ++b) {
+      const bool edgeB = b + offB[0] < 0 || b + offB[0] >= nB || b + offB[countB - 1] < 0 || b + offB[countB - 1] >= nB;
+      for (int a = 0; a < nA; ++a) {
+        const std::ptrdiff_t here = layer + a * sA + b * sB;
+        if (solid[static_cast<std::size_t>(here)]) continue;
+        bool freeRay = lastLayer;
+        if (!freeRay) {
+          const bool edge = edgeB || a + offA[0] < 0 || a + offA[0] >= nA || a + offA[countA - 1] < 0 || a + offA[countA - 1] >= nA;
+          if (!edge) {
+            for (int i = 0; i < stepCount; ++i)
+              if (freeVox[static_cast<std::size_t>(here + steps[i].delta)]) {
+                freeRay = true;
+                break;
+              }
+          } else {
+            for (int i = 0; i < stepCount && !freeRay; ++i) {
+              const int na = a + steps[i].da, nb = b + steps[i].db;
+              if (na < 0 || na >= nA || nb < 0 || nb >= nB) freeRay = true;  // slipped out of the grid sideways: escaped
+              else if (freeVox[static_cast<std::size_t>(here + steps[i].delta)]) freeRay = true;
+            }
           }
-        if (freeRay) freeVox[here] = 1;
+        }
+        if (freeRay) freeVox[static_cast<std::size_t>(here)] = 1;
       }
+    }
   }
   return freeVox;
 }

@@ -8,7 +8,11 @@
 #include <cmath>
 #include <cstdint>
 #include <numbers>
+#include <atomic>
+#include <exception>
+#include <mutex>
 #include <queue>
+#include <thread>
 
 namespace craft {
 
@@ -74,24 +78,90 @@ CoverageAnalysis analyzeTwoDirectionCoverage(const std::vector<float>& positions
   // blockedMold[d] = mold voxels with no free ray along dirs[d].
   throwIfCancelled(hooks, static_cast<std::uint64_t>(dirs.size()) * words * sizeof(std::uint64_t) + 4 * static_cast<std::uint64_t>(total));
   std::vector<std::vector<std::uint64_t>> blocked(dirs.size(), std::vector<std::uint64_t>(words, 0));
-  for (std::size_t d = 0; d < dirs.size(); ++d) {
-    throwIfCancelled(hooks);
-    const std::vector<std::uint8_t> freeVox = freeAlong(g, solid, dirs[d]);
-    for (std::size_t v = 0; v < total; ++v)
-      if (!solid[v] && !freeVox[v]) blocked[d][v >> 6] |= std::uint64_t{1} << (v & 63);
+  {
+    // Each direction is swept on its own from the same read-only voxels into its own bit mask, so the answer does not depend on how many threads share the work (up to four, the job's
+    // cap applying; none for a grid small enough that starting them costs more than they save). This was one thread, and 1.2 s of every plan that has no flat seam.
+    std::size_t threads = total < 300000 ? 1 : std::clamp<std::size_t>(std::thread::hardware_concurrency(), 1, 4);
+    if (hooks.maxThreads > 0) threads = std::min<std::size_t>(threads, static_cast<std::size_t>(hooks.maxThreads));
+    std::atomic<std::size_t> next{0};
+    std::atomic<bool> failed{false};
+    std::exception_ptr error;
+    std::mutex errorMutex;
+    const auto sweep = [&] {
+      try {
+        for (std::size_t d = next.fetch_add(1); d < dirs.size() && !failed.load(); d = next.fetch_add(1)) {
+          throwIfCancelled(hooks);
+          const std::vector<std::uint8_t> freeVox = freeAlong(g, solid, dirs[d]);
+          for (std::size_t v = 0; v < total; ++v)
+            if (!solid[v] && !freeVox[v]) blocked[d][v >> 6] |= std::uint64_t{1} << (v & 63);
+        }
+      } catch (...) {
+        const std::lock_guard<std::mutex> lock(errorMutex);
+        if (!error) error = std::current_exception();
+        failed = true;
+      }
+    };
+    {
+      std::vector<std::jthread> helpers;
+      for (std::size_t t = 1; t < threads; ++t) helpers.emplace_back(sweep);
+      sweep();
+    }
+    if (error) std::rethrow_exception(error);
   }
 
-  const auto popcount = [&](const std::vector<std::uint64_t>& x, const std::vector<std::uint64_t>& y) {
-    std::uint64_t n = 0;
-    for (std::size_t w = 0; w < words; ++w) n += static_cast<std::uint64_t>(std::popcount(x[w] & y[w]));
-    return n;
-  };
+  // The mold trapped along both of every pair of directions: the bits two masks have in common. One pair at a time this streamed 0.5 MB of masks for each of 5,400 pairs from memory (0.4 s of
+  // a census); here the masks are cut into tiles of 16 kB a direction, all pairs are counted within a tile while its 1.6 MB stays in the cache, and the tiles are shared out between threads,
+  // each adding into its own table of counts (a sum of whole numbers: the same whatever the order and the number of threads).
+  const std::size_t D = dirs.size();
+  std::vector<std::uint64_t> pairCount(D * D, 0);
+  {
+    constexpr std::size_t kTileWords = 2048;
+    const std::size_t tiles = (words + kTileWords - 1) / kTileWords;
+    std::size_t threads = total < 300000 ? 1 : std::clamp<std::size_t>(std::thread::hardware_concurrency(), 1, 4);
+    if (hooks.maxThreads > 0) threads = std::min<std::size_t>(threads, static_cast<std::size_t>(hooks.maxThreads));
+    threads = std::min(threads, tiles);
+    std::vector<std::vector<std::uint64_t>> partial(threads, std::vector<std::uint64_t>(D * D, 0));
+    std::atomic<std::size_t> nextTile{0};
+    std::atomic<bool> failed{false};
+    std::exception_ptr error;
+    std::mutex errorMutex;
+    const auto count = [&](std::size_t who) {
+      try {
+        std::vector<std::uint64_t>& mine = partial[who];
+        for (std::size_t tile = nextTile.fetch_add(1); tile < tiles && !failed.load(); tile = nextTile.fetch_add(1)) {
+          throwIfCancelled(hooks);
+          const std::size_t w0 = tile * kTileWords, w1 = std::min(words, w0 + kTileWords);
+          for (std::size_t a = 0; a < D; ++a) {
+            const std::uint64_t* x = blocked[a].data();
+            for (std::size_t c = a; c < D; ++c) {
+              const std::uint64_t* y = blocked[c].data();
+              std::uint64_t n = 0;
+              for (std::size_t w = w0; w < w1; ++w) n += static_cast<std::uint64_t>(std::popcount(x[w] & y[w]));
+              mine[a * D + c] += n;
+            }
+          }
+        }
+      } catch (...) {
+        const std::lock_guard<std::mutex> lock(errorMutex);
+        if (!error) error = std::current_exception();
+        failed = true;
+      }
+    };
+    {
+      std::vector<std::jthread> helpers;
+      for (std::size_t t = 1; t < threads; ++t) helpers.emplace_back(count, t);
+      count(0);
+    }
+    if (error) std::rethrow_exception(error);
+    for (const std::vector<std::uint64_t>& part : partial)
+      for (std::size_t i = 0; i < D * D; ++i) pairCount[i] += part[i];
+  }
   std::uint64_t bestCount = ~std::uint64_t{0}, bestOpposing = ~std::uint64_t{0};
   std::size_t bestA = 0, bestB = 0, oppA = 0, oppB = 0;
   for (std::size_t a = 0; a < dirs.size(); ++a) {
     throwIfCancelled(hooks);
     for (std::size_t c = a; c < dirs.size(); ++c) {
-      const std::uint64_t n = popcount(blocked[a], blocked[c]);
+      const std::uint64_t n = pairCount[a * D + c];
       ++out.pairs;
       if (n < bestCount) { bestCount = n; bestA = a; bestB = c; }
       const double dotp = dirs[a][0] * dirs[c][0] + dirs[a][1] * dirs[c][1] + dirs[a][2] * dirs[c][2];
@@ -112,7 +182,7 @@ CoverageAnalysis analyzeTwoDirectionCoverage(const std::vector<float>& positions
     std::vector<std::pair<std::uint64_t, std::size_t>> ranked;
     for (std::size_t a = 0; a < dirs.size(); ++a)
       for (std::size_t c = a + 1; c < dirs.size(); ++c)
-        if (dirs[a][0] * dirs[c][0] + dirs[a][1] * dirs[c][1] + dirs[a][2] * dirs[c][2] < -0.999) ranked.push_back({popcount(blocked[a], blocked[c]), a * dirs.size() + c});
+        if (dirs[a][0] * dirs[c][0] + dirs[a][1] * dirs[c][1] + dirs[a][2] * dirs[c][2] < -0.999) ranked.push_back({pairCount[a * D + c], a * dirs.size() + c});
     std::sort(ranked.begin(), ranked.end());
     for (const auto& [n, packed] : ranked) {
       if (out.opposing.size() >= 12) break;

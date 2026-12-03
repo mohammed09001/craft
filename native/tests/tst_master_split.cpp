@@ -217,7 +217,13 @@ class TstMasterSplit : public QObject {
     QVERIFY2(cancelled, "a cancel during release verification must end the plan as cancelled");
   }
   void aSpentTimeBudgetIsAResourceLimitNotAGeometryFailure() {
-    for (const int budgetMs : {0, 1500}) {  // spent before the start, and part way through a plan that takes several seconds
+    // The plan's own time, measured here, so that "part way through" stays part way as the planner gets faster: a budget of 0 (spent before the start) and 40 per cent of the unbudgeted plan.
+    const auto timed = std::chrono::steady_clock::now();
+    const MasterMoldOutcome whole = planTwoPartMasters(*engine_, seedFor(wavyPlate(20, 24, 4, 6, 3), "deadline reference"));
+    const double wholeMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - timed).count();
+    QVERIFY2(whole.success(), "the plan the budget is measured against must itself succeed");
+    QVERIFY2(wholeMs > 500, "a plan too short to be stopped part way would make this test say nothing");
+    for (const int budgetMs : {0, static_cast<int>(0.4 * wholeMs)}) {
       MasterMoldEngineHooks hooks;
       const auto t0 = std::chrono::steady_clock::now();
       hooks.deadline = t0 + std::chrono::milliseconds(budgetMs);

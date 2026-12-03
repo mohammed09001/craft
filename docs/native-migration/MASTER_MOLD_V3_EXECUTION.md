@@ -675,6 +675,24 @@ Not done in this step: SIMD by hand (the compiler's own is enough at this speed)
 **What is next, by what the baseline says.** The cost that is left in flat planning is the verification and the construction (Phases 6 and 7). In Phase 4 proper the cost is in the curved-seam search and the census when flat planning fails: 039 to 042 and 044 are
 where the time is; 033, 034, 036 to 038 and 045 are a smaller share and are for correctness and ranking. Step rows below are split to say so.
 
+## Phase 4, the census that ranks axes when no flat seam exists (part of 042)
+
+Where flat planning fails, the first thing the curved-seam search does is a census: the product is voxelised (128 along the longest side), 102 directions are swept over the voxels for the mold each leaves trapped, and the 5,400 pairs of directions
+are compared as bit masks. It was **1.2 to 1.3 s of every such plan**, on one thread. Measured on a 128-cube grid, one thread: voxelising 2 ms, a direction's sweep 12 ms (102 of them: 1,229 ms), the pairs 0.4 s of memory traffic.
+
+Three changes, none of which alters an answer:
+1. **The direction sweep** keeps the same rule but works with fixed strides and tests the grid's bounds only on the edges of a layer: 12.0 ms to 6.1 ms. Held to the old sweep voxel for voxel: **14,364,396 voxel marks over five shapes, grid sizes that are not cubes and 36 directions each, all identical**
+   (the old sweep is kept as the reference in `tst_master_planning_bench`).
+2. **The directions are swept on up to four threads** (the job's thread cap applying; none for a grid under 300,000 voxels), each into its own mask: the result cannot depend on the number of threads.
+3. **The pairs are counted tile by tile** (16 kB of each mask at a time, so that the tile stays in the cache) and the tiles are shared out between threads, each adding whole numbers into its own table.
+
+Result (wavy plate, sphere, mushroom, torus; census alone): **1,671 / 2,468 / 2,487 / 1,122 ms to 318 / 535 / 576 / 250 ms** (2.7 to 3.0 times with threads, 1.7 times on one thread), and **the same census to the last figure** (every pair count, the best pairs and their order, the number of pockets: `QCOMPARE`d against the
+one-thread run). 62 CTest programs: 60 pass first time, `app_smoke_focus` (a window timing test, passes alone, unrelated to geometry) failed once and `tst_master_split::aSpentTimeBudgetIsAResourceLimitNotAGeometryFailure` failed because it
+assumed a plan that "takes several seconds" and gave it 1.5 s, which the faster plan now finishes inside: the test now measures the plan and stops it at 40 % of its own time (and says if the plan is too short to stop). Both 39-shape sets (35 verified successes, 4 refusals, 0 false successes) and the 208 fixtures
+(178 successes, no outcome changed) are as before.
+
+Not done: the voxelisation is already 2 ms; the seam search itself (the 23 to 40 % that remains in the curved-seam plans is the per-axis height-field solve and the construction that follows), and the progressive scheduling (044).
+
 ## After close-out: ledger re-scored (2026-12-02)
 
 Re-scored against the work since close-out (report addenda 1-19). Changed: 065 FAIL to PASS (vents), 056 FAIL to PASS (failure outcomes round-trip through worker and panel, tested), 011 FAIL to PASS (ownership and kernel contract), 022 FAIL to PASS (independent triangle oracle), 024 FAIL to PASS (one triangle tree), 028 FAIL to PASS (frame, precision, metamorphic controls), 031 FAIL to PASS (surface rebuild lattice and stop), 032 FAIL to PASS (preparation campaign), 035 FAIL to PASS (axis scan, Phase 4 begun). Notes updated, status unchanged: 049-055, 066, 075, 087, 097. Everything else is as at close-out. Counts: 51 PASS, 47 FAIL, 2 BLOCKED of 100 steps.
@@ -717,7 +735,7 @@ Re-scored against the work since close-out (report addenda 1-19). Changed: 065 F
 | 032 | PASS | labelled controls (valid, invalid, legal and near contact, thin walls, tiny features, multiple and nested shells, open surface, real intersection, repaired meshes) at three sizes, turned and far: 130 valid accepted, 108 invalid refused, 2 too coarse to decide and not accepted; 0 false rejects, 0 false accepts, counted by the test; found and fixed two false-accept cases (a tiny far model, touches taken for no crossing: now an unfinished check) and one repair that failed turned; timing recorded. Limited: no duplicate helper was removed; a turned post resting on a box is refused; controls are generated shapes, not real models |
 | 033-034 | FAIL | not started; baseline recorded (section above): flat discovery is 5 to 7 % of a plan, so a shared immutable context and a coarse proxy are for ownership and for the curved search, not for flat speed |
 | 035 | PASS | the axis scan without branches, in blocks of eight over chunks of triangles: 32-35 ns to 4.5 ns per axis and triangle (7 times), a plan's scan 1,374 ms to 271 ms at 229,440 triangles; 4,554 scans bit-identical to the old scan (kept as the reference in `tst_master_planning_bench`). Limited: no hand SIMD; the scan of refined axes uses the same function |
-| 036-045 | FAIL | not started; baseline recorded: where flat planning fails the curved-seam search is 23 to 40 % of the plan (039-042, 044 are aimed there) |
+| 036-045 | FAIL | 042 improved, not closed (the census is 2.7 to 3 times faster, identical answers: section above); the rest not started; baseline recorded: where flat planning fails the curved-seam search is 23 to 40 % of the plan (039-042, 044 are aimed there) |
 | 046 | FAIL | not started |
 | 047 | FAIL | hotspot located from stage traces and code reading (heap polygon per triangle and vertex); no instrumented profile of allocations or leaf counts. Done ahead of order, as the largest measured cost |
 | 048 | PASS | speed-up table above, identical outcomes. Limited: memory limit not enforced; seam algorithm itself unchanged |
