@@ -500,9 +500,40 @@ app process (UI thread)                    geometry worker process (one per job;
   (the earlier code): **4 calls** on it, so the hazard was real, and the test fails.
 - Not covered: a destroyed engine actually being called (the test counts calls on a live one); the kernel's behaviour under memory exhaustion in a detached thread.
 
+## The triangle oracle and the contact semantics (step 022)
+
+**Oracle.** `tst_triangle_oracle` holds an exact-integer oracle that shares no code with `trianglesIntersect` / `classifyTriangleContact`. For two triangles with integer corners it
+finds the whole intersection of the closed triangles (none, one point, a segment of positive length, a region of positive area) and whether each triangle has corners strictly on both
+sides of the other's plane: by sides of the planes, the range each triangle covers along the line where the planes cross (exact fractions), and for one plane a separating-axis test with
+the edges' normals (strict for "no common point", weak for "no common area") and a collinear-edge test for a stretch of contact. It is checked three ways: nine pairs labelled from the
+picture, in both orders; a second implementation in another language (`scripts/native/triangle_oracle_crosscheck.py`: exact fractions, a segment against a triangle by barycentric
+tests, segments in one plane in two dimensions, nothing shared with the C++ oracle) that agrees on whether the triangles meet for all 150,000 pairs; and, during this work, three
+disputed pairs settled by hand in that Python code.
+
+**Contact semantics, as measured on 150,000 pairs of triangles with corners on the integers 0 to 3** (every shared corner, edge on edge, corner on edge and coplanar overlap there is):
+
+| What the closed triangles share | Pairs | `classifyTriangleContact` | `trianglesIntersect` |
+|---|---:|---|---|
+| nothing | 85,124 | None, all | false, all |
+| a region of positive area (one plane) | 343 | Coplanar, all | true, all |
+| a segment, both triangles strictly straddling the other's plane (a crossing) | 32,638 | Cross, all | true, all |
+| a segment, not both straddling (an edge along the other triangle, or along its edge) | 6,190 | Touch, all | true, all |
+| **one point**, both straddling (two edges crossing, nothing passing through) | 6,598 | Cross 5,054; **None 1,544** | true / false likewise |
+| **one point**, not both straddling (a corner or edge on a face, a corner on a corner) | 19,107 | Touch 18,840; **None 267** | true / false likewise |
+
+So the predicates are **exact wherever the triangles share a segment or a region** (every real crossing, every sheet lying on a sheet, every edge resting on a face), at the three
+sizes (0.01, 1, 1000) and tilted for the labelled pairs. They are **not exact at an isolated point**: most such contacts are reported (as Cross when both triangles straddle, else Touch)
+and about one in four is missed; a point contact is never taken for a sheet on a sheet. That follows `three-mesh-bvh`'s tolerance rules, which the preflight copies on purpose so
+that it agrees with the reference on borderline pairs, so it was **not changed**. It matters little: a point contact cannot make a closed surface pass through itself, and exact
+point contacts do not occur in float32 geometry that has been moved or rotated. The one case where it could matter, an edge-edge kiss reported as Cross, would be a false refusal of a
+mesh whose edges touch exactly; none of the 208 fixtures or generated shapes does. Exact resting contacts (edge on face) keep their class only while the coordinates are exact, so
+the labelled test tries them untilted at sizes that are whole numbers.
+
+Test: the oracle test fails if the predicate is wrong (with Cross answered as Touch it reports 32,638 disagreements and the labelled pair at 0.01).
+
 ## After close-out: ledger re-scored (2026-12-02)
 
-Re-scored against the work since close-out (report addenda 1-19). Changed: 065 FAIL to PASS (vents), 056 FAIL to PASS (failure outcomes round-trip through worker and panel, tested), 011 FAIL to PASS (ownership and kernel contract). Notes updated, status unchanged: 049-055, 066, 075, 087, 097. Everything else is as at close-out. Counts: 53 FAIL, 45 PASS, 2 BLOCKED of 100 steps.
+Re-scored against the work since close-out (report addenda 1-19). Changed: 065 FAIL to PASS (vents), 056 FAIL to PASS (failure outcomes round-trip through worker and panel, tested), 011 FAIL to PASS (ownership and kernel contract), 022 FAIL to PASS (independent triangle oracle). Notes updated, status unchanged: 049-055, 066, 075, 087, 097. Everything else is as at close-out. Counts: 52 FAIL, 46 PASS, 2 BLOCKED of 100 steps.
 
 ## Steps
 
@@ -529,7 +560,7 @@ Re-scored against the work since close-out (report addenda 1-19). Changed: 065 F
 | 019 | PASS | stall then successful plan in the same process; fault guard test; worker failure and no-orphan tests. Limited: no injected kernel crash inside a real job |
 | 020 | FAIL | no resource comparison for the scheduling change |
 | 021 | FAIL | not started |
-| 022 | FAIL | exact oracle for neighbour pairs only; none for non-neighbour semantics |
+| 022 | PASS | an exact-integer oracle that shares no code with the predicates, checked by labelled pairs and by a second exact implementation in Python (150,000 pairs, no difference); documented contact semantics in the section above: exact for every segment and area contact, not exact at an isolated point (a property of the reference's rules, kept). Limited: integer corners 0 to 3 only (the oracle is exact only for small integers); the nearly-coplanar tolerance cases are covered by the earlier labelled tests, not by this oracle |
 | 023 | PASS | the 37-triangle input is not available: recorded as not reproducible; general classes tested |
 | 024 | FAIL | a box-overlap tree was added for the broad phase; it is not yet one shared service with `SignedDistance`'s tree (no ray or nearest queries, no cancellation) |
 | 025 | PASS | table above and the differential test. Limited: the uniform grid is kept for small triangles; memory not re-measured |

@@ -81,6 +81,7 @@ craft_add_test(tst_long_paths SOURCES tst_long_paths.cpp LIBS craft_export craft
 craft_add_test(tst_variant_list_model SOURCES tst_variant_list_model.cpp LIBS craft_app_lib Qt6::Core)
 craft_add_test(tst_mold_wire SOURCES tst_mold_wire.cpp LIBS craft_mold craft_mesh_manifold Qt6::Core)
 craft_add_test(tst_master_wire SOURCES tst_master_wire.cpp LIBS craft_mold craft_mesh_manifold Qt6::Core)
+craft_add_test(tst_triangle_oracle SOURCES tst_triangle_oracle.cpp LIBS craft_mold Qt6::Core)
 craft_add_test(tst_project SOURCES tst_project.cpp LIBS craft_project Qt6::Core)
 craft_add_test(tst_reports_equivalence
   SOURCES tst_reports_equivalence.cpp
