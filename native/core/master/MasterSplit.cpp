@@ -2,9 +2,13 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
+#include <exception>
+#include <mutex>
 #include <numbers>
+#include <thread>
 
 namespace craft {
 
@@ -22,11 +26,19 @@ struct AxisColumns {
   double lo[2] = {0, 0};
   double cell = 1;
   int nu = 0, nv = 0;
+  int oddColumns = 0;                // columns whose crossings were odd in number (a grazing hit) and lost their last one
   std::vector<std::uint32_t> start;  // nu * nv + 1 offsets into `z`
   std::vector<float> z;
 };
 
-AxisColumns buildColumns(const std::vector<float>& positions, const std::vector<std::uint32_t>& indices, const Dir3& axisIn, int resolution) {
+/// A finer grid laid over the cells of a coarser one that a caller flagged: every flagged cell is split `factor` x `factor`, the others are not rayed at all.
+struct Refinement {
+  const AxisColumns* coarse = nullptr;
+  int factor = 1;
+  const std::vector<char>* flagged = nullptr;  // per coarse column
+};
+
+AxisColumns buildColumns(const std::vector<float>& positions, const std::vector<std::uint32_t>& indices, const Dir3& axisIn, int resolution, const Refinement* refine = nullptr) {
   AxisColumns out;
   const double len = std::sqrt(dot3(axisIn, axisIn));
   out.w = {axisIn[0] / len, axisIn[1] / len, axisIn[2] / len};
@@ -50,9 +62,17 @@ AxisColumns buildColumns(const std::vector<float>& positions, const std::vector<
     out.lo[0] = std::min(out.lo[0], U[i]); hi[0] = std::max(hi[0], U[i]);
     out.lo[1] = std::min(out.lo[1], V[i]); hi[1] = std::max(hi[1], V[i]);
   }
-  out.cell = std::max(hi[0] - out.lo[0], hi[1] - out.lo[1]) / resolution;
-  out.nu = std::max(1, static_cast<int>(std::ceil((hi[0] - out.lo[0]) / out.cell)));
-  out.nv = std::max(1, static_cast<int>(std::ceil((hi[1] - out.lo[1]) / out.cell)));
+  if (refine) {  // the same origin and frame as the coarse grid, cells `factor` times finer
+    out.lo[0] = refine->coarse->lo[0];
+    out.lo[1] = refine->coarse->lo[1];
+    out.cell = refine->coarse->cell / refine->factor;
+    out.nu = refine->coarse->nu * refine->factor;
+    out.nv = refine->coarse->nv * refine->factor;
+  } else {
+    out.cell = std::max(hi[0] - out.lo[0], hi[1] - out.lo[1]) / resolution;
+    out.nu = std::max(1, static_cast<int>(std::ceil((hi[0] - out.lo[0]) / out.cell)));
+    out.nv = std::max(1, static_cast<int>(std::ceil((hi[1] - out.lo[1]) / out.cell)));
+  }
   const double jitterU = 0.01234 * out.cell, jitterV = 0.00771 * out.cell;  // a hair off the cell centres so a ray never runs along an edge shared by two triangles
   const std::size_t columnCount = static_cast<std::size_t>(out.nu) * static_cast<std::size_t>(out.nv);
   std::vector<std::vector<float>> columns(columnCount);
@@ -66,6 +86,7 @@ AxisColumns buildColumns(const std::vector<float>& positions, const std::vector<
     if (det == 0) continue;
     for (int j = j0; j <= j1; ++j)
       for (int i = i0; i <= i1; ++i) {
+        if (refine && !(*refine->flagged)[static_cast<std::size_t>(j / refine->factor) * static_cast<std::size_t>(refine->coarse->nu) + static_cast<std::size_t>(i / refine->factor)]) continue;
         const double qu = out.lo[0] + (i + 0.5) * out.cell + jitterU - U[a], qv = out.lo[1] + (j + 0.5) * out.cell + jitterV - V[a];
         const double s = (qu * bv - qv * bu) / det, r = (au * qv - av * qu) / det;
         if (s < 0 || r < 0 || s + r > 1) continue;
@@ -75,7 +96,10 @@ AxisColumns buildColumns(const std::vector<float>& positions, const std::vector<
   out.start.assign(columnCount + 1, 0);
   for (std::size_t k = 0; k < columnCount; ++k) {
     std::sort(columns[k].begin(), columns[k].end());
-    if (columns[k].size() % 2 == 1) columns[k].pop_back();  // an odd count is a grazing hit on an edge: drop it rather than invert the column
+    if (columns[k].size() % 2 == 1) {  // an odd count is a grazing hit on an edge: drop it rather than invert the column (and count it, so a figure can say how many columns it could not use whole)
+      columns[k].pop_back();
+      ++out.oddColumns;
+    }
     out.start[k + 1] = out.start[k] + static_cast<std::uint32_t>(columns[k].size());
     out.z.insert(out.z.end(), columns[k].begin(), columns[k].end());
   }
@@ -229,21 +253,138 @@ std::vector<Point3> sampleHemisphere(int count) {
   return out;
 }
 
+namespace {
+
+/// The height of the mold between the solid intervals of one column (the same sum `measure` makes with no region).
+double columnTrapped(const AxisColumns& ac, std::size_t col) {
+  double sum = 0, previousEnd = 0;
+  bool have = false;
+  for (std::uint32_t k = ac.start[col]; k + 1 < ac.start[col + 1]; k += 2) {
+    const double s0 = ac.z[k], s1 = ac.z[k + 1];
+    if (s1 <= s0) continue;
+    if (have) sum += s0 - previousEnd;
+    previousEnd = s1;
+    have = true;
+  }
+  return sum;
+}
+
+/// What the rays of one grid witnessed: the tallest gap and where it is, the columns that have a gap of at least the floor (`count` false: do not add to the count, for a grid laid over one already counted), the volume of the hairlines.
+void inspectColumns(const AxisColumns& ac, AxisTrap& out, bool count) {
+  const double area = ac.cell * ac.cell;
+  for (int j = 0; j < ac.nv; ++j)
+    for (int i = 0; i < ac.nu; ++i) {
+      const std::size_t col = static_cast<std::size_t>(j) * static_cast<std::size_t>(ac.nu) + static_cast<std::size_t>(i);
+      bool witnessed = false;
+      for (std::uint32_t k = ac.start[col]; k + 2 < ac.start[col + 1]; k += 2) {
+        const double gap = static_cast<double>(ac.z[k + 2]) - static_cast<double>(ac.z[k + 1]);
+        if (gap <= 0) continue;
+        if (gap < kWitnessFloorMm) {
+          if (count) out.hairlineMm3 += gap * area;
+          continue;
+        }
+        witnessed = true;
+        if (gap > out.witnessGapMm) {
+          const double u = ac.lo[0] + (i + 0.5) * ac.cell, v = ac.lo[1] + (j + 0.5) * ac.cell, w = 0.5 * (static_cast<double>(ac.z[k + 1]) + static_cast<double>(ac.z[k + 2]));
+          out.witnessGapMm = gap;
+          out.witnessAt = {ac.e1[0] * u + ac.e2[0] * v + ac.w[0] * w, ac.e1[1] * u + ac.e2[1] * v + ac.w[1] * w, ac.e1[2] * u + ac.e2[2] * v + ac.w[2] * w};
+        }
+      }
+      if (count && witnessed) ++out.witnessedColumns;
+    }
+}
+
+AxisTrap trapAlong(const std::vector<float>& positions, const std::vector<std::uint32_t>& indices, const Point3& a, int resolution, const ColumnOptions& options) {
+  const AxisColumns ac = buildColumns(positions, indices, {a.x, a.y, a.z}, resolution);
+  const Measure m = measure(ac, {});
+  AxisTrap r;
+  r.axis = {ac.w[0], ac.w[1], ac.w[2]};
+  r.trappedMm3 = m.trapped;
+  r.cellMm = ac.cell;
+  r.oddColumns = ac.oddColumns;
+  for (std::size_t col = 0; col + 1 < ac.start.size(); ++col)
+    if (ac.start[col] != ac.start[col + 1]) ++r.columnsHit;
+  inspectColumns(ac, r, true);
+  double trapped = m.trapped;
+  if (options.refineFactor > 1 && m.trapped > 0) {
+    // The columns on the edge of a trapped region are the ones whose height is a guess about where the edge lies: the columns whose trapped height differs from a neighbour's (beyond the grid, none).
+    const std::size_t nu = static_cast<std::size_t>(ac.nu), nv = static_cast<std::size_t>(ac.nv);
+    std::vector<double> height(nu * nv, 0.0);
+    for (std::size_t col = 0; col < nu * nv; ++col) height[col] = columnTrapped(ac, col);
+    std::vector<char> flagged(nu * nv, 0);
+    std::size_t count = 0;
+    for (std::size_t j = 0; j < nv; ++j)
+      for (std::size_t i = 0; i < nu; ++i) {
+        const double h = height[j * nu + i];
+        const double left = i > 0 ? height[j * nu + i - 1] : 0.0, right = i + 1 < nu ? height[j * nu + i + 1] : 0.0;
+        const double down = j > 0 ? height[(j - 1) * nu + i] : 0.0, up = j + 1 < nv ? height[(j + 1) * nu + i] : 0.0;
+        const bool edge = std::fabs(h - left) > 1e-9 || std::fabs(h - right) > 1e-9 || std::fabs(h - down) > 1e-9 || std::fabs(h - up) > 1e-9;
+        if (!edge || (h <= 0 && left <= 0 && right <= 0 && down <= 0 && up <= 0)) continue;
+        flagged[j * nu + i] = 1;
+        ++count;
+      }
+    if (count > 0) {
+      const Refinement refine{&ac, options.refineFactor, &flagged};
+      const AxisColumns fine = buildColumns(positions, indices, {a.x, a.y, a.z}, resolution, &refine);
+      const double coarseArea = ac.cell * ac.cell, fineArea = fine.cell * fine.cell;
+      double sum = 0;
+      for (std::size_t col = 0; col < nu * nv; ++col)
+        if (!flagged[col]) sum += height[col] * coarseArea;
+      const std::size_t fnu = static_cast<std::size_t>(fine.nu);
+      for (std::size_t fj = 0; fj < static_cast<std::size_t>(fine.nv); ++fj)
+        for (std::size_t fi = 0; fi < fnu; ++fi) sum += columnTrapped(fine, fj * fnu + fi) * fineArea;
+      trapped = sum;
+      r.refinedColumns = static_cast<int>(count);
+      inspectColumns(fine, r, false);
+    }
+  }
+  r.trappedMm3 = trapped;
+  r.trappedFraction = m.solid > 0 ? trapped / m.solid : 0;
+  return r;
+}
+
+}  // namespace
+
 std::vector<AxisTrap> rankAxesByTrappedMold(const std::vector<float>& positions, const std::vector<std::uint32_t>& indices, const std::vector<Point3>& axes, int resolution,
-                                            const MasterMoldEngineHooks& hooks) {
+                                            const MasterMoldEngineHooks& hooks, const ColumnOptions& options) {
   std::vector<AxisTrap> out;
   if (indices.size() < 3 || resolution < 8) return out;
-  for (const Point3& a : axes) {
-    throwIfCancelled(hooks);
-    if (!(a.x * a.x + a.y * a.y + a.z * a.z > 0)) continue;
-    const AxisColumns ac = buildColumns(positions, indices, {a.x, a.y, a.z}, resolution);
-    const Measure m = measure(ac, {});
-    AxisTrap r;
-    r.axis = {ac.w[0], ac.w[1], ac.w[2]};
-    r.trappedMm3 = m.trapped;
-    r.trappedFraction = m.solid > 0 ? m.trapped / m.solid : 0;
-    out.push_back(r);
+  std::vector<Point3> usable;
+  for (const Point3& a : axes)
+    if (a.x * a.x + a.y * a.y + a.z * a.z > 0) usable.push_back(a);
+  std::vector<AxisTrap> results(usable.size());
+  // Each axis is its own grid over the same read-only mesh, written to its own slot, so the answer does not depend on how many threads share the work (up to four, the job's cap applying).
+  std::size_t threads = usable.size() < 2 ? 1 : std::clamp<std::size_t>(std::thread::hardware_concurrency(), 1, 4);
+  if (hooks.maxThreads > 0) threads = std::min<std::size_t>(threads, static_cast<std::size_t>(hooks.maxThreads));
+  threads = std::min(threads, std::max<std::size_t>(1, usable.size()));
+  std::atomic<std::size_t> next{0};
+  std::atomic<bool> failed{false};
+  std::exception_ptr error;
+  std::mutex errorMutex;
+  const auto work = [&] {
+    try {
+      for (;;) {
+        const std::size_t i = next.fetch_add(1);
+        if (i >= usable.size() || failed.load()) return;
+        throwIfCancelled(hooks);
+        results[i] = trapAlong(positions, indices, usable[i], resolution, options);
+      }
+    } catch (...) {
+      failed = true;
+      const std::lock_guard<std::mutex> lock(errorMutex);
+      if (!error) error = std::current_exception();
+    }
+  };
+  if (threads <= 1) {
+    work();
+  } else {
+    std::vector<std::thread> helpers;
+    for (std::size_t t = 1; t < threads; ++t) helpers.emplace_back(work);
+    work();
+    for (std::thread& t : helpers) t.join();
   }
+  if (error) std::rethrow_exception(error);
+  out = std::move(results);
   std::stable_sort(out.begin(), out.end(), [](const AxisTrap& x, const AxisTrap& y) { return x.trappedMm3 < y.trappedMm3; });
   return out;
 }

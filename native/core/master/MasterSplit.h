@@ -74,13 +74,32 @@ std::vector<Point3> sampleHemisphere(int count);
 /// exactly when it lies between two solid intervals of its own column, so the trapped volume is the sum of the gaps between consecutive intervals over all columns.
 /// There is no voxel slipping (the voxel census can leak diagonally through thin walls and so favours oblique axes it should not). The columns are sampled on a
 /// `resolution` x `resolution` grid over the product's footprint in the axis frame; the volume is that sampling's, accurate to a few per cent.
+///
+/// Two different things come out of the rays, and they are kept apart. `trappedMm3` is an ESTIMATE: a sum over a finite set of rays, wrong by whatever the rays missed (a hollow narrower
+/// than a column is invisible, one a column wide is counted whole or not at all). The witness is a FACT about one ray: a column of the grid whose line meets the surface an even number of
+/// times and leaves a gap of `witnessGapMm` between two solid intervals, so that the point `witnessAt` is outside the product with product on both sides of it along the axis. A witness
+/// says that this much mold is blocked along the axis at that place; it says nothing of the total, and its absence says nothing about places no ray went.
+constexpr double kWitnessFloorMm = 1e-3;  // a gap under this is rounding of the float coordinates, not a hollow: it is not a witness
 struct AxisTrap {
   Point3 axis;                // unit
-  double trappedMm3 = 0;
+  double trappedMm3 = 0;      // estimated, see above
   double trappedFraction = 0; // of the product's volume
+  double witnessGapMm = 0;    // the tallest gap of any column, at least kWitnessFloorMm; 0 when no column has one
+  Point3 witnessAt{};         // the middle of that gap, in the product's frame
+  int witnessedColumns = 0;   // columns with a gap of at least kWitnessFloorMm
+  double hairlineMm3 = 0;     // volume of the gaps under kWitnessFloorMm (these are in trappedMm3 too)
+  int columnsHit = 0;         // columns whose ray met the product
+  int oddColumns = 0;         // of those, columns with an odd number of crossings (a grazing hit), which lost their last crossing
+  double cellMm = 0;          // the width of a column
+  int refinedColumns = 0;     // columns of the grid that were measured again at a finer grid (ColumnOptions::refineFactor)
+};
+struct ColumnOptions {
+  /// 1: one ray per column. More: every column on the edge of a trapped region (a column whose trapped height differs from a neighbour's) is measured again with this many rays
+  /// along each side, and the columns inside or outside are not. The cost is the rays of those columns only.
+  int refineFactor = 1;
 };
 std::vector<AxisTrap> rankAxesByTrappedMold(const std::vector<float>& positions, const std::vector<std::uint32_t>& indices, const std::vector<Point3>& axes, int resolution,
-                                            const MasterMoldEngineHooks& hooks);
+                                            const MasterMoldEngineHooks& hooks, const ColumnOptions& options = {});
 
 /// `positions` / `indices`: the world-space product (a closed, consistently wound surface). Throws CodedError("cancelled").
 SplitProposal proposeSplit(const std::vector<float>& positions, const std::vector<std::uint32_t>& indices, const MasterMoldEngineHooks& hooks,
