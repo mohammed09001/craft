@@ -798,9 +798,31 @@ Results: 67 CTest programs, both 39-shape sets (35 verified, 4 refusals, 0 false
 
 **Not done.** The score has three terms (clearance, seam length, balance); the step also names mating area, registration, inlet, print dimensions and material volume, which are not scored (the build decides them). The seam term's dependence on the kept axes is not removed. Defects 2 and 3 are measured on small solids and one fixture family; the other 207 fixtures did not change.
 
+## Phase 4, step 039: what the voxel census can be trusted for
+
+The census voxelises the product (a voxel is solid when its centre is inside), sweeps each of 102 directions layer by layer with the ray allowed to pass through either of the two voxels it lies between, and counts the mold voxels that cannot get out. It ranks the axes tried for a curved seam and
+decides the words of a failure ("witnessed obstruction", or a search that ran out). `tst_master_voxel_agreement` asks every sampled mold voxel (about 100,000 per case) the same question the exact way, a ray from its centre to the product's surface in the triangle tree, and counts the disagreement. Five thick shapes at 64 voxels along the longest side:
+
+| Direction | Leaked: census free, ray blocked (share of the voxels the ray finds blocked) | False: census blocked, ray clear (share of what the census calls blocked) |
+|---|---|---|
+| the six axes | 0 to 0.5 % (0 on flat-faced shapes; 0.51 % on a sphere, where a ray grazes a curve) | 0 |
+| the eight cube diagonals | 0.3 to 2.7 % | 0, and 0.04 % on a ring (10 voxels of 25,903) |
+| six other directions | **38 to 78 %** (pocket 50, sphere 68, ring 78, mushroom 69, slot 59; by direction 38 to 69 on the pocket) | 0 |
+
+- **It leans toward free, and the lean is large off the axes.** The leak comes from the sweep's rule (a voxel is free if *any* of the voxels its ray may pass through next is free): a slanted ray slips through. The opposite rule (all of them free) measured on the pocket: leaks 0 to 0.6 %, but 15 to 35 % of what it calls blocked is clear. Neither is the truth; the truth lies between them.
+- **A wall thinner than a voxel is not seen.** A cup with 0.05 mm walls in a grid of 0.8 mm voxels: 100 % of the voxels whose ray meets a wall leaked (sideways, and under the floor). (With 0.3 mm walls one voxel centre happened to fall in each wall and they were seen: what is seen depends on where the grid lies.)
+- **A gap narrower than a voxel** between two slabs changed nothing: the slabs block what is behind them (0 leaked, 0 false along the axes).
+
+**What follows for the planner (policy, not a new method).**
+1. A **witnessed obstruction** ("mold is trapped for every pair of directions sampled") rests on what the census calls blocked, which the ray confirms in all but 0.04 % of the voxels at most: it stands, with the words it has ("evidence at the census resolution, which leans toward 'free'; not a proof").
+2. The other side did not stand: "nothing is trapped ... so a two-part split probably exists" was said where the census leaks up to four fifths along an oblique direction and does not see a thin wall. The message now says that the census found nothing, that this is not evidence that a split exists, and the two figures above (`MasterTwoPart.cpp`).
+3. The census stays what it was used for, **ordering** the axes tried; it was not removed (it costs 0.25 to 0.6 s after step 042 and its ordering is what the fixtures were measured with) and the ordering was not changed (it would change plans: the campaigns and fixtures are the check).
+
+**Not done.** The ranking by the census was not replaced by ray queries (2 million rays for the census's directions is several seconds against 0.3 s), and no bound that adds the leak back to a trapped volume was made (the figures are per shape and direction: 38 to 78 %, not a constant). Tested at one resolution (64); finer voxels were not measured.
+
 ## After close-out: ledger re-scored (2026-12-02)
 
-Re-scored against the work since close-out (report addenda 1-19). Changed: 065 FAIL to PASS (vents), 056 FAIL to PASS (failure outcomes round-trip through worker and panel, tested), 011 FAIL to PASS (ownership and kernel contract), 022 FAIL to PASS (independent triangle oracle), 024 FAIL to PASS (one triangle tree), 028 FAIL to PASS (frame, precision, metamorphic controls), 031 FAIL to PASS (surface rebuild lattice and stop), 032 FAIL to PASS (preparation campaign), 035 FAIL to PASS (axis scan, Phase 4 begun), 068 FAIL to PASS (verification semantics), 036 FAIL to PASS (rotation-invariant axis search), 037 FAIL to PASS (seam intervals), 038 FAIL to PASS (offset and seam ranking). Notes updated, status unchanged: 049-055, 066, 075, 087, 097. Everything else is as at close-out. Counts: 55 PASS, 43 FAIL, 2 BLOCKED of 100 steps.
+Re-scored against the work since close-out (report addenda 1-19). Changed: 065 FAIL to PASS (vents), 056 FAIL to PASS (failure outcomes round-trip through worker and panel, tested), 011 FAIL to PASS (ownership and kernel contract), 022 FAIL to PASS (independent triangle oracle), 024 FAIL to PASS (one triangle tree), 028 FAIL to PASS (frame, precision, metamorphic controls), 031 FAIL to PASS (surface rebuild lattice and stop), 032 FAIL to PASS (preparation campaign), 035 FAIL to PASS (axis scan, Phase 4 begun), 068 FAIL to PASS (verification semantics), 036 FAIL to PASS (rotation-invariant axis search), 037 FAIL to PASS (seam intervals), 038 FAIL to PASS (offset and seam ranking), 039 FAIL to PASS (census measured against rays). Notes updated, status unchanged: 049-055, 066, 075, 087, 097. Everything else is as at close-out. Counts: 56 PASS, 42 FAIL, 2 BLOCKED of 100 steps.
 
 ## Steps
 
@@ -843,7 +865,8 @@ Re-scored against the work since close-out (report addenda 1-19). Changed: 065 F
 | 036 | PASS | the flat-seam axis search finds the same seam at the same width however the shape is turned (24 turns of 7 shapes, symmetric ones included, 1,179 axes checked against their opposites): `tst_master_directions`. Limited: no oriented bounding box, no cheap-first order, tests the axis search only |
 | 037 | PASS | the planner's feasible interval equals the one worked out by hand on five analytic solids; seams inside it release on the real kernel and sweep (15 of 15), seams clear of it are blocked (4 of 4), both ends release (`tst_master_offsets`). Limited: boxes and unions along z; nothing closer to an end than 1.5 mm except the ends themselves |
 | 038 | PASS | ranking tested on eight shapes: every offset inside its interval (305), the off-centre case, the score as its terms, orders and ties, turned shapes; three search defects found and fixed on the way (centroid offset on an interval end, exact face normals dropped for inexact principal axes, face directions polluted by tangent curved surfaces: 1.2e-4 rad off, now < 1e-6) (`tst_master_ranking`, `tst_master_directions`). Limited: three score terms only; the seam term depends on which axes are kept, drift measured on round shapes |
-| 039-045 | FAIL | 042 improved, not closed (the census is 2.7 to 3 times faster, identical answers: section above); the rest not started; baseline recorded: where flat planning fails the curved-seam search is 23 to 40 % of the plan (039-042, 044 are aimed there) |
+| 039 | PASS | the census compared voxel by voxel with the exact ray on five shapes, axes, cube diagonals and oblique directions, with a thin-wall cup and a narrow gap: leaks 0 to 0.5 % along axes, up to 2.7 % on diagonals, 38 to 78 % on other directions; false trapped 0.04 % at most; thin walls invisible (`tst_master_voxel_agreement`); the "split probably exists" wording corrected. Limited: the census was kept for ordering, not replaced; one resolution |
+| 040-045 | FAIL | 042 improved, not closed (the census is 2.7 to 3 times faster, identical answers: section above); the rest not started; baseline recorded: where flat planning fails the curved-seam search is 23 to 40 % of the plan (039-042, 044 are aimed there) |
 | 046 | FAIL | not started |
 | 047 | FAIL | hotspot located from stage traces and code reading (heap polygon per triangle and vertex); no instrumented profile of allocations or leaf counts. Done ahead of order, as the largest measured cost |
 | 048 | PASS | speed-up table above, identical outcomes. Limited: memory limit not enforced; seam algorithm itself unchanged |

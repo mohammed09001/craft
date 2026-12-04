@@ -645,7 +645,8 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
                   coverage.bestOpposing.trappedMm3, 100 * coverage.bestOpposing.trappedFraction, coverage.best.first.x, coverage.best.first.y, coverage.best.first.z, coverage.best.second.x,
                   coverage.best.second.y, coverage.best.second.z, coverage.best.trappedMm3, coverage.trappedComponents,
                   coverage.best.trappedMm3 <= 0.0001 * coverage.moldVolumeMm3
-                      ? ": nothing is trapped for two halves released in those two directions, so a two-part split probably exists"
+                      ? ": the census found nothing trapped for two halves released in those two directions. That is not evidence that a split exists: along directions that are not an axis or a cube diagonal it calls free "
+                        "some mold that a ray shows trapped (up to four fifths of it in the measurements), and it does not see a wall thinner than a voxel at all; the other way, it called clear mold trapped for at most 0.04 % of the voxels it called trapped"
                       : ": mold is trapped for every pair of directions sampled, which is evidence that no two-part split by translation exists");
     curvedDiagnostics.insert(curvedDiagnostics.begin(), buf);  // first: it is what the panel shows
     if (coverage.best.trappedMm3 <= 0.0001 * coverage.moldVolumeMm3) curvedDiagnostics.insert(curvedDiagnostics.begin() + 1, "This planner releases both halves along one axis (opposite directions); halves that leave in two different directions, the first and then the second, are not built. The failure is therefore a limit of the search, not a witnessed obstruction of this part.");
