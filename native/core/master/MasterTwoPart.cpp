@@ -377,6 +377,36 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
     for (std::size_t i = 0; i < candidates.size() && static_cast<int>(axesToTry.size()) < profile.maxCurvedAxes + 2; ++i) add(candidates[i].u);
     // Last, so a body the sampled axes solve is unaffected: the shape's own directions.
     for (const V3& u : structuralAxes(tris, seed.sourceMesh.positions, profile.structuralFaceShare)) add(u);
+    if (profile.axisEvidence > 0 && axesToTry.size() > 1) {
+      // The exact test on the axes about to be tried (a few milliseconds for a handful of axes), used only to put first the ones along which no mold is trapped on the real surface;
+      // no axis is dropped and the others keep the order they have. (Handing the measured fraction on, so that refinement treated such an axis as provably free and skipped its stall
+      // check, was measured in step 041 and removed: it faulted the kernel on a thin-rim lens.)
+      try {
+        std::vector<Point3> probes;
+        for (const V3& a : axesToTry) probes.push_back({a[0], a[1], a[2]});
+        const std::vector<AxisTrap> traps = rankAxesByTrappedMold(seed.sourceMesh.positions, seed.sourceMesh.indices, probes, profile.exactAxisColumns, hooks);
+        std::vector<double> fraction(axesToTry.size(), 1e9);
+        for (const AxisTrap& t : traps)
+          for (std::size_t i = 0; i < axesToTry.size(); ++i)
+            if (std::fabs(t.axis.x * axesToTry[i][0] + t.axis.y * axesToTry[i][1] + t.axis.z * axesToTry[i][2]) > 0.999999) fraction[i] = t.trappedFraction;
+        std::vector<std::size_t> order(axesToTry.size());
+        for (std::size_t i = 0; i < order.size(); ++i) order[i] = i;
+        std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return (fraction[a] <= profile.provablyFreeFraction ? 0 : 1) < (fraction[b] <= profile.provablyFreeFraction ? 0 : 1); });
+        std::vector<V3> reordered;
+        std::vector<double> reorderedExact;
+        std::size_t freeCount = 0;
+        for (const std::size_t i : order) {
+          reordered.push_back(axesToTry[i]);
+          reorderedExact.push_back(exactFractionOf[i]);
+          if (fraction[i] <= profile.provablyFreeFraction) ++freeCount;
+        }
+        axesToTry = std::move(reordered);
+        exactFractionOf = std::move(reorderedExact);
+        searchLog.push_back("axis evidence: " + std::to_string(freeCount) + " of " + std::to_string(axesToTry.size()) + " candidate axes have no mold trapped on the real surface and are tried first");
+      } catch (const CodedError& error) {
+        if (std::string(error.code()) == "cancelled" || std::string(error.code()) == "deadline" || std::string(error.code()) == "memory") throw;
+      }
+    }
   }
   // Pass 0 tries each census axis with the uniform seam grid. Only if none of them yields a plan does pass 1 return to the axes whose column gaps came closest,
   // refine the axis and, where columns are thinner than the grid resolves, the grid itself: that work is costly and changes nothing for a body pass 0 solves.

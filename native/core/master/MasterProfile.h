@@ -50,6 +50,7 @@ struct MasterProcessProfile {
   int curvedSeamRefinementLevels = 6;       // quadtree levels below the base grid where columns are thinner than the grid resolves
   int exactAxisSamples = 100;               // axes ranked by the exact trapped-mold test (a hemisphere; the three coordinate axes are added)
   int exactAxisColumns = 80;                // columns along the longest side of the footprint for that test
+  int axisEvidence = 0;                     // 0: curved-seam axes are tried in the census order (the default); 1: those the exact test finds free of trapped mold are tried first, the others keep their order (step 041: same outcomes, 10 % fewer axes tried, no measurable time saved, so off)
   int coverageResolution = 128;             // voxels along the longest side for the trapped-mold census that ranks release axes
   int coverageDirections = 96;
 };

@@ -201,7 +201,9 @@ class TstMasterFixtures : public QObject {
       MasterMoldEngineHooks hooks;
       if (std::getenv("CRAFT_FIXTURE_TRACE"))  // stage by stage, to find where a fixture stalls
         hooks.onStage = [](const MasterMoldProgressStage& st) { std::fprintf(stderr, "[%8.0f ms] %s %s\n", st.elapsedMs, st.stage.c_str(), st.detail ? st.detail->c_str() : ""); std::fflush(stderr); };
-      const MasterMoldOutcome o = planTwoPartMasters(*engine_, seedFor(f.mesh, f.name), MasterProcessProfile{}, hooks);
+      MasterProcessProfile profile;
+      if (const char* evidence = std::getenv("CRAFT_AXIS_EVIDENCE")) profile.axisEvidence = std::atoi(evidence);  // the ablation of step 041; never set in the suite
+      const MasterMoldOutcome o = planTwoPartMasters(*engine_, seedFor(f.mesh, f.name), profile, hooks);
       r.planMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
       r.actual = o.success() ? "success" : std::string(masterOutcomeCodeName(o.code)) + (o.failure && !o.failure->subcode.empty() ? "/" + o.failure->subcode : "");
       std::string why;
