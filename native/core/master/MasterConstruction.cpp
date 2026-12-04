@@ -28,6 +28,7 @@
 #include "master/MasterCoverage.h"
 #include "master/MasterGuard.h"
 #include "master/MasterPlanning.h"
+#include "master/MasterReadBack.h"
 #include "master/MasterSplit.h"
 #include "master/MeshRepair.h"
 #include "master/MasterSweep.h"
@@ -93,68 +94,6 @@ double workingWallFor(const MasterProcessProfile& profile, const Bounds3& b) {
 /// as a whole (`xorVolume`) is below the bound and so can hold no piece above it. A piece that is a film (its mean thickness, twice its volume over its surface, is no more than
 /// `filmMm`) is the rounding of the faces where two things meet, over a whole face, and is not a feature however much volume it adds up to; a pin, a hole or a lip is not thin.
 /// The two differences are only taken when they might matter: on a 500,000-triangle plan they cost 20 s.
-/// One overlap of the read-back: two exported meshes, the volume at which their overlap refuses the plan, and the labels of the solids built from them.
-struct ReadBackOverlap {
-  const MeshPayload* a;
-  const MeshPayload* b;
-  const char* aLabel;
-  const char* bLabel;
-  double refusesAtMm3;
-};
-
-/// The volume of the overlap of each pair, in order, with the first thing that went wrong in each (an exception: a mesh that is not a solid, a cancel, a kernel fault).
-///
-/// The pairs are independent, and each costs the kernel a Boolean of surfaces that touch (0.1 to 0.65 s each on a plan of 15,000 triangles: the half of a plan that this stage was). Each is built from the
-/// meshes alone, by whichever thread takes it, on that thread's own copy of the engine, so that no solid is shared between threads (the rule the sweeps follow); up to three at once (six sweeps at
-/// once crashed the kernel, unexplained), fewer where the job caps its threads or memory is short, one on the caller's own engine where the adapter cannot make a copy. A pair that refuses the plan, or
-/// fails, ends the pairs after it that have not started: the answer is read in order, so they could not change it. The volumes are the ones the pairs would have had one after the other.
-std::vector<double> readBackOverlapVolumes(IMeshGeometryEngine& engine, const std::vector<ReadBackOverlap>& pairs, double toleranceMm, const MasterMoldEngineHooks& hooks, std::vector<std::exception_ptr>& errors) {
-  const std::size_t count = pairs.size();
-  std::vector<double> volumes(count, 0.0);
-  errors.assign(count, nullptr);
-  std::atomic<std::size_t> next{0}, endsAt{count};  // endsAt: the first pair that refuses or fails; none after it is started
-  const auto work = [&](IMeshGeometryEngine& eng) {
-    for (std::size_t k = next.fetch_add(1); k < count && k <= endsAt.load(); k = next.fetch_add(1)) {
-      try {
-        throwIfCancelled(hooks);
-        unsigned long fault = 0;  // a hardware fault in the kernel on this thread is an error of this pair, not the end of the process
-        const bool ok = runGuarded([&] {
-          const SolidPtr a = eng.solidFromMesh(*pairs[k].a, toleranceMm, pairs[k].aLabel);
-          const SolidPtr b = eng.solidFromMesh(*pairs[k].b, toleranceMm, pairs[k].bLabel);
-          const SolidPtr both = eng.intersect(a, b);
-          volumes[k] = both->isEmpty() ? 0.0 : both->volume();  // the kernel evaluates lazily: the work is done here, on this thread
-        }, &fault);
-        if (!ok) throw CodedError("kernel_fault", "the geometry kernel faulted while reading the exported meshes back");
-        if (volumes[k] < pairs[k].refusesAtMm3) continue;
-      } catch (...) {
-        errors[k] = std::current_exception();
-      }
-      std::size_t seen = endsAt.load();
-      while (k < seen && !endsAt.compare_exchange_weak(seen, k)) {}
-    }
-  };
-  std::size_t threads = std::min<std::size_t>(count, std::clamp<std::size_t>(std::thread::hardware_concurrency(), 1, 3));
-  if (hooks.maxThreads > 0) threads = std::min<std::size_t>(threads, static_cast<std::size_t>(hooks.maxThreads));
-  if (hooks.memoryLimitBytes != 0) {  // a pair holds a few solids and a Boolean of them: a rough allowance, not a measurement
-    constexpr std::uint64_t kBytesPerReadBackThread = 150ull << 20;
-    const std::uint64_t held = processPrivateBytes();
-    const std::uint64_t room = hooks.memoryLimitBytes > held ? hooks.memoryLimitBytes - held : 0;
-    threads = std::min<std::size_t>(threads, static_cast<std::size_t>(std::max<std::uint64_t>(1, room / kBytesPerReadBackThread)));
-  }
-  std::vector<std::unique_ptr<IMeshGeometryEngine>> own;
-  for (std::size_t t = 1; t < threads; ++t) {
-    std::unique_ptr<IMeshGeometryEngine> copy = engine.makeThreadCopy();
-    if (!copy) break;
-    own.push_back(std::move(copy));
-  }
-  {
-    std::vector<std::jthread> helpers;
-    for (std::unique_ptr<IMeshGeometryEngine>& copy : own) helpers.emplace_back(work, std::ref(*copy));
-    work(engine);  // the caller's thread takes pairs too, on the caller's engine
-  }
-  return volumes;
-}
-
 double largestMismatchMm3(IMeshGeometryEngine& engine, const SolidPtr& recon, const SolidPtr& reference, double xorVolume, double filmMm, Bounds3& where) {
   if (!(xorVolume > kLostFeatureMm3)) return 0;
   double largest = 0;
@@ -816,23 +755,13 @@ BuildResult buildCandidateUnguarded(IMeshGeometryEngine& engine, const MasterSee
         for (const double coordinate : tool.mesh.positions) largest = std::max(largest, std::fabs(coordinate));
         allowed[i] = kExportedCastOverlapFloorMm3 + 4 * 1.2e-7 * largest * meshArea(tool.mesh);
       }
-      const std::vector<ReadBackOverlap> pairs = {
-          {&plan.halves[0].mesh, &productBack, "Working half read back", "Product read back", kExportedHalfOverlapMm3},
-          {&plan.masters[0].mesh, &inPrint[0], "Master read back", "Cast half read back", allowed[0]},
-          {&plan.halves[1].mesh, &productBack, "Working half read back", "Product read back", kExportedHalfOverlapMm3},
-          {&plan.masters[1].mesh, &inPrint[1], "Master read back", "Cast half read back", allowed[1]},
-          {&plan.halves[0].mesh, &plan.halves[1].mesh, "Working half read back", "Working half read back", kExportedHalfOverlapMm3}};
+      const MeshPayload halfMeshes[2] = {plan.halves[0].mesh, plan.halves[1].mesh}, masterMeshes[2] = {plan.masters[0].mesh, plan.masters[1].mesh};
+      const std::vector<ReadBackOverlap> pairs = readBackOverlaps(halfMeshes, masterMeshes, productBack, inPrint, allowed);
       std::vector<std::exception_ptr> errors;
       const std::vector<double> v = readBackOverlapVolumes(engine, pairs, toleranceMm, hooks, errors);
       throwIfCancelled(hooks);
-      for (std::size_t k = 0; k < pairs.size(); ++k) {
-        if (errors[k]) std::rethrow_exception(errors[k]);
-        if (v[k] < pairs[k].refusesAtMm3) continue;
-        const std::size_t i = k / 2;  // for k = 0..3: the half or master it is about
-        if (k == 0 || k == 2) return refuse(MasterReleaseStage::WorkingMoldAssembly, plan.halves[i].name + " as exported overlaps the product by " + fmt(v[k]) + " mm^3.");
-        if (k == 1 || k == 3) return refuse(MasterReleaseStage::MasterToWorkingMold, "the cast " + plan.halves[i].name + " overlaps " + plan.masters[i].name + " as exported by " + fmt(v[k]) + " mm^3 (at most " + fmt(allowed[i]) + ").");
-        return refuse(MasterReleaseStage::WorkingMoldAssembly, "the two working halves as exported overlap by " + fmt(v[k]) + " mm^3.");
-      }
+      const std::string halfNames[2] = {plan.halves[0].name, plan.halves[1].name}, masterNames[2] = {plan.masters[0].name, plan.masters[1].name};
+      if (const std::optional<ReadBackRefusal> refusal = judgeReadBack(pairs, v, errors, halfNames, masterNames)) return refuse(refusal->stage, refusal->what);
     }
 
     // Printed base down, a face turned down more than 45 degrees from vertical above the bed needs support.

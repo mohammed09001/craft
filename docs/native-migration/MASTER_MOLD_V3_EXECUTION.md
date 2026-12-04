@@ -713,6 +713,26 @@ are what they were; a pair that refuses or fails stops the pairs after it that h
 **Not done, and said plainly.** The Booleans themselves are as slow as they were (a third of a second each on touching surfaces); the speed comes from running them side by side, which is limited to three threads and is no help on one core. Not tested: that a refusal
 from each of the five overlaps is reported as before (they are decided by the same code in the same order, but there is no fixture that makes each fail). No change to the sweeps (the other 20 % of a plan) and no new verification method: 068, 071 to 077 and 079 and 080 stand as they were scored.
 
+## Phase 7: the read-back of the exported meshes, each refusal tested (076, 077 in part)
+
+The previous step left one thing untested: that each of the five exported-mesh overlaps refuses the plan at its own stage with its own words. The read-back now lives in its own unit (`MasterReadBack.h/.cpp`: the five pairs, the threaded
+volumes, and `judgeReadBack`, the decision read in order), so that it can be tested without planning a part. `tst_master_readback` (six cases, the real kernel, cubes 1,000 mm^3 each):
+
+- pieces that are apart: no refusal, every volume 0;
+- **each of the five overlaps, made to fail alone**: half A and half B with the product and the two halves are refused at the working-mold assembly stage, each cast half with its master at the master-to-working-mold stage, each with its
+  own words and the overlap volume (1,000 mm^3);
+- a cast overlap is refused only above what it is allowed: 500 mm^3 passes at 600 and is refused at 400, with "(at most 400)" in the words;
+- two refusals at once: the one first in the order of the checks is reported;
+- a mesh that is not a solid is an error that is rethrown, ahead of a later refusal (the order the checks have always had);
+- the volumes and the refusal are identical on one thread and on the default threads, with a different overlap in every pair so that a swapped or lost pair would show.
+
+The words of the three refusals are those of the inline code that was moved (compared by eye against the old text and pinned now by the test). 64 CTest programs, both 39-shape sets (35 verified, 4 refusals, 0 false successes) and the 208 fixtures
+(178 successes, no outcome changed) as before. One run of the suite was spoiled by the machine going to sleep for nine hours in the middle of it (a bench line reads 33,734,390 ms; the system log shows the sleep); the four tests it disturbed (the bench and
+three window smoke tests) were run again and pass.
+
+**What this is not.** Rows 076 and 077 ask for continuous release evidence on the exported meshes (the motion of each master and half, the assembly and the inverse registration). The read-back measures overlap **at rest** on the exported meshes; the release **motion**
+is still judged on the kernel's solids, as before. So both rows stay FAIL: the part of them that was untested is now tested, the rest is not done.
+
 ## After close-out: ledger re-scored (2026-12-02)
 
 Re-scored against the work since close-out (report addenda 1-19). Changed: 065 FAIL to PASS (vents), 056 FAIL to PASS (failure outcomes round-trip through worker and panel, tested), 011 FAIL to PASS (ownership and kernel contract), 022 FAIL to PASS (independent triangle oracle), 024 FAIL to PASS (one triangle tree), 028 FAIL to PASS (frame, precision, metamorphic controls), 031 FAIL to PASS (surface rebuild lattice and stop), 032 FAIL to PASS (preparation campaign), 035 FAIL to PASS (axis scan, Phase 4 begun), 068 FAIL to PASS (verification semantics). Notes updated, status unchanged: 049-055, 066, 075, 087, 097. Everything else is as at close-out. Counts: 52 PASS, 46 FAIL, 2 BLOCKED of 100 steps.
@@ -776,7 +796,7 @@ Re-scored against the work since close-out (report addenda 1-19). Changed: 065 F
 | 073 | FAIL | two bounded designs measured and rejected (fourth round) |
 | 074 | FAIL | not started |
 | 075 | FAIL | separate-body lumps refused; the thin-rim disagreement is resolved: lens #5 is no longer a false success (the moved-apart overlap check refuses it on that axis and it succeeds on another, addendum 4), with the allowance unchanged and that check no longer independent of the independent one; a sheet thinner than the contact limit in an obstacle no longer blocks a three-piece sweep (addendum 17). Fused hook still open; no new real thin-hook control |
-| 076-077 | FAIL | not started |
+| 076-077 | FAIL | the exported-mesh overlaps at rest are in their own unit with each of the five refusals tested (section above); the release motion on the exported meshes, the inverse registration and the assembly motion are not done |
 | 078 | FAIL | the read-back now stops at the first refusal or failure, caps its threads by the job cap and memory, and catches kernel faults per pair; the sweeps already had this; no timeout on the read-back (a looping kernel call would still hang it, as before) and no stress tests |
 | 079 | PASS | 1,076-sweep differential, one disagreement left open (fourth round) |
 | 080 | FAIL | the new verifier is not proven for the film rule, so it was not enabled; the performance gate is unmet |
