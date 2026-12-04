@@ -71,6 +71,8 @@ target_compile_definitions(tst_master_twopart PRIVATE CRAFT_MODEL_FIXTURE_DIR="$
 
 # Fixture families with a holdout set and measured rates (preparation controls, known-feasible and known-infeasible shapes, dense meshes): minutes, not seconds.
 craft_add_test(tst_master_fixtures SOURCES tst_master_fixtures.cpp LIBS craft_mold craft_mesh_manifold Qt6::Core)
+craft_add_test(tst_master_offsets SOURCES tst_master_offsets.cpp LIBS craft_mold craft_mesh_manifold Qt6::Core)
+craft_add_test(tst_master_directions SOURCES tst_master_directions.cpp LIBS craft_mold craft_mesh_manifold Qt6::Core)
 craft_add_test(tst_master_readback SOURCES tst_master_readback.cpp LIBS craft_mold craft_mesh_manifold Qt6::Core)
 craft_add_test(tst_master_verification_semantics SOURCES tst_master_verification_semantics.cpp LIBS craft_mold craft_mesh_manifold Qt6::Core)
 craft_add_test(tst_master_split SOURCES tst_master_split.cpp LIBS craft_mold craft_mesh_manifold Qt6::Core)

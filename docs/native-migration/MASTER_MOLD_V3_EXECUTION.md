@@ -733,9 +733,50 @@ three window smoke tests) were run again and pass.
 **What this is not.** Rows 076 and 077 ask for continuous release evidence on the exported meshes (the motion of each master and half, the assembly and the inverse registration). The read-back measures overlap **at rest** on the exported meshes; the release **motion**
 is still judged on the kernel's solids, as before. So both rows stay FAIL: the part of them that was untested is now tested, the rest is not done.
 
+## Phase 4, step 036: the flat-seam search does not depend on how the shape is turned
+
+The candidate axes are the three world axes, the principal axes, the normals of the eight largest flat faces and 170 points of a hemisphere (the other hemisphere is the same seam with the halves exchanged: the scan along -u is the scan along u
+mirrored). Whether that finds a flat seam wherever the shape is turned was not tested. `tst_master_directions` runs the planner's own axis search (candidate axes, one scan of every triangle, the four best refined) on seven shapes
+whose flat seams are known, **as made, turned by 20 seeded random rotations (5 to 175 degrees about random axes), by a half turn about each of the three axes, and moved 800 mm from the origin** (24 turns each):
+
+| Shape | As made | Worst change of relative seam width over the 24 turns |
+|---|---|---:|
+| box | feasible, width 1.0 of its extent, 3 feasible axes | 0.0000 |
+| cylinder | feasible, width 1.0, 10 feasible axes | 0.0000 |
+| frustum | feasible (zero-width seam), 3 axes | 0.0000 |
+| mushroom | feasible, width 0.286, 10 axes | 0.0000 |
+| ring (torus) | feasible (zero-width seam), 3 axes | 0.0000 |
+| sphere | feasible (zero-width seam), 3 axes | 0.0000 |
+| hexagonal prism | feasible, width 1.0, 5 axes | 0.0000 |
+
+All 168 turned searches give the verdict of the shape as made and its seam width to 1e-3 of the extent (the measured change is 0). Also held: for every one of 1,179 candidate axes of these shapes the scan along the opposite sense is the mirror of the scan along the axis
+(same verdict, same width, projections negated): the planner's use of half the sphere loses nothing. The symmetric cases (sphere, ring, cylinder, whose principal axes are degenerate) are among the shapes.
+
+**Not done.** No oriented bounding box among the candidates (the principal axes serve), and the candidates are not ordered cheap-first (all of them are scanned, which after the scan change costs 5 to 7 % of a plan); the test is of the axis search, not of the planner's
+whole outcome (which `tst_master_metamorphic` checks for three motions). The count of feasible axes is not rotation-invariant for the shapes with a free direction and is not asserted.
+
+## Phase 4, step 037: the feasible seam interval, on analytic solids and on full geometry
+
+The claim behind every flat seam: along a release axis u, a seam at height c releases both halves of the mold exactly when `lowerMm <= c <= upperMm` (the highest face looking down u, the lowest looking up u). `tst_master_offsets`, five solids built from
+boxes so that the interval can be worked out by hand:
+
+| Solid | Interval worked out by hand | Planner's interval | Seams inside (3 each) | Seams 1.5 mm clear of it | Seam exactly at each end |
+|---|---|---|---|---|---|
+| block 30 x 20 x 40 | [0, 40] | the same to 1e-6 | released | (the ends are the product's ends) | released |
+| stem and cap | [20, 28] (the cap's underside, the cap's top) | the same | released | 18.5 blocked | released |
+| two tiers | [0, 10] (off-centre in an extent of 20) | the same | released | 11.5 blocked | released |
+| L bracket | [0, 10] | the same | released | 11.5 blocked | released |
+| post with an arm | [30, 38] | the same | released | 28.5 blocked | released |
+
+**Full geometry**: nothing in the second half of the test is taken from the interval. The mold block around the product is hollowed by it, cut at the seam, and the real production sweep is run on each half (the upper half up against the product and the lower half;
+the lower half down against the product and the upper half): 15 seams inside intervals were verified with no overlap, 4 seams clear of an interval were blocked, and the 10 seams exactly at an end of an interval (faces touching along the cut) were verified with no overlap: the interval is closed, as the planner treats it.
+
+**Limits.** Boxes and a few unions only (analytic, along z); the rotated and curved cases are covered by step 036 (the same width however the shape is turned) and by the fixtures. The interval is a necessary and sufficient condition for the halves' release in this model; whether the pieces built
+around a seam are valid (keys, inlet, walls) is decided by building them. Not tested: seams only just clear of an interval (the 1.5 mm margin is deliberate: a closer test is a test of the film rule, which is the owner's).
+
 ## After close-out: ledger re-scored (2026-12-02)
 
-Re-scored against the work since close-out (report addenda 1-19). Changed: 065 FAIL to PASS (vents), 056 FAIL to PASS (failure outcomes round-trip through worker and panel, tested), 011 FAIL to PASS (ownership and kernel contract), 022 FAIL to PASS (independent triangle oracle), 024 FAIL to PASS (one triangle tree), 028 FAIL to PASS (frame, precision, metamorphic controls), 031 FAIL to PASS (surface rebuild lattice and stop), 032 FAIL to PASS (preparation campaign), 035 FAIL to PASS (axis scan, Phase 4 begun), 068 FAIL to PASS (verification semantics). Notes updated, status unchanged: 049-055, 066, 075, 087, 097. Everything else is as at close-out. Counts: 52 PASS, 46 FAIL, 2 BLOCKED of 100 steps.
+Re-scored against the work since close-out (report addenda 1-19). Changed: 065 FAIL to PASS (vents), 056 FAIL to PASS (failure outcomes round-trip through worker and panel, tested), 011 FAIL to PASS (ownership and kernel contract), 022 FAIL to PASS (independent triangle oracle), 024 FAIL to PASS (one triangle tree), 028 FAIL to PASS (frame, precision, metamorphic controls), 031 FAIL to PASS (surface rebuild lattice and stop), 032 FAIL to PASS (preparation campaign), 035 FAIL to PASS (axis scan, Phase 4 begun), 068 FAIL to PASS (verification semantics), 036 FAIL to PASS (rotation-invariant axis search), 037 FAIL to PASS (seam intervals). Notes updated, status unchanged: 049-055, 066, 075, 087, 097. Everything else is as at close-out. Counts: 54 PASS, 44 FAIL, 2 BLOCKED of 100 steps.
 
 ## Steps
 
@@ -775,7 +816,9 @@ Re-scored against the work since close-out (report addenda 1-19). Changed: 065 F
 | 032 | PASS | labelled controls (valid, invalid, legal and near contact, thin walls, tiny features, multiple and nested shells, open surface, real intersection, repaired meshes) at three sizes, turned and far: 130 valid accepted, 108 invalid refused, 2 too coarse to decide and not accepted; 0 false rejects, 0 false accepts, counted by the test; found and fixed two false-accept cases (a tiny far model, touches taken for no crossing: now an unfinished check) and one repair that failed turned; timing recorded. Limited: no duplicate helper was removed; a turned post resting on a box is refused; controls are generated shapes, not real models |
 | 033-034 | FAIL | not started; baseline recorded (section above): flat discovery is 5 to 7 % of a plan, so a shared immutable context and a coarse proxy are for ownership and for the curved search, not for flat speed |
 | 035 | PASS | the axis scan without branches, in blocks of eight over chunks of triangles: 32-35 ns to 4.5 ns per axis and triangle (7 times), a plan's scan 1,374 ms to 271 ms at 229,440 triangles; 4,554 scans bit-identical to the old scan (kept as the reference in `tst_master_planning_bench`). Limited: no hand SIMD; the scan of refined axes uses the same function |
-| 036-045 | FAIL | 042 improved, not closed (the census is 2.7 to 3 times faster, identical answers: section above); the rest not started; baseline recorded: where flat planning fails the curved-seam search is 23 to 40 % of the plan (039-042, 044 are aimed there) |
+| 036 | PASS | the flat-seam axis search finds the same seam at the same width however the shape is turned (24 turns of 7 shapes, symmetric ones included, 1,179 axes checked against their opposites): `tst_master_directions`. Limited: no oriented bounding box, no cheap-first order, tests the axis search only |
+| 037 | PASS | the planner's feasible interval equals the one worked out by hand on five analytic solids; seams inside it release on the real kernel and sweep (15 of 15), seams clear of it are blocked (4 of 4), both ends release (`tst_master_offsets`). Limited: boxes and unions along z; nothing closer to an end than 1.5 mm except the ends themselves |
+| 038-045 | FAIL | 042 improved, not closed (the census is 2.7 to 3 times faster, identical answers: section above); the rest not started; baseline recorded: where flat planning fails the curved-seam search is 23 to 40 % of the plan (039-042, 044 are aimed there) |
 | 046 | FAIL | not started |
 | 047 | FAIL | hotspot located from stage traces and code reading (heap polygon per triangle and vertex); no instrumented profile of allocations or leaf counts. Done ahead of order, as the largest measured cost |
 | 048 | PASS | speed-up table above, identical outcomes. Limited: memory limit not enforced; seam algorithm itself unchanged |
