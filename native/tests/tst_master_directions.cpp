@@ -125,6 +125,30 @@ class TstMasterDirections : public QObject {
     QVERIFY2(widest < 1e-3, qPrintable(QString("a turn changed a seam's relative width by %1").arg(widest)));
   }
 
+  void theNormalOfAFlatFaceIsExactEvenWhereACurvedSurfaceLeavesItTangentially() {
+    // A lens with a flat underside: the dome springs from the rim at a fraction of a degree to the flat face, so the triangles of the dome next to the rim fall in the same 2-degree cell as the face.
+    // The direction of that cell used to be the mean of everything in it, a fraction of a degree off the face's own normal, and a seam along an axis off by more than 1e-5 is not a zero-draft seam.
+    // The first direction the shape suggests must be the normal of the flat face to better than 1e-6 radian, as made and turned.
+    const MeshPayload lens = lathe({{0, 0}, {40, 0}, {39.95, 0.03}, {39.7, 0.12}, {39, 0.4}, {37, 1.2}, {33, 2.6}, {26, 4.2}, {16, 5.4}, {0, 6}}, 96);
+    for (const double degrees : {0.0, 8.0, 37.0, 113.0}) {
+      MeshPayload turned = lens;
+      V3 flat{0, 0, 1};
+      if (degrees != 0) {
+        rotate(turned, 0.3, 1, 0.2, degrees);
+        MeshPayload carrier;
+        carrier.positions = {0, 0, 1};
+        rotate(carrier, 0.3, 1, 0.2, degrees);
+        flat = {carrier.positions[0], carrier.positions[1], carrier.positions[2]};
+      }
+      const std::vector<float> positions(turned.positions.begin(), turned.positions.end());
+      const TriSet tris = buildTriSet(positions, turned.indices);
+      const std::vector<V3> structural = structuralAxes(tris, positions, 0.0);
+      QVERIFY(!structural.empty());
+      const double angle = std::acos(std::min(1.0, std::fabs(dot(structural.front(), flat))));
+      QVERIFY2(angle < 1e-6, qPrintable(QString("turn %1 degrees: the flat face's direction is off by %2 rad").arg(degrees).arg(angle)));
+    }
+  }
+
   void bothSensesOfAnAxisGiveTheSameSeamMirrored() {
     // Tooling orientation: the planner scans half the directions of the sphere because pulling half A along u and half B along -u is the same seam as the opposite way round. Held here:
     // for every candidate axis of every shape, the scan along -u is the scan along u mirrored (the lower face limit becomes minus the upper one), so the verdict and the width are the same.

@@ -126,10 +126,23 @@ void addPrincipalAxes(std::vector<V3>& axes, const std::vector<float>& positions
   for (const Point3& p : principalAxesOfCovariance(vertexCovariance(positions))) addAxis(axes, toV3(p));
 }
 
-/// Face normals by area (3 degree cells, either sense), largest first, each with its share of the surface.
+/// Directions that a lot of the surface looks along, either sense, largest first, each with its share of the surface. A direction is a set of triangles whose normals agree to 1e-4 radian: a flat face
+/// gives exactly its own normal, and the area is the area of the flat face, not of whatever curved surface happens to leave it at a few degrees.
+///
+/// The triangles are first sorted into cells 2 degrees wide (by the rounded components of the normal), only to keep the comparison local; within a cell the largest triangles seed the directions, and a
+/// triangle joins the first direction whose seed it agrees with. A direction that was the mean of everything in its cell, as it once was, is not the normal of the face at the centre of it when
+/// the cell also holds the curved surface that meets the face tangentially (a lens with a flat underside): the mean is a fraction of a degree off, and a seam along a direction that is off by more than 1e-5
+/// is not a zero-draft seam at all. Directions in neighbouring cells that agree (one face's triangles are shared between cells by the noise of the coordinates when its normal lies on a cell edge, and a
+/// normal with a z within the noise of zero is turned over by the fold) are then one again.
 std::vector<std::pair<double, V3>> faceDirections(const TriSet& t) {
+  constexpr double kSameDirection = 1.0 - 5e-9;  // cos(1e-4 rad)
+  constexpr std::size_t kDirectionsPerCell = 16;  // bounds the work on a finely tessellated curve whose every triangle looks a little differently
+  struct Piece {
+    double area;
+    V3 n;
+  };
   double total = 0;
-  std::map<std::tuple<int, int, int>, std::pair<double, V3>> cells;
+  std::map<std::tuple<int, int, int>, std::vector<Piece>> cells;
   for (std::size_t i = 0; i < t.count(); ++i) {
     V3 n{t.n[3 * i], t.n[3 * i + 1], t.n[3 * i + 2]};
     if (norm(n) == 0) continue;
@@ -137,16 +150,54 @@ std::vector<std::pair<double, V3>> faceDirections(const TriSet& t) {
     const double area = 0.5 * norm(cross(sub(b, a), sub(c, a)));
     if (n[2] < 0 || (n[2] == 0 && (n[1] < 0 || (n[1] == 0 && n[0] < 0)))) n = scaled(n, -1);
     const auto key = std::make_tuple(static_cast<int>(std::lround(n[0] * 30)), static_cast<int>(std::lround(n[1] * 30)), static_cast<int>(std::lround(n[2] * 30)));
-    auto& cell = cells[key];
-    cell.first += area;
+    cells[key].push_back({area, n});
     total += area;
-    for (int k = 0; k < 3; ++k) cell.second[static_cast<std::size_t>(k)] += n[static_cast<std::size_t>(k)] * area;
   }
+  struct Direction {
+    double area;
+    V3 seed, sum;  // the largest triangle's normal, and the sum of normal x area of the triangles that agree with it
+  };
+  std::vector<Direction> found;
+  for (auto& [key, pieces] : cells) {
+    std::stable_sort(pieces.begin(), pieces.end(), [](const Piece& x, const Piece& y) { return x.area > y.area; });
+    std::vector<Direction> here;
+    for (const Piece& p : pieces) {
+      Direction* home = nullptr;
+      for (Direction& d : here)
+        if (dot(d.seed, p.n) >= kSameDirection) {
+          home = &d;
+          break;
+        }
+      if (!home) {
+        if (here.size() >= kDirectionsPerCell) continue;  // the smallest triangles of a cell that has no more room are left out
+        here.push_back({0, p.n, {0, 0, 0}});
+        home = &here.back();
+      }
+      home->area += p.area;
+      for (std::size_t k = 0; k < 3; ++k) home->sum[k] += p.n[k] * p.area;
+    }
+    found.insert(found.end(), here.begin(), here.end());
+  }
+  std::stable_sort(found.begin(), found.end(), [](const Direction& x, const Direction& y) { return x.area > y.area; });
+  std::vector<Direction> merged;
+  for (const Direction& d : found) {
+    Direction* home = nullptr;
+    for (Direction& m : merged)
+      if (std::fabs(dot(m.seed, d.seed)) >= kSameDirection) {
+        home = &m;
+        break;
+      }
+    if (!home) {
+      merged.push_back(d);
+      continue;
+    }
+    const double sign = dot(home->seed, d.seed) > 0 ? 1 : -1;
+    home->area += d.area;
+    for (std::size_t k = 0; k < 3; ++k) home->sum[k] += sign * d.sum[k];
+  }
+  std::stable_sort(merged.begin(), merged.end(), [](const Direction& x, const Direction& y) { return x.area > y.area; });
   std::vector<std::pair<double, V3>> ranked;
-  for (const auto& [key, cell] : cells) ranked.push_back(cell);
-  std::stable_sort(ranked.begin(), ranked.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
-  if (total > 0)
-    for (auto& [share, normal] : ranked) share /= total;
+  for (const Direction& d : merged) ranked.emplace_back(total > 0 ? d.area / total : d.area, d.sum);
   return ranked;
 }
 
@@ -185,11 +236,13 @@ std::vector<V3> candidateAxes(const TriSet& t, const std::vector<float>& positio
   addAxis(axes, {0, 0, 1});
   addAxis(axes, {0, 1, 0});
   addAxis(axes, {1, 0, 0});
-  addPrincipalAxes(axes, positions);
 
-  // Dominant face normals: flat faces are the natural seam-parallel directions.
+  // Dominant face normals: flat faces are the natural seam-parallel directions. They come before the principal axes: an axis within 1.5 degrees of one already in the list is not added, and where
+  // the shape is square or round in plan the principal axes of the plane are arbitrary (a square plate turned 20 degrees gave them 0.4 degrees off the sides), so the exact normal of the side was
+  // being dropped as a duplicate of an inexact principal axis, and with it the seam along it (zero draft needs an axis within 1e-5).
   const std::vector<std::pair<double, V3>> faces = faceDirections(t);
   for (std::size_t i = 0; i < faces.size() && i < 8; ++i) addAxis(axes, faces[i].second);
+  addPrincipalAxes(axes, positions);
 
   // Fibonacci hemisphere.
   constexpr int kSphere = 320;
@@ -280,7 +333,10 @@ std::vector<SeamAxis> rankFlatSeams(const TriSet& tris, const std::vector<AxisCa
       coarse.push_back(lo);
     } else {
       for (const double f : {0.1, 0.25, 0.4, 0.5, 0.6, 0.75, 0.9}) coarse.push_back(lo + f * w);
-      coarse.push_back(std::clamp(dot(centroid, cand.u), lo, hi));
+      // The offset that balances the halves by mass, kept inside the band the other offsets are drawn from. Clamped onto an end of the interval it lies in the plane of the face that ends the interval, where
+      // the cut of the plane through the surface is that whole face's outline (160 mm for a cap whose cut elsewhere is 120): a seam length that is nothing about the seam, that sets the longest seam every other offset's
+      // score is measured against, and that changes with the turn of the shape (a face tipped by a degree is cut by the plane in a line, not along its outline).
+      coarse.push_back(std::clamp(dot(centroid, cand.u), lo + 0.1 * w, hi - 0.1 * w));
     }
     const auto measure = [&](double c) {
       SeamOffset s;
