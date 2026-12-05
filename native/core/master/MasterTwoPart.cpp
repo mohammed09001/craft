@@ -596,16 +596,15 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
       const double c = std::cos(deg * kPi / 180.0), s = std::sin(deg * kPi / 180.0);
       return unit({c * ring->first[0] + s * ring->second[0], c * ring->first[1] + s * ring->second[1], c * ring->first[2] + s * ring->second[2]});
     };
-    // Only where the real surface says a seam exists all round: no mold trapped along any of six directions of the ring (the census can understate it).
+    // Only where the real surface says a seam exists all round: along each of six directions of the ring no region of trapped mold is thicker than the thin-column tolerance (step 049: judged
+    // by the thickness of each region where it is, not by the share of the product's volume, which calls a film over a whole face trapped and a hair-thin tunnel free). The census can understate it.
     bool ringIsFree = false;
     if (ring) {
-      std::vector<Point3> probes;
-      for (int k = 0; k < 6; ++k) {
+      ringIsFree = true;
+      for (int k = 0; k < 6 && ringIsFree; ++k) {
         const V3 u = onRing(30.0 * k);
-        probes.push_back({u[0], u[1], u[2]});
+        ringIsFree = classifyTrappedMold(seed.sourceMesh.positions, seed.sourceMesh.indices, {u[0], u[1], u[2]}, profile.exactAxisColumns, profile.thinColumnToleranceMm, hooks).freeWithinTolerance();
       }
-      const std::vector<AxisTrap> traps = rankAxesByTrappedMold(seed.sourceMesh.positions, seed.sourceMesh.indices, probes, profile.exactAxisColumns, hooks);
-      ringIsFree = traps.size() == probes.size() && std::all_of(traps.begin(), traps.end(), [&](const AxisTrap& t) { return t.trappedFraction <= profile.provablyFreeFraction; });
     }
     if (ringIsFree) {
       emit("choosing_seam", "sweeping the directions square to the body's axis of symmetry");
@@ -690,10 +689,13 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
     try {
       const std::vector<AxisTrap> exact = rankAxesByTrappedMold(seed.sourceMesh.positions, seed.sourceMesh.indices, sampleHemisphere(profile.exactAxisSamples), profile.exactAxisColumns, hooks);
       if (!exact.empty()) {
+        // The least-trapped axis, judged by the thickness of each region of trapped mold (a region thicker than the thin-column tolerance is a real obstruction; thinner is contact).
+        const TrapClassification least = classifyTrappedMold(seed.sourceMesh.positions, seed.sourceMesh.indices, exact.front().axis, profile.exactAxisColumns, profile.thinColumnToleranceMm, hooks);
         const std::string text = "Measured on the real surface along " + std::to_string(exact.size()) + " sampled axes, the least mold trapped between two parts of the product is " + fmt(exact.front().trappedMm3) +
                                  " mm^3 (" + fmt(100 * exact.front().trappedFraction) + " % of its volume) along " + axisText(unit({exact.front().axis.x, exact.front().axis.y, exact.front().axis.z})) +
-                                 (exact.front().trappedFraction > profile.provablyFreeFraction ? "; any trapped mold rules out a parting surface along that axis, so no single release axis works for this product whole."
-                                                                                              : "; that is within measurement noise, so a seam may exist along it that the grid could not represent.");
+                                 (!least.freeWithinTolerance() ? "; it lies in " + std::to_string(least.realRegions) + " region(s) thicker than " + fmt(profile.thinColumnToleranceMm) + " mm (the thickest " + fmt(least.thickestGapMm) +
+                                                                     " mm), and any such trapped mold rules out a parting surface along that axis, so no single release axis works for this product whole."
+                                                               : "; every region of it is thinner than " + fmt(profile.thinColumnToleranceMm) + " mm (contact, not an obstruction), so a seam may exist along it that the grid could not represent.");
         searchLog.push_back(text);
         curvedDiagnostics.insert(curvedDiagnostics.begin(), text);
       }

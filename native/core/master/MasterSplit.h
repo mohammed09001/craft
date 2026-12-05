@@ -101,6 +101,33 @@ struct ColumnOptions {
 std::vector<AxisTrap> rankAxesByTrappedMold(const std::vector<float>& positions, const std::vector<std::uint32_t>& indices, const std::vector<Point3>& axes, int resolution,
                                             const MasterMoldEngineHooks& hooks, const ColumnOptions& options = {});
 
+/// The mold trapped along one axis, judged by what it is where it is and not by how much of it there is (step 049). A global share of the product's volume cannot tell a film 0.05 mm
+/// thick over a whole face (a lot of volume, no obstruction: it is contact) from a hair-thin tunnel through the product (almost no volume, an obstruction no seam can pass). The trapped
+/// columns are grouped into connected regions (columns that share a side, each holding a gap of at least `kWitnessFloorMm`; rounding is not a region), and each region is judged by its
+/// own thickness: the tallest gap in it is the local distance a half would have to pass through, its area and mean thickness say what kind of thing it is, and it is THIN when that tallest
+/// gap is at most `thinMm` (a film the contact rule takes as contact) and REAL otherwise. An axis is free within the tolerance when no region is real. The volumes are estimates of the
+/// column sampling, as in `AxisTrap`; the gaps and where they are are measured on the surface.
+struct TrapRegion {
+  int columns = 0;
+  double areaMm2 = 0;
+  double volumeMm3 = 0;      // estimate
+  double maxGapMm = 0;       // the tallest gap of a column of the region
+  double meanGapMm = 0;      // volume over area
+  Point3 widestAt{};         // the middle of that gap, in the product's frame
+  bool thin = false;
+};
+struct TrapClassification {
+  Point3 axis;
+  double cellMm = 0;
+  std::vector<TrapRegion> regions;  // the real ones first, tallest first, then the thin ones
+  double hairlineMm3 = 0;           // gaps under the floor: rounding
+  double thinMm3 = 0, realMm3 = 0;  // volume of the thin regions and of the real ones
+  int thinRegions = 0, realRegions = 0;
+  double thickestGapMm = 0;
+  bool freeWithinTolerance() const { return realRegions == 0; }
+};
+TrapClassification classifyTrappedMold(const std::vector<float>& positions, const std::vector<std::uint32_t>& indices, const Point3& axis, int resolution, double thinMm, const MasterMoldEngineHooks& hooks);
+
 /// `positions` / `indices`: the world-space product (a closed, consistently wound surface). Throws CodedError("cancelled").
 SplitProposal proposeSplit(const std::vector<float>& positions, const std::vector<std::uint32_t>& indices, const MasterMoldEngineHooks& hooks,
                            const SplitOptions& options = SplitOptions{});

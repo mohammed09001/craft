@@ -345,6 +345,77 @@ AxisTrap trapAlong(const std::vector<float>& positions, const std::vector<std::u
 
 }  // namespace
 
+TrapClassification classifyTrappedMold(const std::vector<float>& positions, const std::vector<std::uint32_t>& indices, const Point3& axis, int resolution, double thinMm, const MasterMoldEngineHooks& hooks) {
+  TrapClassification out;
+  if (indices.size() < 3 || resolution < 8 || !(axis.x * axis.x + axis.y * axis.y + axis.z * axis.z > 0)) return out;
+  throwIfCancelled(hooks);
+  const AxisColumns ac = buildColumns(positions, indices, {axis.x, axis.y, axis.z}, resolution);
+  out.axis = {ac.w[0], ac.w[1], ac.w[2]};
+  out.cellMm = ac.cell;
+  const std::size_t nu = static_cast<std::size_t>(ac.nu), nv = static_cast<std::size_t>(ac.nv);
+  const double area = ac.cell * ac.cell;
+  // per column: the tallest gap at or above the floor, where it is (its middle along the axis), and the volume of the gaps at or above the floor
+  std::vector<double> maxGap(nu * nv, 0.0), midAt(nu * nv, 0.0), gapSum(nu * nv, 0.0);
+  for (std::size_t col = 0; col < nu * nv; ++col)
+    for (std::uint32_t k = ac.start[col]; k + 2 < ac.start[col + 1]; k += 2) {
+      const double gap = static_cast<double>(ac.z[k + 2]) - static_cast<double>(ac.z[k + 1]);
+      if (gap <= 0) continue;
+      if (gap < kWitnessFloorMm) {
+        out.hairlineMm3 += gap * area;
+        continue;
+      }
+      gapSum[col] += gap;
+      if (gap > maxGap[col]) {
+        maxGap[col] = gap;
+        midAt[col] = 0.5 * (static_cast<double>(ac.z[k + 1]) + static_cast<double>(ac.z[k + 2]));
+      }
+    }
+  // regions: columns that share a side and each hold a gap of at least the floor
+  std::vector<int> label(nu * nv, -1);
+  std::vector<std::size_t> stack;
+  for (std::size_t start = 0; start < nu * nv; ++start) {
+    if (maxGap[start] <= 0 || label[start] >= 0) continue;
+    const int id = static_cast<int>(out.regions.size());
+    TrapRegion r;
+    std::size_t widest = start;
+    stack.assign(1, start);
+    label[start] = id;
+    while (!stack.empty()) {
+      const std::size_t col = stack.back();
+      stack.pop_back();
+      ++r.columns;
+      r.volumeMm3 += gapSum[col] * area;
+      if (maxGap[col] > maxGap[widest]) widest = col;
+      const std::size_t i = col % nu, j = col / nu;
+      const std::size_t next[4] = {i > 0 ? col - 1 : col, i + 1 < nu ? col + 1 : col, j > 0 ? col - nu : col, j + 1 < nv ? col + nu : col};
+      for (const std::size_t n : next)
+        if (n != col && maxGap[n] > 0 && label[n] < 0) {
+          label[n] = id;
+          stack.push_back(n);
+        }
+    }
+    r.areaMm2 = r.columns * area;
+    r.meanGapMm = r.areaMm2 > 0 ? r.volumeMm3 / r.areaMm2 : 0;
+    r.maxGapMm = maxGap[widest];
+    const double u = ac.lo[0] + (static_cast<double>(widest % nu) + 0.5) * ac.cell, v = ac.lo[1] + (static_cast<double>(widest / nu) + 0.5) * ac.cell, w = midAt[widest];
+    r.widestAt = {ac.e1[0] * u + ac.e2[0] * v + ac.w[0] * w, ac.e1[1] * u + ac.e2[1] * v + ac.w[1] * w, ac.e1[2] * u + ac.e2[2] * v + ac.w[2] * w};
+    r.thin = r.maxGapMm <= thinMm;
+    out.regions.push_back(r);
+  }
+  std::stable_sort(out.regions.begin(), out.regions.end(), [](const TrapRegion& a, const TrapRegion& b) { return a.thin != b.thin ? !a.thin : a.maxGapMm > b.maxGapMm; });
+  for (const TrapRegion& r : out.regions) {
+    out.thickestGapMm = std::max(out.thickestGapMm, r.maxGapMm);
+    if (r.thin) {
+      ++out.thinRegions;
+      out.thinMm3 += r.volumeMm3;
+    } else {
+      ++out.realRegions;
+      out.realMm3 += r.volumeMm3;
+    }
+  }
+  return out;
+}
+
 std::vector<AxisTrap> rankAxesByTrappedMold(const std::vector<float>& positions, const std::vector<std::uint32_t>& indices, const std::vector<Point3>& axes, int resolution,
                                             const MasterMoldEngineHooks& hooks, const ColumnOptions& options) {
   std::vector<AxisTrap> out;
