@@ -121,6 +121,8 @@ add_library(craft_mold STATIC
   core/master/MasterPieces.h
   core/master/MasterSideCore.cpp
   core/master/MasterSideCore.h
+  core/master/MasterContext.cpp
+  core/master/MasterContext.h
   core/master/MasterSplit.cpp
   core/master/MasterSplit.h
   core/master/MasterVoxels.cpp

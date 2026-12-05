@@ -35,6 +35,7 @@
 #include "master/MasterConstruction.h"
 #include "master/MasterPreparation.h"
 #include "master/MasterSeamField.h"
+#include "master/MasterContext.h"
 #include "master/PlannerCommon.h"
 
 namespace craft {
@@ -235,8 +236,10 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
     return makeMasterFailure(std::move(failure), elapsed());
   }
 
+  // The geometry of this job, once: the mesh as received (counts and fingerprint) apart from the mesh as prepared (after any repair), and what is derived from the prepared mesh.
+  const std::shared_ptr<const PlanningContext> context = PlanningContext::create(inputSeed, seed);
   const GeometryTolerancePolicy policy = buildGeometryTolerancePolicy(seed.sourceBounds, 0);
-  const TriSet tris = buildTriSet(seed.sourceMesh.positions, seed.sourceMesh.indices);
+  const TriSet& tris = context->triangles();
   // The input's rounding is that of the coordinates it came in with: a model planned in a frame at its centre has small coordinates now but was rounded at its true distance.
   const double planeTol = std::max(inputResolution(tris), 2e-7 * seed.coordinateScaleMm);
 
@@ -297,12 +300,7 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
   }
 
   // Centroid projection is one of the offsets tried (the one that balances the halves by mass); the rest are spread across the feasible interval.
-  V3 centroid{0, 0, 0};
-  {
-    const std::size_t vc = seed.sourceMesh.positions.size() / 3;
-    for (std::size_t i = 0; i < vc; ++i)
-      for (int a = 0; a < 3; ++a) centroid[static_cast<std::size_t>(a)] += seed.sourceMesh.positions[3 * i + static_cast<std::size_t>(a)] / static_cast<double>(vc);
-  }
+  const V3 centroid{context->centroid()[0], context->centroid()[1], context->centroid()[2]};
 
   throwIfCancelled(hooks);
   emit("choosing_seam", "scoring seam offsets along each feasible axis");
