@@ -50,6 +50,8 @@ MasterMoldPlan validPlan(const std::string& fingerprint = "fp") {
     h.mesh = box(0, 0, 0, 10, 10, 10);
     h.facts = analyzeSolidBody(h.mesh);
     h.releaseDirection = {0, 0, i == 0 ? 1.0 : -1.0};
+    // each master has its own rigid manufacturing frame in which its half lifts out along +Z: A as it is, B turned half a turn about x (the partition contract, MasterPartition.h)
+    m.printFromModel = i == 0 ? std::array<double, 16>{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1} : std::array<double, 16>{1, 0, 0, 0, 0, -1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1};
     p.materials[static_cast<std::size_t>(i)] = estimateMasterMaterial(id, 1000, 0.1, std::nullopt);
   }
   const std::pair<MasterReleaseStage, MasterToolId> needed[] = {{MasterReleaseStage::MasterToWorkingMold, MasterToolId::A},

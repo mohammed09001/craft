@@ -80,6 +80,7 @@ craft_add_test(tst_master_flat_controls SOURCES tst_master_flat_controls.cpp LIB
 craft_add_test(tst_master_context SOURCES tst_master_context.cpp LIBS craft_mold craft_mesh_manifold Qt6::Core)
 craft_add_test(tst_master_proxy SOURCES tst_master_proxy.cpp LIBS craft_mold craft_mesh_manifold Qt6::Core)
 craft_add_test(tst_master_census_scaling SOURCES tst_master_census_scaling.cpp LIBS craft_mold craft_mesh_manifold Qt6::Core)
+craft_add_test(tst_master_partition SOURCES tst_master_partition.cpp LIBS craft_mold craft_mesh_manifold Qt6::Core)
 craft_add_test(tst_master_offsets SOURCES tst_master_offsets.cpp LIBS craft_mold craft_mesh_manifold Qt6::Core)
 craft_add_test(tst_master_directions SOURCES tst_master_directions.cpp LIBS craft_mold craft_mesh_manifold Qt6::Core)
 craft_add_test(tst_master_readback SOURCES tst_master_readback.cpp LIBS craft_mold craft_mesh_manifold Qt6::Core)

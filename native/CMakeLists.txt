@@ -128,6 +128,8 @@ add_library(craft_mold STATIC
   core/master/MasterVoxels.cpp
   core/master/MasterVoxels.h
   core/master/MasterEngine.cpp
+  core/master/MasterPartition.cpp
+  core/master/MasterPartition.h
   core/master/MasterEngine.h
   core/master/MasterMoldStore.cpp
   core/master/MasterMoldStore.h

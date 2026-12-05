@@ -1,4 +1,5 @@
 #include "master/MasterContract.h"
+#include "master/MasterPartition.h"
 
 #include <algorithm>
 #include <cmath>
@@ -266,6 +267,7 @@ std::vector<std::string> validateMasterPlan(const MasterMoldPlan& plan) {
   if (!(plan.fidelity.toleranceMm > 0)) v.push_back("fidelity tolerance not declared.");
   if (plan.fidelity.measured && plan.fidelity.meanDeviationMm > plan.fidelity.toleranceMm) v.push_back("reproduction deviates beyond the declared tolerance.");
   if (plan.residualUncertainty.empty()) v.push_back("residual uncertainty must be stated: digital validation is not physical qualification.");
+  for (const std::string& violation : checkPartition(plan)) v.push_back("partition: " + violation);  // the plan is two complementary domains and ordered release paths (MasterPartition.h)
   return v;
 }
 
