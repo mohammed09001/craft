@@ -54,6 +54,42 @@ struct HeightFieldAttempt {
   int badVertices = 0;
 };
 
+/// What the seam solvers did, for the profile of step 047: counted where the work is done and added to a trace the caller installed for its thread (nothing is counted when none is).
+/// Counters are whole numbers and seconds of the solver's own phases; installing a trace changes no result.
+struct SeamFieldTrace {
+  // pullTriangles
+  int projections = 0;                    // calls
+  std::uint64_t trianglesProjected = 0;
+  double projectSeconds = 0;
+  // the uniform solver
+  int uniformCalls = 0, uniformFailed = 0;
+  std::uint64_t uniformVertices = 0;      // grid vertices over all calls
+  std::uint64_t uniformTrianglesUsed = 0; // triangles not vertical (the others are skipped at once)
+  std::uint64_t uniformCellClips = 0;     // triangle x cell clips begun
+  std::uint64_t uniformClipsEmpty = 0;    // ... that left nothing (a miss) or a sliver
+  std::uint64_t uniformRelaxSweeps = 0;
+  double uniformBoundsSeconds = 0, uniformRelaxSeconds = 0, uniformSeconds = 0;
+  // the adaptive solver
+  int adaptiveCalls = 0, adaptiveFailed = 0;
+  std::uint64_t adaptiveIterations = 0;   // rounds of bounds-and-split
+  std::uint64_t adaptiveVertexRounds = 0; // vertices bounded, summed over the rounds (a vertex is bounded again in every round)
+  std::uint64_t adaptiveTriangleVisits = 0; // triangles reached from a vertex's box (after the per-vertex duplicate stamp)
+  std::uint64_t adaptiveClips = 0;        // ... that were clipped
+  std::uint64_t adaptiveRelaxSweeps = 0;
+  std::uint64_t adaptiveLeavesLast = 0, adaptiveLeavesMax = 0;
+  double adaptiveBoundsSeconds = 0, adaptiveStructureSeconds = 0, adaptiveRelaxSeconds = 0, adaptiveSeconds = 0;
+};
+/// Installs `trace` for the calling thread until the scope ends.
+class SeamFieldTraceScope {
+ public:
+  explicit SeamFieldTraceScope(SeamFieldTrace& trace);
+  ~SeamFieldTraceScope();
+  SeamFieldTraceScope(const SeamFieldTraceScope&) = delete;
+  SeamFieldTraceScope& operator=(const SeamFieldTraceScope&) = delete;
+ private:
+  SeamFieldTrace* previous_;
+};
+
 PullTriangles pullTriangles(const std::vector<float>& positions, const std::vector<std::uint32_t>& indices, const Frame& frame);
 HeightFieldAttempt solveHeightField(const PullTriangles& tris, const Bounds3& domain, int cells, double sine, double tolMm, const MasterMoldEngineHooks& hooks);
 HeightFieldAttempt solveAdaptiveHeightField(const PullTriangles& tris, const Bounds3& domain, int baseCells, int maxLevel, double sine, double thinTolMm, const MasterMoldEngineHooks& hooks, bool stallCheck = true);

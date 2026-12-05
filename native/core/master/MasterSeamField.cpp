@@ -33,9 +33,21 @@
 
 namespace craft::planner {
 
+namespace {
+
+thread_local SeamFieldTrace* gTrace = nullptr;
+using TraceClock = std::chrono::steady_clock;
+double secondsSince(TraceClock::time_point t) { return std::chrono::duration<double>(TraceClock::now() - t).count(); }
+
+}  // namespace
+
+SeamFieldTraceScope::SeamFieldTraceScope(SeamFieldTrace& trace) : previous_(gTrace) { gTrace = &trace; }
+SeamFieldTraceScope::~SeamFieldTraceScope() { gTrace = previous_; }
+
 // --- curved seam: a height field z = h(x, y) in the pull frame ----------------------------------------------------------------------------------------
 
 PullTriangles pullTriangles(const std::vector<float>& positions, const std::vector<std::uint32_t>& indices, const Frame& frame) {
+  const auto traceStart = TraceClock::now();
   PullTriangles t;
   const std::size_t tc = indices.size() / 3;
   t.v.resize(tc * 9);
@@ -59,6 +71,11 @@ PullTriangles pullTriangles(const std::vector<float>& positions, const std::vect
       t.n[3 * i + 1] = c[1] / len;
       t.n[3 * i + 2] = c[2] / len;
     }
+  }
+  if (gTrace) {
+    ++gTrace->projections;
+    gTrace->trianglesProjected += tc;
+    gTrace->projectSeconds += secondsSince(traceStart);
   }
   return t;
 }
@@ -114,6 +131,29 @@ double polygonArea(const ClipPoly& p) {
 
 HeightFieldAttempt solveHeightField(const PullTriangles& tris, const Bounds3& domain, int cells, double sine, double tolMm, const MasterMoldEngineHooks& hooks) {
   HeightFieldAttempt result;
+  const auto traceStart = TraceClock::now();
+  std::uint64_t trUsed = 0, trClips = 0, trEmpty = 0, trSweeps = 0, trVertices = 0;
+  double trBounds = 0, trRelax = 0;
+  struct Flush {
+    SeamFieldTrace* t;
+    const HeightFieldAttempt& r;
+    std::uint64_t &used, &clips, &empty, &sweeps, &vertices;
+    double &bounds, &relax;
+    TraceClock::time_point start;
+    ~Flush() {
+      if (!t) return;
+      ++t->uniformCalls;
+      if (r.badVertices > 0) ++t->uniformFailed;  // (the result may have been moved out by now: the count of bad vertices is what says it failed)
+      t->uniformVertices += vertices;
+      t->uniformTrianglesUsed += used;
+      t->uniformCellClips += clips;
+      t->uniformClipsEmpty += empty;
+      t->uniformRelaxSweeps += sweeps;
+      t->uniformBoundsSeconds += bounds;
+      t->uniformRelaxSeconds += relax;
+      t->uniformSeconds += secondsSince(start);
+    }
+  } flush{gTrace, result, trUsed, trClips, trEmpty, trSweeps, trVertices, trBounds, trRelax, traceStart};
   auto f = std::make_shared<HeightField>();
   const double w = domain.max.x - domain.min.x, d = domain.max.y - domain.min.y;
   const double cell = std::max(w, d) / cells;
@@ -124,14 +164,17 @@ HeightFieldAttempt solveHeightField(const PullTriangles& tris, const Bounds3& do
   f->x0 = domain.min.x;
   f->y0 = domain.min.y;
   const std::size_t nv = static_cast<std::size_t>(f->nx + 1) * static_cast<std::size_t>(f->ny + 1);
+  trVertices = nv;
   std::vector<double> lower(nv, -kInf), upper(nv, kInf);
   const auto idx = [&](int i, int j) { return static_cast<std::size_t>(j) * static_cast<std::size_t>(f->nx + 1) + static_cast<std::size_t>(i); };
 
   ClipPoly poly;
+  const auto boundsStart = TraceClock::now();
   for (std::size_t t = 0; t < tris.count(); ++t) {
     if ((t & 0x3FFF) == 0) throwIfCancelled(hooks);
     const double nx = tris.n[3 * t], ny = tris.n[3 * t + 1], nz = tris.n[3 * t + 2];
     if (std::fabs(nz) <= sine) continue;  // a vertical face is never the top or the bottom of a column interval
+    ++trUsed;
     const double* p = &tris.v[t * 9];
     const double minx = std::min({p[0], p[3], p[6]}), maxx = std::max({p[0], p[3], p[6]});
     const double miny = std::min({p[1], p[4], p[7]}), maxy = std::max({p[1], p[4], p[7]});
@@ -140,13 +183,14 @@ HeightFieldAttempt solveHeightField(const PullTriangles& tris, const Bounds3& do
     const bool bottom = nz < 0;
     for (int j = jLo; j <= jHi; ++j)
       for (int i = iLo; i <= iHi; ++i) {
+        ++trClips;
         poly.assignTriangle(p);
         clipEdge(poly, 0, f->xAt(i) - f->dx, true);
         clipEdge(poly, 0, f->xAt(i) + f->dx, false);
-        if (poly.size() < 3) continue;
+        if (poly.size() < 3) { ++trEmpty; continue; }
         clipEdge(poly, 1, f->yAt(j) - f->dy, true);
         clipEdge(poly, 1, f->yAt(j) + f->dy, false);
-        if (poly.size() < 3 || polygonArea(poly) < 1e-9 * f->dx * f->dy) continue;  // a touch along an edge constrains no column
+        if (poly.size() < 3 || polygonArea(poly) < 1e-9 * f->dx * f->dy) { ++trEmpty; continue; }  // a touch along an edge constrains no column
         double zExtreme = bottom ? -kInf : kInf;
         for (const P2& q : poly) {
           const double z = p[2] - (nx * (q[0] - p[0]) + ny * (q[1] - p[1])) / nz;
@@ -157,6 +201,7 @@ HeightFieldAttempt solveHeightField(const PullTriangles& tris, const Bounds3& do
       }
   }
 
+  trBounds = secondsSince(boundsStart);
   int worstI = 0, worstJ = 0;
   for (int j = 0; j <= f->ny; ++j)
     for (int i = 0; i <= f->nx; ++i) {
@@ -189,8 +234,10 @@ HeightFieldAttempt solveHeightField(const PullTriangles& tris, const Bounds3& do
   }
   const double seedValue = finite > 0 ? sum / finite : 0.5 * (tris.bounds.min.z + tris.bounds.max.z);
   for (std::size_t v = 0; v < nv; ++v) h[v] = std::clamp(seedValue, lo[v], hi[v]);
+  const auto relaxStart = TraceClock::now();
   for (int sweep = 0; sweep < 400; ++sweep) {
     if ((sweep & 15) == 0) throwIfCancelled(hooks);
+    ++trSweeps;
     double change = 0;
     for (int j = 0; j <= f->ny; ++j)
       for (int i = 0; i <= f->nx; ++i) {
@@ -207,6 +254,7 @@ HeightFieldAttempt solveHeightField(const PullTriangles& tris, const Bounds3& do
       }
     if (change < 1e-7) break;
   }
+  trRelax = secondsSince(relaxStart);
   f->h = std::move(h);
   f->hMin = *std::min_element(f->h.begin(), f->h.end());
   f->hMax = *std::max_element(f->h.begin(), f->h.end());
@@ -229,6 +277,32 @@ HeightFieldAttempt solveHeightField(const PullTriangles& tris, const Bounds3& do
 /// until the gap falls under it. A gap that does not shrink by a quarter per level is a real undercut, not a thin column, and the search stops there.
 HeightFieldAttempt solveAdaptiveHeightField(const PullTriangles& tris, const Bounds3& domain, int baseCells, int maxLevel, double sine, double thinTolMm, const MasterMoldEngineHooks& hooks, bool stallCheck) {
   HeightFieldAttempt result;
+  const auto traceStart = TraceClock::now();
+  std::uint64_t trIterations = 0, trVertexRounds = 0, trVisits = 0, trClips = 0, trSweeps = 0, trLeavesLast = 0, trLeavesMax = 0;
+  double trBounds = 0, trStructure = 0, trRelax = 0;
+  struct Flush {
+    SeamFieldTrace* t;
+    const HeightFieldAttempt& r;
+    std::uint64_t &iterations, &vertexRounds, &visits, &clips, &sweeps, &leavesLast, &leavesMax;
+    double &bounds, &structure, &relax;
+    TraceClock::time_point start;
+    ~Flush() {
+      if (!t) return;
+      ++t->adaptiveCalls;
+      if (r.badVertices > 0) ++t->adaptiveFailed;
+      t->adaptiveIterations += iterations;
+      t->adaptiveVertexRounds += vertexRounds;
+      t->adaptiveTriangleVisits += visits;
+      t->adaptiveClips += clips;
+      t->adaptiveRelaxSweeps += sweeps;
+      t->adaptiveLeavesLast += leavesLast;
+      t->adaptiveLeavesMax = std::max(t->adaptiveLeavesMax, leavesMax);
+      t->adaptiveBoundsSeconds += bounds;
+      t->adaptiveStructureSeconds += structure;
+      t->adaptiveRelaxSeconds += relax;
+      t->adaptiveSeconds += secondsSince(start);
+    }
+  } flush{gTrace, result, trIterations, trVertexRounds, trVisits, trClips, trSweeps, trLeavesLast, trLeavesMax, trBounds, trStructure, trRelax, traceStart};
   auto f = std::make_shared<HeightField>();
   const double w = domain.max.x - domain.min.x, d = domain.max.y - domain.min.y;
   const double cell = std::max(w, d) / baseCells;
@@ -281,6 +355,10 @@ HeightFieldAttempt solveAdaptiveHeightField(const PullTriangles& tris, const Bou
 
   for (int iter = 0;; ++iter) {
     throwIfCancelled(hooks);
+    const auto structureStart = TraceClock::now();
+    ++trIterations;
+    trLeavesLast = leaf.size();
+    trLeavesMax = std::max<std::uint64_t>(trLeavesMax, leaf.size());
     // vertices and triangles
     std::vector<std::pair<std::uint64_t, int>> leaves(leaf.begin(), leaf.end());
     std::sort(leaves.begin(), leaves.end());
@@ -310,8 +388,11 @@ HeightFieldAttempt solveAdaptiveHeightField(const PullTriangles& tris, const Bou
       for (std::size_t a = 0; a < ringV.size(); ++a) triIdx.insert(triIdx.end(), {centre, ringV[a], ringV[(a + 1) % ringV.size()]});
     }
 
+    trStructure += secondsSince(structureStart);
     // bounds of every column
+    const auto roundBoundsStart = TraceClock::now();
     const std::size_t nv = VX.size();
+    trVertexRounds += nv;
     lower.assign(nv, -kInf);
     upper.assign(nv, kInf);
     lowerFace.assign(nv, 0xFFFFFFFFu);
@@ -327,8 +408,10 @@ HeightFieldAttempt solveAdaptiveHeightField(const PullTriangles& tris, const Bou
           for (const std::uint32_t t : bucket[static_cast<std::size_t>(j) * static_cast<std::size_t>(f->nx) + static_cast<std::size_t>(i)]) {
             if (seen[t] == stamp) continue;
             seen[t] = stamp;
+            ++trVisits;
             const double* p = &tris.v[static_cast<std::size_t>(t) * 9];
             if (std::max({p[0], p[3], p[6]}) < px - hx || std::min({p[0], p[3], p[6]}) > px + hx || std::max({p[1], p[4], p[7]}) < py - hy || std::min({p[1], p[4], p[7]}) > py + hy) continue;
+            ++trClips;
             poly.assignTriangle(p);
             clipEdge(poly, 0, px - hx, true);
             clipEdge(poly, 0, px + hx, false);
@@ -347,6 +430,7 @@ HeightFieldAttempt solveAdaptiveHeightField(const PullTriangles& tris, const Bou
             else if (zExtreme < upper[v]) { upper[v] = zExtreme; upperFace[v] = t; }
           }
     }
+    trBounds += secondsSince(roundBoundsStart);
     double worst = 0;
     std::size_t worstVertex = 0;
     int bad = 0;
@@ -440,6 +524,7 @@ HeightFieldAttempt solveAdaptiveHeightField(const PullTriangles& tris, const Bou
   }
   const double seedValue = finite > 0 ? sum / finite : 0.5 * (tris.bounds.min.z + tris.bounds.max.z);
   for (std::size_t v = 0; v < nv; ++v) h[v] = std::clamp(seedValue, lo[v], hi[v]);
+  const auto adaptiveRelaxStart = TraceClock::now();
   std::vector<std::vector<std::uint32_t>> adj(nv);
   for (std::size_t t = 0; t + 2 < triIdx.size(); t += 3)
     for (int e = 0; e < 3; ++e) {
@@ -450,6 +535,7 @@ HeightFieldAttempt solveAdaptiveHeightField(const PullTriangles& tris, const Bou
   for (auto& a : adj) { std::sort(a.begin(), a.end()); a.erase(std::unique(a.begin(), a.end()), a.end()); }
   for (int sweep = 0; sweep < 400; ++sweep) {
     if ((sweep & 15) == 0) throwIfCancelled(hooks);
+    ++trSweeps;
     double change = 0;
     for (std::size_t v = 0; v < nv; ++v) {
       double s = 0;
@@ -460,6 +546,7 @@ HeightFieldAttempt solveAdaptiveHeightField(const PullTriangles& tris, const Bou
     }
     if (change < 1e-7) break;
   }
+  trRelax = secondsSince(adaptiveRelaxStart);
 
   f->vx.resize(nv);
   f->vy.resize(nv);
