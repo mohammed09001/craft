@@ -88,10 +88,11 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
   };
   const auto canStart = [&](double extraAfterLimitMs = 0) { return elapsed() < profile.refinementStartLimitMs + extraAfterLimitMs && remainingMs() >= profile.validationReserveMs; };
   // What the search did, phase by phase, counted as it goes and written to the log with the outcome. Counts only: the log is compared run to run and between processes, and times are in the trace.
-  int scheduleFlatBuilt = 0, scheduleFlatSkipped = 0;
+  int scheduleFlatBuilt = 0, scheduleFlatSkipped = 0, scheduleFlatRefusedEarly = 0;
   int curvedConstructed = 0, curvedAxes = 0, curvedRefinements = 0;
   const auto scheduleLine = [&] {
     std::string line = "schedule: flat construction " + std::to_string(scheduleFlatBuilt) + " built (at most " + std::to_string(profile.maxConstructedCandidates) + ")";
+    if (scheduleFlatRefusedEarly > 0) line += ", " + std::to_string(scheduleFlatRefusedEarly) + " refused before anything was cut (not counted against the cap)";
     if (scheduleFlatSkipped > 0) line += ", " + std::to_string(scheduleFlatSkipped) + " skipped as equivalent to a refused one";
     line += "; curved search " + std::to_string(curvedAxes) + " axes tried, " + std::to_string(curvedRefinements) + " refined, " + std::to_string(curvedConstructed) + " built";
     if (hooks.deadline) line += "; the last " + fmt(profile.validationReserveMs / 1000) + " s of the job's budget are kept from any new phase for building and verifying";
@@ -333,7 +334,8 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
     if (!unconfirmed && r.failure && r.failure->subcode == "sweep_interval") unconfirmed = c;
     return r;
   };
-  int constructed = 0;
+  int constructed = 0;  // candidates that were cut: the cap on these bounds the expensive work
+  int attempts = 0;     // every candidate tried, refused before the cut or not (at most 3 offsets of each of the 12 axes kept)
   std::vector<V3> withoutInlet;  // oriented axes refused for want of an inlet: that refusal does not depend on the offset, so no other offset on the same oriented axis is built
   for (const Pick& pick : order) {
     if (constructed >= profile.maxConstructedCandidates) break;
@@ -353,10 +355,18 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
       continue;
     }
     ++constructed;
-    ++scheduleFlatBuilt;
+    ++attempts;
     BuildResult built = build({axis, seam, std::max(0.0, hi - lo)});
     if (built.failure && built.failure->subcode == "no_inlet") withoutInlet.push_back(axis);
-    searchLog.push_back("built candidate " + std::to_string(constructed) + ": axis " + axisText(axis) + ", offset " + fmt(seam) + " mm, score " + fmt(cand.offsets[pick.rank].score) + " -> " +
+    // A candidate refused before anything was cut (no inlet, keys, printer volume) cost almost nothing, so it does not use up the cap that bounds the expensive builds: otherwise a body whose
+    // best-scored axes have no inlet (the sides of a flange, say) never reaches the axis whose seam works.
+    if (built.failure && (built.failure->subcode == "no_inlet" || built.failure->subcode == "printer_volume" || built.failure->subcode == "registration_keys")) {
+      --constructed;
+      ++scheduleFlatRefusedEarly;
+    } else {
+      ++scheduleFlatBuilt;
+    }
+    searchLog.push_back("built candidate " + std::to_string(attempts) + ": axis " + axisText(axis) + ", offset " + fmt(seam) + " mm, score " + fmt(cand.offsets[pick.rank].score) + " -> " +
                         (built.plan ? std::string("success") : built.failure ? std::string(masterOutcomeCodeName(built.failure->code)) + (built.failure->subcode.empty() ? "" : "/" + built.failure->subcode) + ": " + built.failure->message.substr(0, 110) : std::string("no result")));
     if (built.plan) {
       emit("finalizing", "publishing both masters");

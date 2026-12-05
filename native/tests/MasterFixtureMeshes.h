@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -155,6 +156,30 @@ inline MeshPayload threadedPrism(int sides, double radius, double height) {
   for (int i = 0; i < sides; ++i) {
     m.indices.insert(m.indices.end(), {bottomCentre, at(0, i + 1), at(0, i)});
     m.indices.insert(m.indices.end(), {topCentre, at(2, i), at(2, i + 1)});
+  }
+  return m;
+}
+
+/// Every triangle split in four by its edge midpoints, `levels` times: the same surface (the new vertices lie on the old faces), more triangles for the Booleans to work through.
+inline MeshPayload subdivided(MeshPayload m, int levels) {
+  for (int level = 0; level < levels; ++level) {
+    std::map<std::pair<std::uint32_t, std::uint32_t>, std::uint32_t> mid;
+    const auto midpoint = [&](std::uint32_t a, std::uint32_t b) {
+      const auto key = std::make_pair(std::min(a, b), std::max(a, b));
+      const auto it = mid.find(key);
+      if (it != mid.end()) return it->second;
+      const std::uint32_t id = static_cast<std::uint32_t>(m.vertexCount());
+      for (int k = 0; k < 3; ++k) m.positions.push_back(0.5 * (m.positions[3 * a + static_cast<std::size_t>(k)] + m.positions[3 * b + static_cast<std::size_t>(k)]));
+      mid[key] = id;
+      return id;
+    };
+    std::vector<std::uint32_t> next;
+    for (std::size_t t = 0; t < m.indices.size(); t += 3) {
+      const std::uint32_t a = m.indices[t], b = m.indices[t + 1], c = m.indices[t + 2];
+      const std::uint32_t ab = midpoint(a, b), bc = midpoint(b, c), ca = midpoint(c, a);
+      next.insert(next.end(), {a, ab, ca, ab, b, bc, ca, bc, c, ab, bc, ca});
+    }
+    m.indices = std::move(next);
   }
   return m;
 }
