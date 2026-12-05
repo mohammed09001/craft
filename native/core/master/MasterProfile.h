@@ -47,6 +47,7 @@ struct MasterProcessProfile {
   double provablyFreeFraction = 1e-4;       // an axis whose exact trapped mold is at most this share of the product has a seam by construction: its refinement is never abandoned
   double thinColumnToleranceMm = 0.1;       // a curved seam may leave a column unsatisfied by up to this much (it cannot follow a knife edge exactly); reported on the plan
   double refinementStartLimitMs = 70000;    // no curved-seam refinement starts after this many ms (it can take a minute or more; the application limit is 180 s)
+  double validationReserveMs = 20000;       // no refinement or new search phase starts in the last this-many ms of the job's own deadline (when it has one): what it finds must still be built and verified
   int curvedSeamRefinementLevels = 6;       // quadtree levels below the base grid where columns are thinner than the grid resolves
   int exactAxisSamples = 100;               // axes ranked by the exact trapped-mold test (a hemisphere; the three coordinate axes are added)
   int exactAxisColumns = 80;                // columns along the longest side of the footprint for that test

@@ -80,7 +80,25 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
       std::fflush(out);
     }
   } logDump{searchLog, traceOut};
+  // The job's own deadline, when it has one: time left, and whether a new phase may start. A phase that builds and verifies needs time to finish, so none starts in the last
+  // `validationReserveMs` of the budget (and none after `refinementStartLimitMs`, a limit of this planner, plus `extraAfterLimitMs` where that phase is cheap).
+  const auto remainingMs = [&]() -> double {
+    if (!hooks.deadline) return std::numeric_limits<double>::infinity();
+    return std::chrono::duration<double, std::milli>(*hooks.deadline - std::chrono::steady_clock::now()).count();
+  };
+  const auto canStart = [&](double extraAfterLimitMs = 0) { return elapsed() < profile.refinementStartLimitMs + extraAfterLimitMs && remainingMs() >= profile.validationReserveMs; };
+  // What the search did, phase by phase, counted as it goes and written to the log with the outcome. Counts only: the log is compared run to run and between processes, and times are in the trace.
+  int scheduleFlatBuilt = 0, scheduleFlatSkipped = 0;
+  int curvedConstructed = 0, curvedAxes = 0, curvedRefinements = 0;
+  const auto scheduleLine = [&] {
+    std::string line = "schedule: flat construction " + std::to_string(scheduleFlatBuilt) + " built (at most " + std::to_string(profile.maxConstructedCandidates) + ")";
+    if (scheduleFlatSkipped > 0) line += ", " + std::to_string(scheduleFlatSkipped) + " skipped as equivalent to a refused one";
+    line += "; curved search " + std::to_string(curvedAxes) + " axes tried, " + std::to_string(curvedRefinements) + " refined, " + std::to_string(curvedConstructed) + " built";
+    if (hooks.deadline) line += "; the last " + fmt(profile.validationReserveMs / 1000) + " s of the job's budget are kept from any new phase for building and verifying";
+    return line;
+  };
   const auto noted = [&](MasterMoldOutcome o) {
+    searchLog.push_back(scheduleLine());
     if (o.plan) o.plan->searchLog = searchLog;
     if (o.plan) {
       const ThinFeatures thin = findThinFeatures(payloadOf(inputSeed), kThinFeatureLimitMm);
@@ -221,6 +239,10 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
   // The input's rounding is that of the coordinates it came in with: a model planned in a frame at its centre has small coordinates now but was rounded at its true distance.
   const double planeTol = std::max(inputResolution(tris), 2e-7 * seed.coordinateScaleMm);
 
+  // A refusal that depends on the profile alone is the same for every axis and every offset, so no search can change it: the registration keys against their own draft angle.
+  if (!(profile.keyRadiusMm - (profile.keyHeightMm + profile.keyClearanceMm) * std::tan(std::clamp(profile.keyDraftDeg, 0.0, 15.0) * kPi / 180.0) > 0.5))
+    return makeMasterFailure(failureOf(MasterOutcomeCode::ConstructionFailure, MasterReleaseStage::None, "the registration keys are too tall for their draft angle and radius (a property of the process settings, the same for every axis and seam, so nothing was searched).", {}, "registration_keys"), elapsed());
+
   throwIfCancelled(hooks);
   emit("searching_release_axes", "judging every candidate release axis on every triangle");
   std::vector<AxisCandidate> candidates;
@@ -312,9 +334,9 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
     return r;
   };
   int constructed = 0;
+  std::vector<V3> withoutInlet;  // oriented axes refused for want of an inlet: that refusal does not depend on the offset, so no other offset on the same oriented axis is built
   for (const Pick& pick : order) {
     if (constructed >= profile.maxConstructedCandidates) break;
-    ++constructed;
     const SeamAxis& cand = *pick.axis;
     V3 axis = cand.axis;
     double lo = cand.lo, hi = cand.hi, mn = cand.mn, mx = cand.mx;
@@ -325,7 +347,15 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
       const double nlo = -hi, nhi = -lo, nmn = -mx, nmx = -mn;
       lo = nlo; hi = nhi; mn = nmn; mx = nmx;
     }
+    if (std::any_of(withoutInlet.begin(), withoutInlet.end(), [&](const V3& r) { return dot(r, axis) > 0.9999999; })) {
+      ++scheduleFlatSkipped;
+      searchLog.push_back("skipped candidate: axis " + axisText(axis) + ", offset " + fmt(seam) + " mm: the same axis, the same way up, was refused for want of an inlet, which does not depend on the offset");
+      continue;
+    }
+    ++constructed;
+    ++scheduleFlatBuilt;
     BuildResult built = build({axis, seam, std::max(0.0, hi - lo)});
+    if (built.failure && built.failure->subcode == "no_inlet") withoutInlet.push_back(axis);
     searchLog.push_back("built candidate " + std::to_string(constructed) + ": axis " + axisText(axis) + ", offset " + fmt(seam) + " mm, score " + fmt(cand.offsets[pick.rank].score) + " -> " +
                         (built.plan ? std::string("success") : built.failure ? std::string(masterOutcomeCodeName(built.failure->code)) + (built.failure->subcode.empty() ? "" : "/" + built.failure->subcode) + ": " + built.failure->message.substr(0, 110) : std::string("no result")));
     if (built.plan) {
@@ -348,9 +378,6 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
   // No flat seam worked. A curved seam z = h(x, y) lets both halves still slide along +-u whenever no column of the product holds mold that is trapped
   // between two of its intervals; try the axes that came closest.
   std::vector<std::string> curvedDiagnostics;
-  int curvedConstructed = 0;
-  int curvedAxes = 0;
-  int curvedRefinements = 0;
   constexpr int kMaxCurvedRefinements = 4, kCurvedRefineEvaluations = 80;
   // The axes to try: first those where a coarse voxel census says the least mold is trapped between the product and itself (best evidence a seam exists),
   // then the ones whose flat seam came closest.
@@ -429,8 +456,9 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
   }
   for (std::size_t ci = 0; ci < passAxes.size(); ++ci) {
     throwIfCancelled(hooks);
-    if (pass == 1 && elapsed() > profile.refinementStartLimitMs) {  // refining an axis and building on it can take over a minute: do not start one that would run past the limit
-      searchLog.push_back("curved seam, axis refinement stopped before " + axisText(passAxes[ci]) + ": " + fmt(elapsed() / 1000) + " s spent, no new refinement starts after " + fmt(profile.refinementStartLimitMs / 1000) + " s");
+    if (pass == 1 && !canStart()) {  // refining an axis and building on it can take over a minute: do not start one that would run past the limit
+      searchLog.push_back("curved seam, axis refinement stopped before " + axisText(passAxes[ci]) + ": " + fmt(elapsed() / 1000) + " s spent, no new refinement starts after " + fmt(profile.refinementStartLimitMs / 1000) + " s" +
+                          (hooks.deadline && remainingMs() < profile.validationReserveMs ? " or in the last " + fmt(profile.validationReserveMs / 1000) + " s of the budget (" + fmt(remainingMs() / 1000) + " s left), which a refinement needs to build and verify what it finds" : std::string()));
       break;
     }
     V3 axis = passAxes[ci];
@@ -554,7 +582,7 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
   // A body nearly symmetric about one axis with no mold trapped square to it, and still no plan: on a faceted surface of that kind a height-field seam can exist
   // only very close to particular directions square to the axis (elsewhere the silhouette climbs too steeply along the pull for it, at any grid), which neither
   // the sampled axes nor a pattern search from them reach. Sweep that ring at the coarse grid, then close in on the best two places.
-  if (curvedConstructed == 0 && elapsed() < profile.refinementStartLimitMs) {
+  if (curvedConstructed == 0 && canStart()) {
     const auto ring = symmetryRing(seed.sourceMesh.positions, profile.symmetricVarianceTolerance);
     const auto onRing = [&](double deg) {
       const double c = std::cos(deg * kPi / 180.0), s = std::sin(deg * kPi / 180.0);
@@ -633,7 +661,7 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
   // Last resort, so that nothing which succeeds without it is touched: one attempt failed only on an overlap film, and on a model far from the origin rounding
   // alone can tilt a short face that should be parallel to the pull into leaving one. Build that attempt again with such edges put exactly parallel (no vertex
   // moves by more than the input's resolution); it is verified like any other.
-  if (unconfirmed && elapsed() < profile.refinementStartLimitMs) {
+  if (unconfirmed && canStart()) {
     Candidate again = *unconfirmed;
     again.straighten = true;
     emit("choosing_seam", "rebuilding with faces parallel to the pull put exactly parallel");
@@ -650,7 +678,7 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
   // The exact evidence, once nothing else worked: the mold trapped along each of many axes measured on the real surface (a few seconds; skipped late in the budget).
   // It does not change the outcome code. The voxel census below leaks diagonally through thin walls (on the duck it said 5 mm^3 where this finds 216 mm^3 at best), so
   // this figure is the one to believe about whether any axis could work at all.
-  if (!lastFailure && elapsed() < profile.refinementStartLimitMs + 40000) {
+  if (!lastFailure && canStart(40000)) {
     try {
       const std::vector<AxisTrap> exact = rankAxesByTrappedMold(seed.sourceMesh.positions, seed.sourceMesh.indices, sampleHemisphere(profile.exactAxisSamples), profile.exactAxisColumns, hooks);
       if (!exact.empty()) {
@@ -694,7 +722,7 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
                                        diagnostics, witnessed ? "census_trapped" : "search_exhausted");
     // Nothing is trapped for the best pair of directions yet no two halves worked: the pair may need a third piece, a side core. Try that split for the pair, in
     // either order, on products small enough to shadow cheaply; say whether it holds (nothing is built from it).
-    if (coverage.ran && coverage.best.trappedMm3 <= 0.02 * coverage.moldVolumeMm3 && seed.sourceMesh.indices.size() / 3 <= 4000 && elapsed() < profile.refinementStartLimitMs &&
+    if (coverage.ran && coverage.best.trappedMm3 <= 0.02 * coverage.moldVolumeMm3 && seed.sourceMesh.indices.size() / 3 <= 4000 && canStart() &&
         std::fabs(coverage.best.first.x * coverage.best.second.x + coverage.best.first.y * coverage.best.second.y + coverage.best.first.z * coverage.best.second.z) < 0.99) {
       emit("choosing_seam", "testing a three-piece split with a side core");
       const double moldMargin = workingWallFor(profile, pullTriangles(seed.sourceMesh.positions, seed.sourceMesh.indices, frameForAxis({0, 0, 1})).bounds);
@@ -792,11 +820,13 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
       none.message = "mold is trapped for every pair of release directions sampled by the census: a witnessed obstruction under translation release (evidence at the census resolution, which leans toward 'free'; not a proof for every motion). " + none.message;
       if (std::isfinite(coverage.trappedBounds.min.x)) none.region = coverage.trappedBounds;
     }
+    searchLog.push_back(scheduleLine());
     for (const std::string& line : searchLog) none.diagnostics.push_back("search: " + line);
     return makeMasterFailure(std::move(none), elapsed());
   }
   MasterFailure f = *lastFailure;
   f.diagnostics.insert(f.diagnostics.end(), curvedDiagnostics.begin(), curvedDiagnostics.end());
+  searchLog.push_back(scheduleLine());
   for (const std::string& line : searchLog) f.diagnostics.push_back("search: " + line);
   f.diagnostics.push_back("constructed " + std::to_string(constructed) + " flat and " + std::to_string(curvedConstructed) + " curved candidate(s).");
   return makeMasterFailure(std::move(f), elapsed());
