@@ -279,9 +279,14 @@ BuildResult buildCandidateUnguarded(IMeshGeometryEngine& engine, const MasterSee
     const double keyR = profile.keyRadiusMm, keyH = profile.keyHeightMm, clr = profile.keyClearanceMm;
     if (wall < 2 * (keyR + clr) + 2) return {std::nullopt, failureOf(MasterOutcomeCode::ConstructionFailure, MasterReleaseStage::None, "the working-mold margin is too small for the registration keys.", {}, "registration_keys")};
 
+    // The checks that need only the product, the axis and the profile are made before anything is cut: a candidate refused here costs none of the Booleans below. Each is the check it always was
+    // (exact, not an estimate), only earlier, so the same candidates are refused for the same reasons.
+    const double taper = std::tan(std::clamp(profile.keyDraftDeg, 0.0, 15.0) * kPi / 180.0);  // keys and sockets taper toward the tip by the draft angle
+    if (!(keyR - (keyH + clr) * taper > 0.5))
+      return {std::nullopt, failureOf(MasterOutcomeCode::ConstructionFailure, MasterReleaseStage::None, "the registration keys are too tall for their draft angle and radius.", {}, "registration_keys")};
+
     // ---- working halves, pull frame (+Z is half A's pull) ----
     throwIfCancelled(hooks);
-    emit("building_working_halves", "building the two working-mold halves");
     const Bounds3 env = boundsFromCorners(pb.min.x - wall, pb.min.y - wall, pb.min.z - wall, pb.max.x + wall, pb.max.y + wall, pb.max.z + wall);
     const SolidPtr envBox = engine.box(env);
     // Does the master fit the printer? Known from the envelope alone, long before the Booleans: each master is the envelope plus the master wall on every side,
@@ -296,6 +301,18 @@ BuildResult buildCandidateUnguarded(IMeshGeometryEngine& engine, const MasterSee
         if (!fitsPrintBed(width, depth, height, bv))
           return {std::nullopt, failureOf(MasterOutcomeCode::ResourceLimit, MasterReleaseStage::None, std::string(name) + " does not fit the printer build volume (" + fmt(width) + " x " + fmt(depth) + " x " + fmt(height) + " mm against " + fmt(bv.x) + " x " + fmt(bv.y) + " x " + fmt(bv.z) + " mm).", {}, "printer_volume")};
     }
+
+    // Final-cast inlet, found before the halves are cut (it depends on the product and the axis alone, and a candidate with none is refused here): a vertical channel from just under the highest level of the part up through the top of half A.
+    const MeshPayload partMesh = exportMesh(engine, part, "Mesh export");
+    double apexZ = -kInf;
+    for (std::size_t i = 0; i < partMesh.vertexCount(); ++i) apexZ = std::max(apexZ, partMesh.positions[3 * i + 2]);
+    // The channel's base disc must lie wholly inside the product. Then everything directly below any point of the channel is product or channel, so the
+    // channel can never form a blind pocket that catches half A as it lifts (the master's inlet post would otherwise have an underside).
+    std::optional<Inlet> inlet = findInlet(engine, part, partMesh, apexZ, extent, sprueR, hooks);
+    if (!inlet) return {std::nullopt, failureOf(MasterOutcomeCode::ConstructionFailure, MasterReleaseStage::None, "no point near the top of the product can hold a final-cast inlet channel whose base lies wholly inside the product.", {}, "no_inlet")};
+    const double ax = inlet->x, ay = inlet->y, sprueRActual = inlet->radius;
+    const SolidPtr sprue = engine.cylinder(sprueRActual, env.max.z - inlet->baseZ + 1.0, 32, {0, 0, 1}, {ax, ay, inlet->baseZ});
+    emit("building_working_halves", "building the two working-mold halves");
 
     // A face of the product that lies ON the seam (the end face of a tapered body, the flat bottom or rim of a cup) is the one case where the Boolean kernel
     // cannot open the cavity: a half minus a part whose face is tangent to the half's own face leaves a zero-thickness membrane over the footprint (the half
@@ -371,16 +388,6 @@ BuildResult buildCandidateUnguarded(IMeshGeometryEngine& engine, const MasterSee
       wa = engine.subtract(engine.subtract(envBox, underSeam), extendedPart(onField, true));
     }
 
-    // Final-cast inlet: a vertical channel from just under the highest level of the part up through the top of half A.
-    const MeshPayload partMesh = exportMesh(engine, part, "Mesh export");
-    double apexZ = -kInf;
-    for (std::size_t i = 0; i < partMesh.vertexCount(); ++i) apexZ = std::max(apexZ, partMesh.positions[3 * i + 2]);
-    // The channel's base disc must lie wholly inside the product. Then everything directly below any point of the channel is product or channel, so the
-    // channel can never form a blind pocket that catches half A as it lifts (the master's inlet post would otherwise have an underside).
-    std::optional<Inlet> inlet = findInlet(engine, part, partMesh, apexZ, extent, sprueR, hooks);
-    if (!inlet) return {std::nullopt, failureOf(MasterOutcomeCode::ConstructionFailure, MasterReleaseStage::None, "no point near the top of the product can hold a final-cast inlet channel whose base lies wholly inside the product.", {}, "no_inlet")};
-    const double ax = inlet->x, ay = inlet->y, sprueRActual = inlet->radius;
-    const SolidPtr sprue = engine.cylinder(sprueRActual, env.max.z - inlet->baseZ + 1.0, 32, {0, 0, 1}, {ax, ay, inlet->baseZ});
 
     // Air vents: a narrow channel through half A over each other high point of the cavity, highest first. As for the inlet, the base disc lies wholly inside the
     // product, so everything under the channel is product or channel and it can hold no hook; and nothing of the product may lie above the point, so the
@@ -421,9 +428,6 @@ BuildResult buildCandidateUnguarded(IMeshGeometryEngine& engine, const MasterSee
     // by the draft angle, with the same radial clearance at every depth.
     const double inset = (wall + sideInset) / 2;  // the middle of the flange as it is at the parting face
     const V3 keyXY[3] = {{env.min.x + inset, env.min.y + inset, 0}, {env.max.x - inset, env.min.y + inset, 0}, {env.min.x + inset, env.max.y - inset, 0}};
-    const double taper = std::tan(std::clamp(profile.keyDraftDeg, 0.0, 15.0) * kPi / 180.0);
-    if (!(keyR - (keyH + clr) * taper > 0.5))
-      return {std::nullopt, failureOf(MasterOutcomeCode::ConstructionFailure, MasterReleaseStage::None, "the registration keys are too tall for their draft angle and radius.", {}, "registration_keys")};
     // A round body about a vertical axis through the (height, radius) rings, lowest first.
     const auto turned = [&](const std::vector<std::pair<double, double>>& rings, const V3& xy) {
       constexpr std::uint32_t n = 32;
