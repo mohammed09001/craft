@@ -18,6 +18,7 @@
 #include "master/MasterOrderedPartition.h"
 #include "master/MasterSeamField.h"
 #include "master/MasterSweep.h"
+#include "geometry/TriangleTree.h"
 
 using namespace craft;
 using namespace craft::fixtures;
@@ -60,7 +61,7 @@ struct Built {
   std::size_t checkerViolations = 0;  // M2: what the voxel partition made from the smooth cut still breaks
 };
 
-enum class Method { Staircase, Smooth };
+enum class Method { Staircase, Smooth, ExactStaircase };
 
 Built buildHalves(IMeshGeometryEngine& engine, const MeshPayload& product, const OrderedProblem& p, const std::vector<std::uint8_t>& labels, Method method) {
   Built out;
@@ -88,7 +89,52 @@ Built buildHalves(IMeshGeometryEngine& engine, const MeshPayload& product, const
   const SolidPtr envelope = engine.box({{g.origin[0], g.origin[1], g.origin[2]}, {g.origin[0] + nx * v, g.origin[1] + ny * v, g.origin[2] + nz * v}});
   const SolidPtr part = engine.solidFromMesh(product, 5e-7, "product");
   SolidPtr regionB;
-  if (method == Method::Staircase) {
+  if (method == Method::ExactStaircase) {
+    // M4a: the staircase of M1 with every column's height lifted to the product's front surface over that column (measured by rays down from above at 7 x 7 points of the column and at the
+    // product's vertices in it) and held under the first point the second direction cannot clear.
+    const TriangleTree<double> tree(product.positions.data(), product.indices.data(), product.indices.size() / 3);
+    std::vector<double> exactLo(c0.size(), -1e300);
+    const double top = g.origin[2] + nz * v + 1.0;
+    for (int j = 0; j < ny; ++j)
+      for (int i = 0; i < nx; ++i) {
+        double best = -1e300;
+        for (int sy = 0; sy < 7; ++sy)
+          for (int sx = 0; sx < 7; ++sx) {
+            const double x = g.origin[0] + (i + (sx + 0.5) / 7.0) * v, y = g.origin[1] + (j + (sy + 0.5) / 7.0) * v;
+            double hitZ = -1e300;
+            tree.rayCast({x, y, top}, {0, 0, -1}, 0.0, [&](std::uint32_t, double t) {
+              hitZ = top - t;
+              return false;
+            });
+            best = std::max(best, hitZ);
+          }
+        exactLo[col(i, j)] = best;
+      }
+    for (std::size_t k = 0; k < product.vertexCount(); ++k) {
+      const int i = static_cast<int>(std::floor((product.positions[3 * k] - g.origin[0]) / v)), j = static_cast<int>(std::floor((product.positions[3 * k + 1] - g.origin[1]) / v));
+      if (i >= 0 && j >= 0 && i < nx && j < ny) exactLo[col(i, j)] = std::max(exactLo[col(i, j)], product.positions[3 * k + 2]);
+    }
+    std::vector<SolidPtr> boxes;
+    std::vector<double> heights;
+    for (int j = 0; j < ny; ++j)
+      for (int i = 0; i < nx; ++i) {
+        double c = z0 + c0[col(i, j)] * v;
+        const double lowest = exactLo[col(i, j)] > -1e299 ? exactLo[col(i, j)] + 1e-3 : -1e300, highest = z0 + hi[col(i, j)] * v;
+        if (lowest > highest) ++out.conflicts;
+        c = std::max(c, lowest);
+        if (lowest <= highest) c = std::min(c, std::max(highest, lowest));
+        if (c <= z0 + 1e-6) continue;
+        heights.push_back(c);
+        boxes.push_back(engine.box({{g.origin[0] + i * v, g.origin[1] + j * v, z0}, {g.origin[0] + (i + 1) * v, g.origin[1] + (j + 1) * v, std::min(c, g.origin[2] + nz * v)}}));
+      }
+    std::sort(heights.begin(), heights.end());
+    out.steps = static_cast<int>(std::unique(heights.begin(), heights.end()) - heights.begin());
+    if (boxes.empty()) {
+      out.why = "no B";
+      return out;
+    }
+    regionB = engine.unionOf(boxes);
+  } else if (method == Method::Staircase) {
     std::vector<SolidPtr> boxes;
     std::vector<double> heights;
     for (int j = 0; j < ny; ++j)
@@ -212,7 +258,7 @@ class TstMasterOrderedBuild : public QObject {
     const OrderedResult r = searchOrderedPartition(p);
     QVERIFY2(r.verdict == OrderedVerdict::Feasible, r.reason.c_str());
     const Built built = buildHalves(*engine_, product, p, r.labels, method);
-    const char* label = method == Method::Staircase ? "M1 staircase" : "M2 smooth   ";
+    const char* label = method == Method::Staircase ? "M1 staircase" : method == Method::Smooth ? "M2 smooth   " : "M4a exact   ";
     if (!built.built) {
       qInfo("%-24s %s not built: %s", name, label, built.why.c_str());
       QVERIFY(!expectFeasible);
@@ -228,7 +274,7 @@ class TstMasterOrderedBuild : public QObject {
     const double bOverlap = sweepOverlap(engine_->solidFromMesh(bTurned, 5e-7, "B turned"), bTurned, 1, {&pTurned});
     qInfo("%-24s bridge %d %s %6.0f ms; A: %zu triangles, %d body(ies), closed %s; B: %zu triangles, %d body(ies), closed %s; volumes add to %.3f of the envelope; A sweep overlap %.4f mm^3, B sweep overlap %.4f mm^3; cut: %d %s%s",
           name, 2 * thickness + 1, label, built.ms, built.a.triangleCount(), fa.componentCount, fa.watertight && fa.manifold ? "yes" : "NO", built.b.triangleCount(), fb.componentCount, fb.watertight && fb.manifold ? "yes" : "NO", sum / envelopeVolume,
-          aOverlap, bOverlap, built.steps, method == Method::Staircase ? "distinct heights" : "vertices", method == Method::Smooth ? (", " + std::to_string(built.conflicts) + " conflict(s), the voxel check on it: " + std::to_string(built.checkerViolations) + " violation(s)").c_str() : "");
+          aOverlap, bOverlap, built.steps, method == Method::Smooth ? "vertices" : "distinct heights", method == Method::Smooth ? (", " + std::to_string(built.conflicts) + " conflict(s), the voxel check on it: " + std::to_string(built.checkerViolations) + " violation(s)").c_str() : "");
     QVERIFY(std::fabs(sum / envelopeVolume - 1.0) < 1e-3);
     if (fb.componentCount > 1) {
       std::string sizes;
@@ -263,6 +309,13 @@ class TstMasterOrderedBuild : public QObject {
     evaluate("cylinder, +z then -z", cylinder(15, 40, 48), {0, 0, -1}, Method::Smooth, true);
     // (a sphere is not built: its voxel model has 10 mold voxels that the exact rays call blocked both ways, a disagreement between the voxel solid and the rays at the surface, so the partition
     // search itself says "trapped" there)
+  }
+
+  void anExactStaircaseIsTriedToo() {
+    evaluate("holes +z and +y", blockWithHoles(false, true, true), {0, 1, 0}, Method::ExactStaircase, true);
+    evaluate("holes +z and +x", blockWithHoles(true, false, true), {1, 0, 0}, Method::ExactStaircase, true);
+    evaluate("box, +z then -z", box(30, 20, 40), {0, 0, -1}, Method::ExactStaircase, true);
+    evaluate("cylinder, +z then -z", cylinder(15, 40, 48), {0, 0, -1}, Method::ExactStaircase, true);
   }
 };
 
