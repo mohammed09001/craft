@@ -1,6 +1,7 @@
 #include "master/MasterCoverage.h"
 
 #include "master/MasterVoxels.h"
+#include "master/MasterEngine.h"
 
 #include <algorithm>
 #include <array>
@@ -35,12 +36,35 @@ CoverageAnalysis analyzeTwoDirectionCoverage(const std::vector<float>& positions
       b.min[a] = std::min(b.min[a], static_cast<double>(positions[i + static_cast<std::size_t>(a)]));
       b.max[a] = std::max(b.max[a], static_cast<double>(positions[i + static_cast<std::size_t>(a)]));
     }
-  Grid g;
-  const double longest = std::max({b.max.x - b.min.x, b.max.y - b.min.y, b.max.z - b.min.z}) + 2 * margin;
-  g.voxel = longest / resolution;
-  for (int a = 0; a < 3; ++a) {
-    g.origin[a] = b.min[a] - margin;
-    g.n[a] = std::max(1, static_cast<int>(std::ceil((b.max[a] - b.min[a] + 2 * margin) / g.voxel)));
+  // The grid for a given number of voxels along the longest side, and what the census holds at once on it: one bit mask of the grid for each direction, the solid and mold maps, and a sweep's
+  // working map for each thread. (A census at 128 holds about 36 MiB for 102 directions, 75 MiB at 160; the masks grow with the cube of the grid and the number of directions.)
+  const int halfDirections = std::max(2, directions / 2);
+  const std::uint64_t directionCount = static_cast<std::uint64_t>(2 * halfDirections + 6);
+  const auto gridFor = [&](int res) {
+    Grid grid;
+    const double longest = std::max({b.max.x - b.min.x, b.max.y - b.min.y, b.max.z - b.min.z}) + 2 * margin;
+    grid.voxel = longest / res;
+    for (int a = 0; a < 3; ++a) {
+      grid.origin[a] = b.min[a] - margin;
+      grid.n[a] = std::max(1, static_cast<int>(std::ceil((b.max[a] - b.min[a] + 2 * margin) / grid.voxel)));
+    }
+    return grid;
+  };
+  const auto bytesFor = [&](const Grid& grid) { return directionCount * ((grid.count() + 63) / 64) * 8 + 8 * static_cast<std::uint64_t>(grid.count()); };
+  Grid g = gridFor(resolution);
+  // Within a memory budget the census is made on a coarser grid rather than not at all: the job's limit, less what the process already holds, bounds what it may take (four fifths of it).
+  // The verdicts were the same from a grid of 64 to one of 160 on the shapes of `tst_master_census_scaling`, so a coarser census says what the finer one does, with a larger voxel.
+  if (hooks.memoryLimitBytes > 0) {
+    const std::uint64_t held = processPrivateBytes();
+    if (held > 0 && held < hooks.memoryLimitBytes) {
+      const std::uint64_t allowed = (hooks.memoryLimitBytes - held) / 5 * 4;
+      int reduced = resolution;
+      while (bytesFor(g) > allowed && reduced > 48) {
+        reduced = std::max(48, reduced * 3 / 4);
+        g = gridFor(reduced);
+      }
+      if (reduced != resolution) out.note = "the census was made on a grid of " + std::to_string(reduced) + " voxels along the longest side instead of " + std::to_string(resolution) + ", to stay within the job's memory limit";
+    }
   }
   out.voxelMm = g.voxel;
 

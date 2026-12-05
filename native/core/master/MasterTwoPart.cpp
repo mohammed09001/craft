@@ -701,6 +701,7 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
       if (std::string(error.code()) == "cancelled") throw;
     }
   }
+  if (coverage.ran && !coverage.note.empty()) searchLog.push_back(coverage.note);
   // What the census says about the part as a whole, whatever the seam search found: it separates a witnessed obstruction from a search that was too narrow.
   if (coverage.ran) {
     char buf[1100];
