@@ -321,7 +321,7 @@ BuildResult buildCandidateUnguarded(IMeshGeometryEngine& engine, const MasterSee
     // look down) is extended downward for the upper half, one below it (faces look up) upward for the lower. The seam never passes a face on that side, so the
     // extension takes no mold from the half it is subtracted from.
     const auto extendedPart = [&](const std::function<bool(const V3&)>& onSeam, bool lookingDown) {
-      std::vector<SolidPtr> extension;
+      std::vector<std::array<V3, 3>> faces;
       for (std::size_t t = 0; t < pullMesh.triangleCount(); ++t) {
         V3 p[3];
         for (int k = 0; k < 3; ++k) {
@@ -333,8 +333,12 @@ BuildResult buildCandidateUnguarded(IMeshGeometryEngine& engine, const MasterSee
         // Only a face square to the pull can lie on the seam over an area.
         if (std::max({p[0][2], p[1][2], p[2][2]}) - std::min({p[0][2], p[1][2], p[2][2]}) > reachMm) continue;
         if (!curved && !(onSeam(p[0]) && onSeam(p[1]) && onSeam(p[2]))) continue;
-        extension.push_back(engine.solidFromMesh(prismMesh(p[0], p[1], p[2], {0, 0, lookingDown ? -wall : wall}), toleranceMm, "Seam extension"));
+        faces.push_back({p[0], p[1], p[2]});
       }
+      // The faces that share an edge are one patch of the seam, and each patch is extended as ONE solid (an import and a place in the union for each patch, not for each triangle: the end
+      // face of a tapered body is fifty of them): the same solid as the union of the separate prisms, without the walls between them for the union to dissolve.
+      std::vector<SolidPtr> extension;
+      for (const MeshPayload& prism : patchPrismMeshes(faces, {0, 0, lookingDown ? -wall : wall})) extension.push_back(engine.solidFromMesh(prism, toleranceMm, "Seam extension"));
       if (extension.empty()) return part;
       extension.push_back(part);
       return engine.unionOf(extension);

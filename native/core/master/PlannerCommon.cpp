@@ -138,6 +138,80 @@ MeshPayload prismMesh(const V3& a, const V3& b, const V3& c, const V3& shift) {
   return m;
 }
 
+std::vector<MeshPayload> patchPrismMeshes(const std::vector<std::array<V3, 3>>& faces, const V3& shift) {
+  std::vector<MeshPayload> out;
+  if (faces.empty()) return out;
+  using Key = std::tuple<double, double, double>;
+  std::map<Key, std::uint32_t> ids;
+  std::vector<V3> points;
+  const auto idOf = [&](const V3& p) {
+    const auto [it, inserted] = ids.emplace(Key{p[0], p[1], p[2]}, static_cast<std::uint32_t>(points.size()));
+    if (inserted) points.push_back(p);
+    return it->second;
+  };
+  std::vector<std::array<std::uint32_t, 3>> tri(faces.size());
+  for (std::size_t f = 0; f < faces.size(); ++f) tri[f] = {idOf(faces[f][0]), idOf(faces[f][1]), idOf(faces[f][2])};
+  // patches: faces joined across a shared edge
+  std::vector<std::size_t> parent(faces.size());
+  for (std::size_t f = 0; f < parent.size(); ++f) parent[f] = f;
+  const std::function<std::size_t(std::size_t)> find = [&](std::size_t x) { return parent[x] == x ? x : parent[x] = find(parent[x]); };
+  std::map<std::pair<std::uint32_t, std::uint32_t>, std::size_t> firstOnEdge;
+  for (std::size_t f = 0; f < tri.size(); ++f)
+    for (int e = 0; e < 3; ++e) {
+      const std::uint32_t u = tri[f][static_cast<std::size_t>(e)], v = tri[f][static_cast<std::size_t>((e + 1) % 3)];
+      const auto [it, inserted] = firstOnEdge.emplace(std::make_pair(std::min(u, v), std::max(u, v)), f);
+      if (!inserted) parent[find(f)] = find(it->second);
+    }
+  std::map<std::size_t, std::vector<std::size_t>> patches;
+  for (std::size_t f = 0; f < tri.size(); ++f) patches[find(f)].push_back(f);
+  for (const auto& [root, members] : patches) {
+    // the directed edges of the patch: an edge used twice the same way or by more than two faces is not a patch of one orientation
+    std::map<std::pair<std::uint32_t, std::uint32_t>, int> directed;
+    bool ok = true;
+    for (const std::size_t f : members)
+      for (int e = 0; e < 3; ++e) {
+        const std::uint32_t u = tri[f][static_cast<std::size_t>(e)], v = tri[f][static_cast<std::size_t>((e + 1) % 3)];
+        if (++directed[{u, v}] > 1) ok = false;
+      }
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> boundary;
+    std::map<std::uint32_t, int> boundaryDegree;
+    if (ok)
+      for (const auto& [edge, count] : directed)
+        if (directed.find({edge.second, edge.first}) == directed.end()) {
+          boundary.push_back(edge);
+          ++boundaryDegree[edge.first];
+          ++boundaryDegree[edge.second];
+        }
+    for (const auto& [vertex, degree] : boundaryDegree)
+      if (degree != 2) ok = false;  // a vertex where two loops of the boundary touch: the walls would share an edge
+    if (!ok || boundary.empty()) {
+      for (const std::size_t f : members) out.push_back(prismMesh(faces[f][0], faces[f][1], faces[f][2], shift));
+      continue;
+    }
+    std::map<std::uint32_t, std::uint32_t> local;
+    MeshPayload m;
+    std::vector<std::uint32_t> order;
+    for (const std::size_t f : members)
+      for (const std::uint32_t id : tri[f])
+        if (local.emplace(id, static_cast<std::uint32_t>(order.size())).second) order.push_back(id);
+    const std::uint32_t n = static_cast<std::uint32_t>(order.size());
+    for (const std::uint32_t id : order) m.positions.insert(m.positions.end(), points[id].begin(), points[id].end());
+    for (const std::uint32_t id : order) m.positions.insert(m.positions.end(), {points[id][0] + shift[0], points[id][1] + shift[1], points[id][2] + shift[2]});
+    for (const std::size_t f : members) {
+      const std::uint32_t a = local[tri[f][0]], b = local[tri[f][1]], c = local[tri[f][2]];
+      m.indices.insert(m.indices.end(), {a, b, c, a + n, c + n, b + n});  // the faces, and the same faces shifted and turned over
+    }
+    for (const auto& [u, v] : boundary) {
+      const std::uint32_t a = local[u], b = local[v];
+      m.indices.insert(m.indices.end(), {a, a + n, b + n, a, b + n, b});  // a wall along each boundary edge
+    }
+    if (analyzeSolidBody(m).volumeMm3 < 0)
+      for (std::size_t i = 0; i < m.indices.size(); i += 3) std::swap(m.indices[i + 1], m.indices[i + 2]);
+    out.push_back(std::move(m));
+  }
+  return out;
+}
+
 MasterFailure failureOf(MasterOutcomeCode code, MasterReleaseStage stage, std::string message, std::vector<std::string> diagnostics, std::string subcode) {
   MasterFailure f;
   f.code = code;

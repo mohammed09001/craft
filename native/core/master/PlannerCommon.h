@@ -66,6 +66,11 @@ TriSet buildTriSet(const std::vector<float>& positions, const std::vector<std::u
 double inputResolution(const TriSet& t);
 double meshArea(const MeshPayload& m);
 MeshPayload prismMesh(const V3& a, const V3& b, const V3& c, const V3& shift);
+/// The prisms of a set of faces extruded by one `shift`, with the faces that share an edge made into ONE solid each (step 060): the faces are joined into edge-connected patches, and each patch is
+/// extruded as a whole: its faces below, the same faces shifted above, a wall along its boundary. For faces that project one to one along the shift (the faces of a seam plane, the faces
+/// on a height field) this is the union of their separate prisms, without the shared walls that the union would have to dissolve (and without a solid, an import and a Boolean for each face).
+/// A patch the single solid cannot represent safely (a vertex shared by two boundary loops, an edge used by more than two faces or twice the same way) is returned as its separate prisms.
+std::vector<MeshPayload> patchPrismMeshes(const std::vector<std::array<V3, 3>>& faces, const V3& shift);
 MasterFailure failureOf(MasterOutcomeCode code, MasterReleaseStage stage, std::string message, std::vector<std::string> diagnostics = {}, std::string subcode = {});
 std::string fmt(double v);
 MeshPayload cleanMesh(const MeshPayload& in);
