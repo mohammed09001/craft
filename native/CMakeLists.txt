@@ -132,6 +132,8 @@ add_library(craft_mold STATIC
   core/master/MasterOrderedPartition.h
   core/master/MasterPartition.cpp
   core/master/MasterPourOrientation.cpp
+  core/master/MasterPrintability.cpp
+  core/master/MasterPrintability.h
   core/master/MasterPourOrientation.h
   core/master/MasterPartition.h
   core/master/MasterEngine.h

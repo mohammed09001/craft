@@ -37,6 +37,7 @@
 #include "master/MasterSeamField.h"
 #include "master/MasterContext.h"
 #include "master/MasterPourOrientation.h"
+#include "master/MasterPrintability.h"
 #include "master/PlannerCommon.h"
 
 namespace craft {
@@ -104,6 +105,15 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
     searchLog.push_back(scheduleLine());
     // How each master could be poured, on its own (step 054): the orientations in which the working half has no undercut, and how tall the master would stand. Analysis for the log; the masters
     // are poured along each half's own release direction, which the sweeps of the build verified.
+    // And what the finished masters are as things to print (step 066): the documented criteria measured on the meshes themselves. A criterion that is not met is a warning on the plan.
+    if (o.plan) {
+      for (const MasterTool& tool : o.plan->masters) {
+        const PrintabilityReport report = checkPrintability(tool, inputSeed.printerBuildVolume);
+        searchLog.push_back("printability, " + tool.name + ": " + report.summary());
+        for (const PrintCriterion& c : report.criteria)
+          if (!c.met) o.plan->warnings.push_back(tool.name + ": the printability criterion '" + c.name + "' is not met on the finished mesh (" + std::to_string(c.measured) + " against " + std::to_string(c.limit) + (c.note.empty() ? "" : "; " + c.note) + ").");
+      }
+    }
     if (o.plan) {
       try {
         for (const VirtualWorkingHalf& half : o.plan->halves)
