@@ -86,6 +86,7 @@ craft_add_test(tst_master_traps SOURCES tst_master_traps.cpp LIBS craft_mold cra
 craft_add_test(tst_master_independent_directions SOURCES tst_master_independent_directions.cpp LIBS craft_mold craft_mesh_manifold Qt6::Core)
 craft_add_test(tst_master_ordered_partition SOURCES tst_master_ordered_partition.cpp LIBS craft_mold craft_mesh_manifold Qt6::Core)
 craft_add_test(tst_master_ordered_build SOURCES tst_master_ordered_build.cpp LIBS craft_mold craft_mesh_manifold Qt6::Core)
+craft_add_test(tst_master_pour_orientation SOURCES tst_master_pour_orientation.cpp LIBS craft_mold craft_mesh_manifold Qt6::Core)
 craft_add_test(tst_master_offsets SOURCES tst_master_offsets.cpp LIBS craft_mold craft_mesh_manifold Qt6::Core)
 craft_add_test(tst_master_directions SOURCES tst_master_directions.cpp LIBS craft_mold craft_mesh_manifold Qt6::Core)
 craft_add_test(tst_master_readback SOURCES tst_master_readback.cpp LIBS craft_mold craft_mesh_manifold Qt6::Core)

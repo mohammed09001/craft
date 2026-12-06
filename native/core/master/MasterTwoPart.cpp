@@ -36,6 +36,7 @@
 #include "master/MasterPreparation.h"
 #include "master/MasterSeamField.h"
 #include "master/MasterContext.h"
+#include "master/MasterPourOrientation.h"
 #include "master/PlannerCommon.h"
 
 namespace craft {
@@ -101,6 +102,16 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
   };
   const auto noted = [&](MasterMoldOutcome o) {
     searchLog.push_back(scheduleLine());
+    // How each master could be poured, on its own (step 054): the orientations in which the working half has no undercut, and how tall the master would stand. Analysis for the log; the masters
+    // are poured along each half's own release direction, which the sweeps of the build verified.
+    if (o.plan) {
+      try {
+        for (const VirtualWorkingHalf& half : o.plan->halves)
+          if (half.mesh.triangleCount() <= 150000) searchLog.push_back(describePourOptions(half.name, analyzePourOptions(half.mesh, half.releaseDirection, 120, profile.thinColumnToleranceMm, hooks)));
+      } catch (const CodedError& error) {
+        if (isJobStop(error)) throw;
+      }
+    }
     if (o.plan) o.plan->searchLog = searchLog;
     if (o.plan) {
       const ThinFeatures thin = findThinFeatures(payloadOf(inputSeed), kThinFeatureLimitMm);
