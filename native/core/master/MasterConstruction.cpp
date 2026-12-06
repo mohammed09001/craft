@@ -370,10 +370,12 @@ BuildResult buildCandidateUnguarded(IMeshGeometryEngine& engine, const MasterSee
     };
 
     SolidPtr wa, wb;
+    double domainsMm3 = 0;  // the volume of the two domains of the envelope together (D_A + D_B), by what they are made of
     if (!curved) {
       const SolidPtr halfBoxA = sideInset > 0 ? drafted({{c, sideInset}, {env.max.z, 0}}) : engine.box(boundsFromCorners(env.min.x, env.min.y, c, env.max.x, env.max.y, env.max.z));
       const SolidPtr halfBoxB = sideInset > 0 ? drafted({{env.min.z, 0}, {c, sideInset}}) : engine.box(boundsFromCorners(env.min.x, env.min.y, env.min.z, env.max.x, env.max.y, c));
       const auto onPlane = [&](const V3& p) { return p[2] == c; };
+      domainsMm3 = halfBoxA->volume() + halfBoxB->volume();
       wa = engine.subtract(halfBoxA, extendedPart(onPlane, true));
       wb = engine.subtract(halfBoxB, extendedPart(onPlane, false));
     } else {
@@ -389,6 +391,7 @@ BuildResult buildCandidateUnguarded(IMeshGeometryEngine& engine, const MasterSee
         const auto [lowest, highest] = heightRange(field, p[0], p[1], 0.0);
         return p[2] >= lowest - kSeamTouchMm && p[2] <= highest + kSeamTouchMm;
       };
+      domainsMm3 = envBox->volume();  // D_B = the body under the seam, D_A = the envelope without it: together the envelope
       wb = engine.subtract(underSeam, extendedPart(onField, false));
       wa = engine.subtract(engine.subtract(envBox, underSeam), extendedPart(onField, true));
     }
@@ -473,6 +476,21 @@ BuildResult buildCandidateUnguarded(IMeshGeometryEngine& engine, const MasterSee
     wb = engine.unionOf({wb, pinUp});
     if (wa->isEmpty() || wb->isEmpty() || !wa->isValid() || !wb->isValid())
       return {std::nullopt, failureOf(MasterOutcomeCode::ConstructionFailure, MasterReleaseStage::None, "the working-mold Boolean construction produced an empty or invalid half.", {}, "kernel")};
+
+    // Step 061: the halves are W_i = D_i - (the product extended along the release) from two domains that together are the envelope, and that is checked before the halves are inverted:
+    // what the envelope holds beyond the two halves (the cavity, the inlet and the vents) is at least the product, less the volume of the three keys that were added to the halves. A half that
+    // holds part of the product, or two halves that overlap, leave less than that. This is a bound from volumes the halves already have; the Booleans of a pairwise test (the halves with each
+    // other, each with the product) were tried and left out: forcing them before the keys and the inversion costs a dense curved plan enough kernel time to miss the sweep's 60 s guard
+    // (`knife-edge lens, wavy underside #1`, 250 s to a plan, then a stall in each of five runs), so it is not a test the planner can afford on those.
+    {
+      const double productMm3 = part->volume();
+      const double cavityMm3 = domainsMm3 - wa->volume() - wb->volume();
+      const double keyMm3 = 3 * kPi * (keyR + clr) * (keyR + clr) * (keyH + clr + (curved ? keyZ[0].second - keyZ[0].first + keyZ[1].second - keyZ[1].first + keyZ[2].second - keyZ[2].first : 0.0) + 0.6);
+      const double slack = std::max(kLostFeatureMm3, 1e-4 * productMm3);
+      if (cavityMm3 < productMm3 - keyMm3 - slack)
+        return {std::nullopt, failureOf(MasterOutcomeCode::ConstructionFailure, MasterReleaseStage::None,
+                                        "the halves are not complementary: what the envelope holds beyond them (" + fmt(cavityMm3) + " mm^3) is less than the product (" + fmt(productMm3) + " mm^3) by more than the keys explain (" + fmt(keyMm3) + " mm^3).", {}, "partition")};
+    }
 
     int slivers = 0;
     double sliverVolume = 0;
