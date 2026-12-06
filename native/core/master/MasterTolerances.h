@@ -1,5 +1,7 @@
 #pragma once
 
+#include <array>
+
 // The planner's fixed limits that are not user settings, in one place and by what they are. Process settings a user could change (clearances, walls, draft,
 // seam tolerances) are fields of MasterProcessProfile; tolerances that follow the coordinates' size come from geometry/GeometryTolerance and inputResolution.
 
@@ -45,6 +47,14 @@ inline constexpr double kPreflightResolutionShareOfTriangle = 5e-3;
 
 // --- print constraints -----------------------------------------------------------------------------------------------------------------------
 inline constexpr double kThinFeatureLimitMm = 1.2;  // about three nozzle widths of a filament printer
+
+// The final-cast inlet (step 062): a vertical channel from inside the product up through the top of half A. Its size is a manufacturing constraint of pouring, not a property of any shape: the
+// mold-making material has to run through it, so it is as wide as the product allows up to a maximum, and never narrower than a channel that a few nozzle widths of printed wall can bound.
+inline constexpr double kInletRadiusShareOfExtent = 0.04;   // the default radius is this share of the product's largest extent ...
+inline constexpr double kInletRadiusMinMm = 3.0;            // ... never under this (a thinner channel does not fill) ...
+inline constexpr double kInletRadiusMaxMm = 8.0;            // ... never over this (a wider one costs mold and a bigger plug on the master)
+inline constexpr double kInletSmallestRadiusMm = 1.2;       // where the default does not fit, the radius is tried at 0.6 and 0.35 of it, and never below this (about three nozzle widths across)
+inline constexpr std::array<double, 3> kInletRadiusTries{1.0, 0.6, 0.35};
 
 // --- computation -----------------------------------------------------------------------------------------------------------------------------
 /// A model centred farther from the origin than this is planned in a frame at its centre (float32 spacing grows with the coordinates).

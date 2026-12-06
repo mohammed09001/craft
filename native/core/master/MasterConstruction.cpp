@@ -28,6 +28,7 @@
 #include "master/MasterCoverage.h"
 #include "master/MasterGuard.h"
 #include "master/MasterPlanning.h"
+#include "master/MasterTolerances.h"
 #include "master/MasterReadBack.h"
 #include "master/MasterSplit.h"
 #include "master/MeshRepair.h"
@@ -181,8 +182,8 @@ std::optional<Inlet> findInlet(IMeshGeometryEngine& engine, const SolidPtr& part
         const std::size_t stride = std::max<std::size_t>(1, nearTop.size() / want);
         for (std::size_t i = 0; i < nearTop.size() && spots.size() < 12 + want; i += stride) spots.push_back(nearTop[i]);
       }
-      for (const double scaleR : {1.0, 0.6, 0.35}) {
-        const double r = std::max(1.2, sprueR * scaleR);
+      for (const double scaleR : kInletRadiusTries) {
+        const double r = std::max(kInletSmallestRadiusMm, sprueR * scaleR);
         for (const double depthR : {0.5, 1.0, 2.0}) {
           for (const auto& [x, y] : spots) {
             throwIfCancelled(hooks);
@@ -275,7 +276,7 @@ BuildResult buildCandidateUnguarded(IMeshGeometryEngine& engine, const MasterSee
     const double c = curved ? cand.field->hMean : cand.seamMm;
     const double hLo = curved ? cand.field->hMin : c, hHi = curved ? cand.field->hMax : c;
     const double wall = workingWallFor(profile, pb);
-    const double sprueR = profile.sprueRadiusMm.value_or(std::clamp(0.04 * extent, 3.0, 8.0));
+    const double sprueR = profile.sprueRadiusMm.value_or(std::clamp(kInletRadiusShareOfExtent * extent, kInletRadiusMinMm, kInletRadiusMaxMm));
     const double keyR = profile.keyRadiusMm, keyH = profile.keyHeightMm, clr = profile.keyClearanceMm;
     if (wall < 2 * (keyR + clr) + 2) return {std::nullopt, failureOf(MasterOutcomeCode::ConstructionFailure, MasterReleaseStage::None, "the working-mold margin is too small for the registration keys.", {}, "registration_keys")};
 
@@ -1091,7 +1092,7 @@ BuildResult buildThreePieceUnguarded(IMeshGeometryEngine& engine, const MasterSe
     const double extent = std::max({pb.max.x - pb.min.x, pb.max.y - pb.min.y, pb.max.z - pb.min.z});
     const double wall = workingWallFor(profile, pb);
     const double mw = profile.masterWallMm, free = profile.freeboardMm, baseT = profile.masterBaseMm;
-    const double sprueR = profile.sprueRadiusMm.value_or(std::clamp(0.04 * extent, 3.0, 8.0));
+    const double sprueR = profile.sprueRadiusMm.value_or(std::clamp(kInletRadiusShareOfExtent * extent, kInletRadiusMinMm, kInletRadiusMaxMm));
     const Bounds3 env = boundsFromCorners(pb.min.x - wall, pb.min.y - wall, pb.min.z - wall, pb.max.x + wall, pb.max.y + wall, pb.max.z + wall);
     const SolidPtr envBox = engine.box(env);
     const MeshPayload partMesh = exportMesh(engine, part, "Mesh export");
