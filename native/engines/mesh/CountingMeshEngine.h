@@ -10,6 +10,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -39,6 +40,29 @@ class EngineCountTable {
     stage_ = stage;
   }
   void setLargeThreshold(std::uint64_t triangles) { large_.store(triangles); }
+  /// Notes an import of a mesh with this fingerprint; true when the same mesh (same coordinates, same triangles) was imported before in this table (a repeat: the work a cache of source solids would spare).
+  bool noteImport(std::uint64_t fingerprint, std::uint64_t nanos, std::uint64_t triangles) {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    const bool repeat = !imported_.insert(fingerprint).second;
+    if (repeat) {
+      ++repeatedImports_;
+      if (large_.load() > 0 && triangles >= large_.load()) ++repeatStages_[stage_];
+      repeatedImportNanos_ += nanos;
+      repeatedImportTriangles_ += triangles;
+      if (large_.load() > 0 && triangles >= large_.load()) {
+        ++repeatedLargeImports_;
+        repeatedLargeImportNanos_ += nanos;
+      }
+    }
+    return repeat;
+  }
+  std::uint64_t repeatedImports() const { const std::lock_guard<std::mutex> lock(mutex_); return repeatedImports_; }
+  double repeatedImportSeconds() const { const std::lock_guard<std::mutex> lock(mutex_); return static_cast<double>(repeatedImportNanos_) * 1e-9; }
+  /// The stages in which imports of the product's size or more repeated an earlier one, with how many.
+  std::map<std::string, std::uint64_t> repeatStages() const { const std::lock_guard<std::mutex> lock(mutex_); return repeatStages_; }
+  std::uint64_t repeatedLargeImports() const { const std::lock_guard<std::mutex> lock(mutex_); return repeatedLargeImports_; }
+  double repeatedLargeImportSeconds() const { const std::lock_guard<std::mutex> lock(mutex_); return static_cast<double>(repeatedLargeImportNanos_) * 1e-9; }
+  std::uint64_t repeatedImportTriangles() const { const std::lock_guard<std::mutex> lock(mutex_); return repeatedImportTriangles_; }
   void add(EngineOp op, std::uint64_t nanos, std::uint64_t in, std::uint64_t out) {
     const std::lock_guard<std::mutex> lock(mutex_);
     EngineOpCount& c = rows_[stage_][static_cast<std::size_t>(op)];
@@ -56,12 +80,18 @@ class EngineCountTable {
   void clear() {
     const std::lock_guard<std::mutex> lock(mutex_);
     rows_.clear();
+    imported_.clear();
+    repeatStages_.clear();
+    repeatedImports_ = repeatedImportNanos_ = repeatedImportTriangles_ = repeatedLargeImports_ = repeatedLargeImportNanos_ = 0;
   }
 
  private:
   mutable std::mutex mutex_;
   std::string stage_ = "(none)";
   std::atomic<std::uint64_t> large_{0};
+  std::set<std::uint64_t> imported_;
+  std::map<std::string, std::uint64_t> repeatStages_;
+  std::uint64_t repeatedImports_ = 0, repeatedImportNanos_ = 0, repeatedImportTriangles_ = 0, repeatedLargeImports_ = 0, repeatedLargeImportNanos_ = 0;
   std::map<std::string, std::array<EngineOpCount, static_cast<std::size_t>(EngineOp::kCount)>> rows_;
 };
 
@@ -80,7 +110,19 @@ class CountingMeshEngine final : public IMeshGeometryEngine {
     return copy ? std::make_unique<CountingMeshEngine>(std::move(copy), table_) : nullptr;
   }
   SolidPtr solidFromMesh(const MeshPayload& mesh, double tolerance, const std::string& operation) override {
-    return timed(EngineOp::SolidFromMesh, mesh.triangleCount(), [&] { return inner_->solidFromMesh(mesh, tolerance, operation); });
+    const auto t0 = std::chrono::steady_clock::now();
+    SolidPtr result = timed(EngineOp::SolidFromMesh, mesh.triangleCount(), [&] { return inner_->solidFromMesh(mesh, tolerance, operation); });
+    // a fingerprint of what was imported (coordinates, triangles, tolerance): FNV-1a over their bytes
+    std::uint64_t h = 1469598103934665603ull;
+    const auto mix = [&h](const void* data, std::size_t bytes) {
+      const auto* p = static_cast<const unsigned char*>(data);
+      for (std::size_t i = 0; i < bytes; ++i) h = (h ^ p[i]) * 1099511628211ull;
+    };
+    mix(&tolerance, sizeof tolerance);
+    mix(mesh.positions.data(), mesh.positions.size() * sizeof(double));
+    mix(mesh.indices.data(), mesh.indices.size() * sizeof(std::uint32_t));
+    table_->noteImport(h, nanosSince(t0), mesh.triangleCount());
+    return result;
   }
   SolidPtr box(const Bounds3& bounds) override { return timed(EngineOp::Box, 0, [&] { return inner_->box(bounds); }); }
   SolidPtr asOriginal(const SolidPtr& solid) override { return timed(EngineOp::AsOriginal, triangles(solid), [&] { return inner_->asOriginal(solid); }); }
