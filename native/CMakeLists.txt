@@ -63,6 +63,8 @@ add_library(craft_core STATIC
   core/geometry/TriangleTree.h
   core/geometry/GeometryTolerance.cpp
   core/geometry/GeometryTolerance.h
+  core/geometry/ValidityLayers.cpp
+  core/geometry/ValidityLayers.h
   core/geometry/MeshAnalysis.cpp
   core/geometry/MeshAnalysis.h
   core/geometry/RayPicking.cpp
