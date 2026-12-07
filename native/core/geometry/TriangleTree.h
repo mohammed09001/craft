@@ -14,6 +14,10 @@
 // may throw (the planner's cancellation and time and memory limits do): the tree is then not built and nothing is left behind.
 
 #include <algorithm>
+#include <atomic>
+#include <map>
+#include <mutex>
+#include <cstring>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -107,6 +111,50 @@ inline bool rayHitsBox(const V& o, const V& d, const AlignedBox& box) {
 
 }  // namespace trianglegeometry
 
+/// A count of the trees built, for the measurement of what a job builds more than once (step 084). Off unless a program turns it on: a flag read per tree, nothing else. A tree is identified, for the
+/// count, by its triangle count and a hash of the first triangles' coordinates, which is enough to see the same mesh built again and is not an identity.
+struct TriangleTreeLedger {
+  struct Entry {
+    std::uint64_t builds = 0;
+    std::size_t triangles = 0;
+  };
+  static std::atomic<bool>& enabled() {
+    static std::atomic<bool> on{false};
+    return on;
+  }
+  static std::mutex& mutex() {
+    static std::mutex m;
+    return m;
+  }
+  static std::map<std::uint64_t, Entry>& entries() {
+    static std::map<std::uint64_t, Entry> e;
+    return e;
+  }
+  static void clear() {
+    const std::lock_guard<std::mutex> lock(mutex());
+    entries().clear();
+  }
+  template <class Real>
+  static void note(const Real* positions, const std::uint32_t* indices, std::size_t triangleCount) {
+    if (!enabled().load(std::memory_order_relaxed) || triangleCount == 0) return;
+    std::uint64_t h = 1469598103934665603ull ^ triangleCount;
+    for (std::size_t t = 0; t < std::min<std::size_t>(triangleCount, 64); ++t)
+      for (int k = 0; k < 3; ++k) {
+        const Real* p = positions + 3 * static_cast<std::size_t>(indices[3 * t + static_cast<std::size_t>(k)]);
+        for (int c = 0; c < 3; ++c) {
+          const double v = static_cast<double>(p[c]);
+          std::uint64_t bits;
+          std::memcpy(&bits, &v, sizeof bits);
+          h = (h ^ bits) * 1099511628211ull;
+        }
+      }
+    const std::lock_guard<std::mutex> lock(mutex());
+    Entry& e = entries()[h];
+    ++e.builds;
+    e.triangles = triangleCount;
+  }
+};
+
 template <class Real>
 class TriangleTree {
  public:
@@ -121,6 +169,7 @@ class TriangleTree {
   /// `positions`: 3 values per vertex; `indices`: 3 per triangle. Both must outlive the tree. `checkpoint` is called about every thousand nodes and may throw.
   TriangleTree(const Real* positions, const std::uint32_t* indices, std::size_t triangleCount, const std::function<void()>& checkpoint = {})
       : positions_(positions), indices_(indices), count_(triangleCount), checkpoint_(checkpoint ? &checkpoint : nullptr) {
+    TriangleTreeLedger::note(positions, indices, triangleCount);
     order_.resize(count_);
     std::iota(order_.begin(), order_.end(), std::uint32_t{0});
     if (count_ == 0) return;
