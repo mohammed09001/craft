@@ -42,10 +42,11 @@ Check 'worker script' (Test-Path (Join-Path $InstallDir 'analysis\craft_analysis
 Check 'native evaluation module' (Test-Path (Join-Path $InstallDir 'analysis\craft_native_evaluation.py'))
 $kernelsDll = Join-Path $InstallDir 'analysis\craft_analysis_kernels.dll'
 Check 'native kernels library' (Test-Path $kernelsDll)
+# (-B: the probe imports the installed worker module, and an isolated interpreter ignores PYTHONDONTWRITEBYTECODE; without -B it left a __pycache__ in the install folder that no installer owns and no uninstall removes.)
 # The installed kernels, loaded by the BUNDLED interpreter the way the worker loads them: the library must find its runtime there and
 # pass the bit-for-bit check against that interpreter's own arithmetic.
 $kernelProbe = 'import sys; sys.path[:0] = [sys.argv[1], sys.argv[2]]; import craft_native_evaluation as n; k, s = n.load_kernels(sys.argv[3]); print(s); sys.exit(0 if k is not None else 1)'
-$kernelStatus = & (Join-Path $InstallDir 'python\python.exe') -I -c $kernelProbe (Join-Path $InstallDir 'analysis') (Join-Path $InstallDir 'analysis\site') $kernelsDll 2>&1 | Out-String
+$kernelStatus = & (Join-Path $InstallDir 'python\python.exe') -I -B -c $kernelProbe (Join-Path $InstallDir 'analysis') (Join-Path $InstallDir 'analysis\site') $kernelsDll 2>&1 | Out-String
 Check 'native kernels load and pass their check in the bundled interpreter' ($LASTEXITCODE -eq 0) $kernelStatus.Trim()
 foreach ($pkg in 'mold_generator_engine', 'engineering_reports', 'engineering_analysis') {
   Check "engine package $pkg" (Test-Path (Join-Path $InstallDir "analysis\site\$pkg\__init__.py"))
