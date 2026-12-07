@@ -153,6 +153,37 @@ class TstGeometryWorker : public QObject {
     QCOMPARE(result.outcome.failure->subcode, std::string("memory"));
   }
 
+  void aHardMemoryCeilingBoundsAJobTheSoftLimitDoesNotSee() {
+    // The soft limit is checked between the planner's steps; a hard ceiling is the operating system's. With a ceiling far under what the plan needs (and no soft limit at all) the job must end
+    // without a success: as a structured failure, or as a failed or crashed worker, never as a plan, and within the time the test allows. With a ceiling far over, the same job is untouched.
+    const craft::MasterMoldRequest request = craft::testing::masterRequestForMesh(craft::testing::masterTestSphere(30, 60, 120), "hard");
+    const QByteArray payload = [&] {
+      const std::vector<std::uint8_t> bytes = craft::encodeMasterMoldRequest(request);
+      return QByteArray(reinterpret_cast<const char*>(bytes.data()), static_cast<qsizetype>(bytes.size()));
+    }();
+    {
+      WorkerProcess worker(QStringLiteral(CRAFT_WORKER_EXE));
+      QVERIFY(worker.start(R"({"kind":"master-mold","hardMemoryLimitMb":40})", payload));
+      const WorkerOutcome outcome = runToEnd(worker, 90000);
+      if (outcome.state == WorkerOutcome::State::Succeeded) {
+        const craft::MasterMoldResult result = craft::decodeMasterMoldResult({reinterpret_cast<const std::uint8_t*>(outcome.result.constData()), static_cast<std::size_t>(outcome.result.size())});
+        QVERIFY2(!result.outcome.success(), "a plan was made under a ceiling of 40 MiB");
+        qInfo("40 MiB ceiling: the job returned a structured failure: %s", result.outcome.failure ? result.outcome.failure->subcode.c_str() : "?");
+      } else {
+        QVERIFY2(outcome.state == WorkerOutcome::State::Failed || outcome.state == WorkerOutcome::State::Crashed, "the job neither failed nor ended");
+        qInfo("40 MiB ceiling: the worker %s (%s %s)", outcome.state == WorkerOutcome::State::Crashed ? "crashed" : "failed", outcome.errorCode.toUtf8().constData(), outcome.message.toUtf8().constData());
+      }
+    }
+    {
+      WorkerProcess worker(QStringLiteral(CRAFT_WORKER_EXE));
+      QVERIFY(worker.start(R"({"kind":"master-mold","hardMemoryLimitMb":16384})", payload));
+      const WorkerOutcome outcome = runToEnd(worker, 90000);
+      QCOMPARE(outcome.state, WorkerOutcome::State::Succeeded);
+      const craft::MasterMoldResult result = craft::decodeMasterMoldResult({reinterpret_cast<const std::uint8_t*>(outcome.result.constData()), static_cast<std::size_t>(outcome.result.size())});
+      QVERIFY2(result.outcome.success(), result.outcome.failure ? result.outcome.failure->message.c_str() : "no outcome");
+    }
+  }
+
   void distinctMasterMoldFailuresComeBackFromTheWorkerWithEveryField() {
     // Four different reasons for there being no mold, each run in the worker process: what comes back (code, stage, subcode, message, diagnostics, region) is what the same job
     // gives here, and no two of them are the same outcome.

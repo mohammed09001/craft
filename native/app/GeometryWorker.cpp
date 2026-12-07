@@ -94,8 +94,33 @@ int runWireJob(const QString& jobFile, const QString& resultFile, const std::fun
   }
 }
 
-int runMasterMoldJob(const QString& jobFile, const QString& resultFile, int budgetMs, int memoryLimitMb) {
+/// A hard ceiling on what this process may commit, by the operating system, above the soft limit the planner checks between its steps: a single kernel call can overshoot a soft limit, and a hard
+/// one is what keeps it bounded. The process is put in a job object with a per-process memory limit; an allocation past it fails (`bad_alloc`, reported as `worker_out_of_memory`) or ends the
+/// process (the application reports a worker that died). Where the platform has no such object, or it cannot be made, nothing is set and false is returned.
+bool applyHardMemoryLimit(std::uint64_t bytes) {
+#ifdef _WIN32
+  if (bytes == 0) return false;
+  const HANDLE job = CreateJobObjectW(nullptr, nullptr);
+  if (!job) return false;
+  JOBOBJECT_EXTENDED_LIMIT_INFORMATION info{};
+  info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+  info.ProcessMemoryLimit = static_cast<SIZE_T>(bytes);
+  if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &info, sizeof info) || !AssignProcessToJobObject(job, GetCurrentProcess())) {
+    CloseHandle(job);
+    return false;
+  }
+  return true;  // the handle stays open for the life of the process
+#else
+  (void)bytes;
+  return false;
+#endif
+}
+
+int runMasterMoldJob(const QString& jobFile, const QString& resultFile, int budgetMs, int memoryLimitMb, int hardMemoryLimitMb) {
   const auto started = std::chrono::steady_clock::now();
+  // The hard ceiling: asked for, or the soft limit and half as much again and 256 MiB of room for what a kernel call holds when the planner next looks.
+  const std::uint64_t hardMb = hardMemoryLimitMb > 0 ? static_cast<std::uint64_t>(hardMemoryLimitMb) : memoryLimitMb > 0 ? static_cast<std::uint64_t>(memoryLimitMb) + static_cast<std::uint64_t>(memoryLimitMb) / 2 + 256 : 0;
+  if (hardMb > 0 && !applyHardMemoryLimit(hardMb << 20)) std::fprintf(stderr, "NOTE hard memory limit not set\n");
   return runWireJob(jobFile, resultFile, [budgetMs, memoryLimitMb, started](std::span<const std::uint8_t> bytes) {
     const MasterMoldRequest request = decodeMasterMoldRequest(bytes);
     auto engine = createManifoldMeshEngine();
@@ -190,7 +215,7 @@ int runGeometryWorker(const QString& jobFile, const QString& resultFile) {
     }
     return writeResult(resultFile, QByteArray("{\"done\":true}")) ? 0 : 3;
   }
-  if (kind == QLatin1String("master-mold")) return runMasterMoldJob(jobFile, resultFile, job.value(QStringLiteral("budgetMs")).toInt(0), job.value(QStringLiteral("memoryLimitMb")).toInt(0));
+  if (kind == QLatin1String("master-mold")) return runMasterMoldJob(jobFile, resultFile, job.value(QStringLiteral("budgetMs")).toInt(0), job.value(QStringLiteral("memoryLimitMb")).toInt(0), job.value(QStringLiteral("hardMemoryLimitMb")).toInt(0));
   if (kind == QLatin1String("mold")) return runMoldJob(jobFile, resultFile);
   if (kind == QLatin1String("segmentation-execution")) return runSegmentationExecutionWorkerJob(jobFile, resultFile);
   if (kind == QLatin1String("segmentation-preview")) return runSegmentationPreviewWorkerJob(jobFile, resultFile);
