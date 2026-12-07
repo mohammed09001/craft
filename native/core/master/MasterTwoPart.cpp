@@ -101,6 +101,7 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
     if (hooks.deadline) line += "; the last " + fmt(profile.validationReserveMs / 1000) + " s of the job's budget are kept from any new phase for building and verifying";
     return line;
   };
+  std::shared_ptr<const PlanningContext> plannedContext;  // set once the planned mesh is known
   const auto noted = [&](MasterMoldOutcome o) {
     searchLog.push_back(scheduleLine());
     // How each master could be poured, on its own (step 054): the orientations in which the working half has no undercut, and how tall the master would stand. Analysis for the log; the masters
@@ -124,7 +125,8 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
     }
     if (o.plan) o.plan->searchLog = searchLog;
     if (o.plan) {
-      const ThinFeatures thin = findThinFeatures(payloadOf(inputSeed), kThinFeatureLimitMm);
+      // The thin features of the mesh as it was given: where it was planned as it was given they are the context's, already found (or found once here for good), and no second copy of the mesh is made for them.
+      const ThinFeatures thin = plannedContext && !plannedContext->repaired() ? plannedContext->thinFeatures() : findThinFeatures(payloadOf(inputSeed), kThinFeatureLimitMm);
       if (thin.walls > 0)
         o.plan->warnings.push_back("The product has walls thinner than " + fmt(kThinFeatureLimitMm) + " mm (as thin as " + fmt(thin.thinnestWallMm) + " mm where sampled): the matching features of the printed masters will be fragile.");
       if (thin.gaps > 0)
@@ -133,12 +135,14 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
     if (!repairNote.empty() && o.plan) o.plan->warnings.insert(o.plan->warnings.begin(), repairNote);
     return o;
   };
-  MasterSeedSnapshot seed = inputSeed;
-  MeshPreflightResult preflight = runMeshPreflight(seed.sourceMesh.positions, seed.sourceMesh.indices);
+  // The mesh the job plans: the one it was given until a repair makes another, which `repairedSeed` then holds. No copy of the mesh is made when no repair is needed (step 018).
+  std::optional<MasterSeedSnapshot> repairedSeed;
+  const MasterSeedSnapshot* cur = &inputSeed;
+  MeshPreflightResult preflight = runMeshPreflight(cur->sourceMesh.positions, cur->sourceMesh.indices);
   // Defects whose repair changes no point of the shape (a face listed twice, a few faces turned inward) are repaired on this private copy first.
   if (std::any_of(preflight.issues.begin(), preflight.issues.end(), [](const MeshPreflightIssue& i) { return i.code == "duplicate_face" || i.code == "inconsistent_winding"; })) {
-    if (const auto fix = repairUnambiguousDefects(seed.sourceMesh.positions, seed.sourceMesh.indices)) {
-      MasterSeedSnapshot repaired = seed;
+    if (const auto fix = repairUnambiguousDefects(cur->sourceMesh.positions, cur->sourceMesh.indices)) {
+      MasterSeedSnapshot repaired = *cur;
       repaired.sourceMesh.indices = fix->indices;
       const MeshPreflightResult again = runMeshPreflight(repaired.sourceMesh.positions, repaired.sourceMesh.indices);
       const bool clean = std::none_of(again.issues.begin(), again.issues.end(), [](const MeshPreflightIssue& i) {
@@ -147,7 +151,8 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
       if (clean) {
         repairNote = "The source mesh was repaired without moving any point: " + std::to_string(fix->duplicatesRemoved) + " duplicate face(s) removed, " + std::to_string(fix->facesReversed) +
                      " face(s) turned inward (" + fmt(fix->reversedAreaMm2) + " mm^2) reversed.";
-        seed = std::move(repaired);
+        repairedSeed = std::move(repaired);
+        cur = &*repairedSeed;
         preflight = again;
       }
     }
@@ -160,7 +165,7 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
       // only if the first misses the budget by less than twice (a BUDGET HEURISTIC, measured on one body: a surface that crosses itself so that every pitch misses by more than that took
       // 25 to 45 s an attempt to be refused); a third only if the two deviations, taken as a straight line in the cell edge, reach the budget at the finest edge the cell cap allows (an
       // ESTIMATE from two samples of a sampled deviation, not a bound).
-      const Bounds3 sourceBounds = boundsOfPositions(seed.sourceMesh.positions, seed.sourceMesh.positions.size() / 3);
+      const Bounds3 sourceBounds = boundsOfPositions(cur->sourceMesh.positions, cur->sourceMesh.positions.size() / 3);
       const double budget = std::max(profile.repairBudgetFloorMm, profile.repairBudgetShareOfLongestSide * std::max({sourceBounds.max.x - sourceBounds.min.x, sourceBounds.max.y - sourceBounds.min.y, sourceBounds.max.z - sourceBounds.min.z}));
       const double finestEdge = chooseRepairLattice(sourceBounds, 0, 0).edgeMm;  // the finest the cell cap allows
       double edge1 = 0, deviation1 = 0, edge2 = 0, deviation2 = 0;
@@ -171,7 +176,7 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
         std::string latticeNote;
         if (attempt > 0) {
           if (lattices == 0) {
-            const RepairLattice first = chooseRepairLattice(sourceBounds, budget, findThinFeatures(payloadOf(seed), kThinFeatureLimitMm).thinnestWallMm);
+            const RepairLattice first = chooseRepairLattice(sourceBounds, budget, findThinFeatures(payloadOf(*cur), kThinFeatureLimitMm).thinnestWallMm);
             edge = first.edgeMm;
             latticeNote = first.note;
             if (!first.meetsBudget) repairRefusal = "the lattice that the error budget and the thinnest feature ask for needs more cells than the cap allows, so the rebuild is made at the finest the cap allows";
@@ -186,7 +191,7 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
           searchLog.push_back("surface rebuild lattice: " + latticeNote);
         }
         emit("analyzing_geometry", attempt == 0 ? "merging overlapping bodies of the source mesh" : "rebuilding the self-intersecting surface of the source mesh");
-        std::optional<MasterSeedSnapshot> repaired = attempt == 0 ? mergeOverlappingBodies(engine, seed) : remeshSkin(engine, seed, hooks, edge);
+        std::optional<MasterSeedSnapshot> repaired = attempt == 0 ? mergeOverlappingBodies(engine, *cur) : remeshSkin(engine, *cur, hooks, edge);
         if (!repaired) continue;
         const MeshPreflightResult again = runMeshPreflight(repaired->sourceMesh.positions, repaired->sourceMesh.indices);
         if (again.status == "invalid-for-master-mold") continue;
@@ -197,7 +202,7 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
           // 0.2 mm. Otherwise the repair would be changing the model, and the source is refused instead, with the reason. The deviation is SAMPLED (not a bound).
           // Original points far from the rebuilt skin are not all buried overlap: on the measured boat three quarters lay on its true outer surface (gaps
           // narrower than the lattice filled in), so they count.
-          const double deviation = sampledSurfaceDeviationMm(payloadOf(seed), payloadOf(*repaired));
+          const double deviation = sampledSurfaceDeviationMm(payloadOf(*cur), payloadOf(*repaired));
           searchLog.push_back("surface rebuild " + std::to_string(attempt) + " on cells " + fmt(edge) + " mm across deviates " + fmt(deviation) + " mm (budget " + fmt(budget) + " mm), after " + fmt(elapsed() / 1000) + " s");
           ++lattices;
           (lattices == 1 ? edge1 : edge2) = edge;
@@ -224,12 +229,13 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
             continue;
           }
           repairNote = "The source mesh crossed itself and its surface was rebuilt on a lattice; the rebuilt surface is within " + fmt(deviation) + " mm of the original in both directions (sampled, budget " + fmt(budget) + " mm). Details thinner than the lattice were rounded.";
-          const SurfaceTopology before = surfaceTopology(payloadOf(seed)), after = surfaceTopology(payloadOf(*repaired));
+          const SurfaceTopology before = surfaceTopology(payloadOf(*cur)), after = surfaceTopology(payloadOf(*repaired));
           if (before.bodies != after.bodies || before.holes != after.holes)
             repairNote += " The rebuild CHANGED the shape's make-up: " + std::to_string(before.bodies) + " bodies and " + std::to_string(before.holes) + " through hole(s) became " +
                           std::to_string(after.bodies) + " and " + std::to_string(after.holes) + ". Check the masters before printing.";
         }
-        seed = std::move(*repaired);
+        repairedSeed = std::move(*repaired);
+        cur = &*repairedSeed;
         preflight = again;
       }
     }
@@ -258,7 +264,9 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
   }
 
   // The geometry of this job, once: the mesh as received (counts and fingerprint) apart from the mesh as prepared (after any repair), and what is derived from the prepared mesh.
+  const MasterSeedSnapshot& seed = *cur;
   const std::shared_ptr<const PlanningContext> context = PlanningContext::create(inputSeed, seed);
+  plannedContext = context;
   const GeometryTolerancePolicy policy = buildGeometryTolerancePolicy(seed.sourceBounds, 0);
   const TriSet& tris = context->triangles();
   // The input's rounding is that of the coordinates it came in with: a model planned in a frame at its centre has small coordinates now but was rounded at its true distance.

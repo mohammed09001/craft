@@ -95,6 +95,7 @@ craft_add_test(tst_master_source_reuse SOURCES tst_master_source_reuse.cpp LIBS 
 craft_add_test(tst_master_printability SOURCES tst_master_printability.cpp LIBS craft_mold craft_mesh_manifold Qt6::Core)
 craft_add_test(tst_master_trace_report SOURCES tst_master_trace_report.cpp LIBS craft_mold craft_mesh_manifold Qt6::Core)
 craft_add_test(tst_validity_layers SOURCES tst_validity_layers.cpp LIBS craft_mold craft_mesh_manifold Qt6::Core)
+craft_add_test(tst_master_copy_account SOURCES tst_master_copy_account.cpp LIBS craft_mold craft_mesh_manifold Qt6::Core)
 craft_add_test(tst_master_offsets SOURCES tst_master_offsets.cpp LIBS craft_mold craft_mesh_manifold Qt6::Core)
 craft_add_test(tst_master_directions SOURCES tst_master_directions.cpp LIBS craft_mold craft_mesh_manifold Qt6::Core)
 craft_add_test(tst_master_readback SOURCES tst_master_readback.cpp LIBS craft_mold craft_mesh_manifold Qt6::Core)
