@@ -75,7 +75,10 @@ AxisColumns buildColumns(const std::vector<float>& positions, const std::vector<
   }
   const double jitterU = 0.01234 * out.cell, jitterV = 0.00771 * out.cell;  // a hair off the cell centres so a ray never runs along an edge shared by two triangles
   const std::size_t columnCount = static_cast<std::size_t>(out.nu) * static_cast<std::size_t>(out.nv);
-  std::vector<std::vector<float>> columns(columnCount);
+  // The crossings are collected in one array of (column, height) and laid out by column afterwards (a counting sort), not in a vector for each column: a plan casts hundreds of thousands of
+  // columns for each of a hundred axes, and a heap block for each of them was most of its allocations (step 085).
+  std::vector<std::pair<std::uint32_t, float>> hits;
+  hits.reserve(static_cast<std::size_t>(tc) * 2 + 16);
   for (std::size_t t = 0; t < tc; ++t) {
     const std::uint32_t a = indices[3 * t], b = indices[3 * t + 1], c = indices[3 * t + 2];
     const double minU = std::min({U[a], U[b], U[c]}), maxU = std::max({U[a], U[b], U[c]}), minV = std::min({V[a], V[b], V[c]}), maxV = std::max({V[a], V[b], V[c]});
@@ -90,19 +93,34 @@ AxisColumns buildColumns(const std::vector<float>& positions, const std::vector<
         const double qu = out.lo[0] + (i + 0.5) * out.cell + jitterU - U[a], qv = out.lo[1] + (j + 0.5) * out.cell + jitterV - V[a];
         const double s = (qu * bv - qv * bu) / det, r = (au * qv - av * qu) / det;
         if (s < 0 || r < 0 || s + r > 1) continue;
-        columns[static_cast<std::size_t>(j) * static_cast<std::size_t>(out.nu) + static_cast<std::size_t>(i)].push_back(static_cast<float>(W[a] + s * (W[b] - W[a]) + r * (W[c] - W[a])));
+        hits.emplace_back(static_cast<std::uint32_t>(static_cast<std::size_t>(j) * static_cast<std::size_t>(out.nu) + static_cast<std::size_t>(i)), static_cast<float>(W[a] + s * (W[b] - W[a]) + r * (W[c] - W[a])));
       }
   }
+  // Offsets by counting, the heights placed by column, each column sorted; an odd count is a grazing hit on an edge: its last height is dropped rather than invert the column (and counted, so a
+  // figure can say how many columns it could not read).
   out.start.assign(columnCount + 1, 0);
+  for (const auto& h : hits) ++out.start[h.first + 1];
+  for (std::size_t k = 0; k < columnCount; ++k) out.start[k + 1] += out.start[k];
+  out.z.resize(hits.size());
+  {
+    std::vector<std::uint32_t> next(out.start.begin(), out.start.end() - 1);
+    for (const auto& h : hits) out.z[next[h.first]++] = h.second;
+  }
+  std::uint32_t written = 0;  // the columns are moved down over the heights dropped before them
   for (std::size_t k = 0; k < columnCount; ++k) {
-    std::sort(columns[k].begin(), columns[k].end());
-    if (columns[k].size() % 2 == 1) {  // an odd count is a grazing hit on an edge: drop it rather than invert the column (and count it, so a figure can say how many columns it could not use whole)
-      columns[k].pop_back();
+    const std::uint32_t from = out.start[k], to = out.start[k + 1];
+    std::sort(out.z.begin() + from, out.z.begin() + to);
+    std::uint32_t count = to - from;
+    if (count % 2 == 1) {
+      --count;
       ++out.oddColumns;
     }
-    out.start[k + 1] = out.start[k] + static_cast<std::uint32_t>(columns[k].size());
-    out.z.insert(out.z.end(), columns[k].begin(), columns[k].end());
+    if (written != from) std::copy(out.z.begin() + from, out.z.begin() + from + count, out.z.begin() + written);
+    out.start[k] = written;
+    written += count;
   }
+  out.start[columnCount] = written;
+  out.z.resize(written);
   return out;
 }
 
