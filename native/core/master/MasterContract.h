@@ -45,7 +45,6 @@ enum class MasterOutcomeCode {
 const char* masterOutcomeCodeName(MasterOutcomeCode code);
 /// A short label for the panel: "Input defect", "Search exhausted", "Witnessed obstruction", "Release blocked", "Release not certified", "Construction failure", "Resource limit", "Internal error".
 const char* masterOutcomeCategoryLabel(MasterOutcomeCode code);
-MasterOutcomeCode masterOutcomeCodeFromName(const std::string& name);
 
 enum class MasterReleaseStage {
   None,

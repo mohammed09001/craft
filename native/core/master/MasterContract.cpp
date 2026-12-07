@@ -60,14 +60,6 @@ const char* masterOutcomeCategoryLabel(MasterOutcomeCode code) {
   return "Internal error";
 }
 
-MasterOutcomeCode masterOutcomeCodeFromName(const std::string& name) {
-  for (const MasterOutcomeCode c : {MasterOutcomeCode::Success, MasterOutcomeCode::InvalidInput, MasterOutcomeCode::NoFeasiblePlan,
-                                    MasterOutcomeCode::BlockedRelease, MasterOutcomeCode::UnresolvedVerification, MasterOutcomeCode::ResourceLimit, MasterOutcomeCode::WitnessedObstruction, MasterOutcomeCode::ConstructionFailure}) {
-    if (name == masterOutcomeCodeName(c)) return c;
-  }
-  return MasterOutcomeCode::InternalError;
-}
-
 const char* masterReleaseStageName(MasterReleaseStage stage) {
   switch (stage) {
     case MasterReleaseStage::None: return "none";

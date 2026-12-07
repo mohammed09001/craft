@@ -7,7 +7,7 @@
 namespace craft::wire {
 
 namespace {
-constexpr std::uint8_t kKindRequest = 1, kKindResult = 2, kKindOutcome = 3;
+constexpr std::uint8_t kKindRequest = 1, kKindResult = 2;
 }  // namespace
 
 // --- seed ----------------------------------------------------------------------------------------------------------------------------------
@@ -69,12 +69,6 @@ MasterMoldResult decodeMasterMoldResult(std::span<const std::uint8_t> bytes) {
   MasterMoldResult result = wire::decode<MasterMoldResult>(wire::kKindResult, bytes);
   requireConsistent(result.outcome);
   return result;
-}
-std::vector<std::uint8_t> encodeMasterMoldOutcome(const MasterMoldOutcome& outcome) { return wire::encode(wire::kKindOutcome, outcome); }
-MasterMoldOutcome decodeMasterMoldOutcome(std::span<const std::uint8_t> bytes) {
-  MasterMoldOutcome outcome = wire::decode<MasterMoldOutcome>(wire::kKindOutcome, bytes);
-  requireConsistent(outcome);
-  return outcome;
 }
 
 }  // namespace craft

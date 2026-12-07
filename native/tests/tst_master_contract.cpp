@@ -4,6 +4,7 @@
 // outcome must stop being a success and say why. The valid fixture is built from boxes, which are just closed solids -- this is a contract test, not
 // a geometry test.
 
+#include <set>
 #include <QtTest>
 
 #include <algorithm>
@@ -81,6 +82,18 @@ bool mentions(const std::vector<std::string>& v, const std::string& needle) {
   return std::any_of(v.begin(), v.end(), [&](const std::string& s) { return s.find(needle) != std::string::npos; });
 }
 
+}  // namespace
+
+namespace {
+// An outcome travels inside a result (the only form the application sends); these two put one in and take one out, so that the outcome's checks on the wire are tested through it.
+std::vector<std::uint8_t> encodeOutcomeInResult(const MasterMoldOutcome& outcome) {
+  MasterMoldResult result;
+  result.operationId = "op";
+  result.generationVersion = 1;
+  result.outcome = outcome;
+  return encodeMasterMoldResult(result);
+}
+MasterMoldOutcome decodeOutcomeFromResult(const std::vector<std::uint8_t>& bytes) { return decodeMasterMoldResult(bytes).outcome; }
 }  // namespace
 
 class TstMasterContract : public QObject {
@@ -212,10 +225,11 @@ class TstMasterContract : public QObject {
     QCOMPARE(o.code, MasterOutcomeCode::BlockedRelease);
     QCOMPARE(std::string(masterReleaseStageName(o.failure->stage)), std::string("product_release"));
   }
-  void outcomeCodeNames_roundTrip() {
+  void outcomeCodeNames_areDistinct() {
+    std::set<std::string> names;
     for (const MasterOutcomeCode c : {MasterOutcomeCode::Success, MasterOutcomeCode::InvalidInput, MasterOutcomeCode::NoFeasiblePlan, MasterOutcomeCode::BlockedRelease,
                                       MasterOutcomeCode::UnresolvedVerification, MasterOutcomeCode::ResourceLimit, MasterOutcomeCode::InternalError})
-      QCOMPARE(masterOutcomeCodeFromName(masterOutcomeCodeName(c)), c);
+      QVERIFY(names.insert(masterOutcomeCodeName(c)).second);
   }
 
   void material_massIsVolumeTimesDensityWithWaste() {
@@ -229,14 +243,14 @@ class TstMasterContract : public QObject {
   void wire_successRoundTrips() {
     const MasterMoldOutcome o = makeMasterOutcome(validPlan(), 7);
     QVERIFY(o.success());
-    const std::vector<std::uint8_t> bytes = encodeMasterMoldOutcome(o);
-    const MasterMoldOutcome back = decodeMasterMoldOutcome(bytes);
+    const std::vector<std::uint8_t> bytes = encodeOutcomeInResult(o);
+    const MasterMoldOutcome back = decodeOutcomeFromResult(bytes);
     QVERIFY(back.success());
     QCOMPARE(back.plan->fingerprint, o.plan->fingerprint);
     QCOMPARE(back.plan->masters[1].mesh.positions, o.plan->masters[1].mesh.positions);
     QCOMPARE(back.plan->halves[0].mesh.indices, o.plan->halves[0].mesh.indices);
     QCOMPARE(back.plan->releaseChecks.size(), o.plan->releaseChecks.size());
-    QCOMPARE(encodeMasterMoldOutcome(back), bytes);
+    QCOMPARE(encodeOutcomeInResult(back), bytes);
   }
   void wire_failureRoundTrips() {
     MasterFailure f;
@@ -244,7 +258,7 @@ class TstMasterContract : public QObject {
     f.stage = MasterReleaseStage::WorkingMoldAssembly;
     f.message = "interval left unverified";
     f.diagnostics = {"t in [0.40, 0.42]"};
-    const MasterMoldOutcome back = decodeMasterMoldOutcome(encodeMasterMoldOutcome(makeMasterFailure(f, 9)));
+    const MasterMoldOutcome back = decodeOutcomeFromResult(encodeOutcomeInResult(makeMasterFailure(f, 9)));
     QCOMPARE(back.code, MasterOutcomeCode::UnresolvedVerification);
     QVERIFY(!back.plan.has_value());
     QCOMPARE(back.failure->stage, MasterReleaseStage::WorkingMoldAssembly);
@@ -255,15 +269,15 @@ class TstMasterContract : public QObject {
     forged.code = MasterOutcomeCode::Success;
     forged.plan = validPlan();
     forged.plan->releaseChecks[3].verification = MasterVerification::Unverified;
-    QVERIFY_EXCEPTION_THROWN(decodeMasterMoldOutcome(encodeMasterMoldOutcome(forged)), WireError);
+    QVERIFY_EXCEPTION_THROWN(decodeOutcomeFromResult(encodeOutcomeInResult(forged)), WireError);
     MasterMoldOutcome empty;
     empty.code = MasterOutcomeCode::Success;
-    QVERIFY_EXCEPTION_THROWN(decodeMasterMoldOutcome(encodeMasterMoldOutcome(empty)), WireError);
+    QVERIFY_EXCEPTION_THROWN(decodeOutcomeFromResult(encodeOutcomeInResult(empty)), WireError);
   }
   void wire_refusesTruncatedBytes() {
-    std::vector<std::uint8_t> bytes = encodeMasterMoldOutcome(makeMasterOutcome(validPlan(), 1));
+    std::vector<std::uint8_t> bytes = encodeOutcomeInResult(makeMasterOutcome(validPlan(), 1));
     bytes.resize(bytes.size() / 2);
-    QVERIFY_EXCEPTION_THROWN(decodeMasterMoldOutcome(bytes), WireError);
+    QVERIFY_EXCEPTION_THROWN(decodeOutcomeFromResult(bytes), WireError);
   }
 };
 
