@@ -1,0 +1,58 @@
+[       0 ms] analyzing_geometry checking the source mesh
+[      20 ms] searching_release_axes judging every candidate release axis on every triangle
+[      32 ms] choosing_seam scoring seam offsets along each feasible axis
+[      32 ms] choosing_seam choosing the seam
+[      32 ms] choosing_seam counting the mold each release axis would trap
+[     429 ms] choosing_seam searching a curved seam along (0.143961, 0, 0.989583)
+[     449 ms] choosing_seam searching a curved seam along (-0.182896, 0.167548, 0.96875)
+[     476 ms] choosing_seam searching a curved seam along (0.0278467, -0.317299, 0.947917)
+[     498 ms] choosing_seam searching a curved seam along (0.228077, 0.297485, 0.927083)
+[     522 ms] choosing_seam searching a curved seam along (-0, -0, -1)
+[     557 ms] choosing_seam searching a curved seam along (-0.0724746, 3.65873e-16, -0.99737)
+[     578 ms] choosing_seam searching a curved seam along (1, 0, 0)
+[     590 ms] choosing_seam searching a curved seam along (0, 1, 0)
+[     604 ms] choosing_seam refining the curved seam search along (-0, -0, -1)
+[    1396 ms] choosing_seam building the halves around a curved seam
+[    1404 ms] building_working_halves building the two working-mold halves
+[    3499 ms] choosing_seam refining the curved seam search along (-0.0724746, 3.65873e-16, -0.99737)
+[    4607 ms] choosing_seam building the halves around a curved seam
+[    4614 ms] building_working_halves building the two working-mold halves
+[    6824 ms] choosing_seam refining the curved seam search along (0.143961, 0, 0.989583)
+[    7982 ms] choosing_seam building the halves around a curved seam
+[    7991 ms] building_working_halves building the two working-mold halves
+[   10402 ms] choosing_seam refining the curved seam search along (-0.182896, 0.167548, 0.96875)
+[   11459 ms] choosing_seam building the halves around a curved seam
+[   11472 ms] building_working_halves building the two working-mold halves
+[   13884 ms] inverting_masters inverting each half into its own master
+[   14568 ms] verifying_release sweeping each release motion over the final solids
+[   16234 ms] verifying_release working half A out of Master A: 2265 opposing face(s), 5616.4 mm^2 zero-draft sliding contact; 0.013704 mm^3 of overlap counted as contact (films up to 0.2 mm); 25 opposing face(s) below the kernel's resolution left out (0.000103986 mm^2 in all; at most 0.00127928 mm^3 of swept volume if every prism were filled) [1665.66 ms]
+[   20457 ms] verifying_release working half B out of Master B: 3813 opposing face(s), 4507.3 mm^2 zero-draft sliding contact; 0.0155532 mm^3 of overlap counted as contact (films up to 0.2 mm); 70 opposing face(s) below the kernel's resolution left out (0.00025606 mm^2 in all; at most 0.00216593 mm^3 of swept volume if every prism were filled) [4223.19 ms]
+[   28691 ms] verifying_release working half A off half B and the product: 4148 opposing face(s), 4507.3 mm^2 zero-draft sliding contact; 0.0137038 mm^3 of overlap counted as contact (films up to 0.2 mm); 70 opposing face(s) below the kernel's resolution left out (0.000255446 mm^2 in all; at most 0.00206345 mm^3 of swept volume if every prism were filled) [2390.94 ms]
+[   30287 ms] verifying_release working half B off half A and the product: 2591 opposing face(s), 4349.64 mm^2 zero-draft sliding contact; 0.0155536 mm^3 of overlap counted as contact (films up to 0.2 mm); 22 opposing face(s) below the kernel's resolution left out (7.69755e-05 mm^2 in all; at most 0.000313697 mm^3 of swept volume if every prism were filled) [1595.33 ms]
+[   32627 ms] verifying_release product out of half B: 3803 opposing face(s); 0.00960564 mm^3 of overlap counted as contact (films up to 0.2 mm); 70 opposing face(s) below the kernel's resolution left out (0.000255446 mm^2 in all; at most 0.00222264 mm^3 of swept volume if every prism were filled) [2340.05 ms]
+[   34041 ms] verifying_release product out of half A: 2258 opposing face(s), 198.998 mm^2 zero-draft sliding contact; 0.0312729 mm^3 of overlap counted as contact (films up to 0.2 mm); 22 opposing face(s) below the kernel's resolution left out (7.69755e-05 mm^2 in all; at most 0.000265473 mm^3 of swept volume if every prism were filled) [1413.5 ms]
+[   34041 ms] verifying_release moving the halves and the product apart along the thin seam
+[   44966 ms] finalizing measuring reproduction fidelity
+[   49074 ms] verifying_release reading the exported halves and masters back
+[   58007 ms] finalizing publishing both masters
+  log: orientations: 170 candidate release axes judged on every triangle (world axes, principal axes, dominant face normals, a hemisphere sample, local refinement of the best four); 0 have a feasible flat seam interval, 0 kept for offset search.
+  log: curved seam along (0.143961, 0, 0.989583): no seam at the uniform grids: 1672 vertices, worst gap 0.756885 mm
+  log: curved seam along (-0.182896, 0.167548, 0.96875): no seam at the uniform grids: 1754 vertices, worst gap 0.968314 mm
+  log: curved seam along (0.0278467, -0.317299, 0.947917): no seam at the uniform grids: 1724 vertices, worst gap 1.08548 mm
+  log: curved seam along (0.228077, 0.297485, 0.927083): no seam at the uniform grids: 1736 vertices, worst gap 1.27376 mm
+  log: curved seam along (-0, -0, -1): no seam at the uniform grids: 1662 vertices, worst gap 0.58912 mm
+  log: curved seam along (-0.0724746, 3.65873e-16, -0.99737): no seam at the uniform grids: 1671 vertices, worst gap 0.668521 mm
+  log: curved seam along (1, 0, 0): no seam at the uniform grids: 1512 vertices, worst gap 40.8203 mm
+  log: curved seam along (0, 1, 0): no seam at the uniform grids: 1516 vertices, worst gap 44 mm
+  log: curved seam, axis refinement from (-0, -0, -1): 20 trial axes, worst unsatisfiable column gap 0.58912 -> 0.58912 mm at the coarse grid, cell 1.0625 mm (best gap every 8 trials: 0.58912 0.58912 0.58912); along (-0, -0, -1) per grid (cells:gap mm) 64:1.3979 160:0.58912 adaptive:ok (25660 leaves, finest cell 0.0664062 mm, residual gap 0.0999359 mm)
+  log: curved seam along (-0, -0, -1): construction ended in construction_failure/not_single_closed_solid (Working half B is not a single closed solid for this seam (1 body(ies), watertight no, manifold no, volume 64025 mm^3, 0 degenerate triangle(s), 0 open edge(s), 20 non-manifold edge(s)); 7 edge-connected body(ies), largest first (volume mm^3, bounding box): 64)
+  log: curved seam, axis refinement from (-0.0724746, 3.65873e-16, -0.99737): 20 trial axes, worst unsatisfiable column gap 0.668521 -> 0.668521 mm at the coarse grid, cell 1.0625 mm (best gap every 8 trials: 0.668521 0.668521 0.668521); along (-0.0724746, 3.65873e-16, -0.99737) per grid (cells:gap mm) 64:1.61685 160:0.668521 adaptive:ok (27139 leaves, finest cell 0.0166016 mm, residual gap 0.099986 mm)
+  log: curved seam along (-0.0724746, 3.65873e-16, -0.99737): construction ended in construction_failure/not_single_closed_solid (Working half B is not a single closed solid for this seam (2 body(ies), watertight yes, manifold yes, volume 66419.8 mm^3, 0 degenerate triangle(s), 0 open edge(s), 0 non-manifold edge(s)); 6 edge-connected body(ies), largest first (volume mm^3, bounding box):)
+  log: curved seam, axis refinement from (0.143961, 0, 0.989583): 20 trial axes, worst unsatisfiable column gap 0.756885 -> 0.756885 mm at the coarse grid, cell 1.0625 mm (best gap every 8 trials: 0.756885 0.756885 0.756885); along (0.143961, 0, 0.989583) per grid (cells:gap mm) 64:1.84656 160:0.756885 adaptive:ok (29554 leaves, finest cell 0.0166016 mm, residual gap 0.103125 mm)
+  log: curved seam along (0.143961, 0, 0.989583): construction ended in construction_failure/not_single_closed_solid (Working half A is not a single closed solid for this seam (1 body(ies), watertight no, manifold no, volume 68506.3 mm^3, 0 degenerate triangle(s), 0 open edge(s), 2 non-manifold edge(s)); 2 edge-connected body(ies), largest first (volume mm^3, bounding box): 6)
+  log: curved seam, axis refinement from (-0.182896, 0.167548, 0.96875): 20 trial axes, worst unsatisfiable column gap 0.968314 -> 0.968314 mm at the coarse grid, cell 1.05244 mm (best gap every 8 trials: 0.968314 0.968314 0.968314); along (-0.182896, 0.167548, 0.96875) per grid (cells:gap mm) 64:2.37188 160:0.968314 adaptive:ok (31885 leaves, finest cell 0.0328888 mm, residual gap 0.0999453 mm)
+  log: schedule: flat construction 0 built (at most 6); curved search 8 axes tried, 4 refined, 4 built
+  log: printability, Master A: one closed body met (1 against 1); stands on the bed met; fits the printer met [no build volume given]; wall as declared met (4 against 4); wall at least the thin-feature limit met (4 against 1.2); overhang met (1.74 against 0) [assumes print support for 1.739951 mm^2 facing down steeper than 45 degrees]
+  log: printability, Master B: one closed body met (1 against 1); stands on the bed met; fits the printer met [no build volume given]; wall as declared met (4 against 4); wall at least the thin-feature limit met (4 against 1.2); overhang met (1.881 against 0) [assumes print support for 1.881264 mm^2 facing down steeper than 45 degrees]
+  log: Working half A pour orientations: (-0.18, 0.17, 0.97) (its own release direction): releasable, 23.3203 mm tall; (0.18, -0.17, -0.97): releasable, 23.3203 mm tall; (1.00, 0.00, 0.00): blocked by an undercut 46.745 mm thick; (-1.00, 0.00, 0.00): blocked by an undercut 46.824 mm thick; (0.00, 1.00, 0.00): blocked by an undercut 46.9384 mm thick; (0.00, -1.00, 0.00): blocked by an undercut 47.1972 mm thick; (0.00, 0.00, 1.00): blocked by an undercut 7.02276 mm thick; (0.00, 0.00, -1.00): blocked by an undercut 6.8522 mm thick.
+  log: Working half B pour orientations: (0.18, -0.17, -0.97) (its own release direction): releasable, 24.57 mm tall; (-0.18, 0.17, 0.97): releasable, 24.57 mm tall; (1.00, 0.00, 0.00): blocked by an undercut 37.2131 mm thick; (-1.00, 0.00, 0.00): blocked by an undercut 37.8655 mm thick; (0.00, 1.00, 0.00): blocked by an undercut 38.3537 mm thick; (0.00, -1.00, 0.00): blocked by an undercut 38.3788 mm thick; (0.00, 0.00, 1.00): blocked by an undercut 5.24659 mm thick; (0.00, 0.00, -1.00): blocked by an undercut 5.2351 mm thick.

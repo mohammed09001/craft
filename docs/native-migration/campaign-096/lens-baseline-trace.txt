@@ -1,0 +1,36 @@
+[       0 ms] analyzing_geometry checking the source mesh
+[       8 ms] searching_release_axes judging every candidate release axis on every triangle
+[      39 ms] choosing_seam scoring seam offsets along each feasible axis
+[      39 ms] choosing_seam choosing the seam
+[      39 ms] choosing_seam counting the mold each release axis would trap
+[    1247 ms] choosing_seam searching a curved seam along (0.143961, 0, 0.989583)
+[    1369 ms] choosing_seam searching a curved seam along (-0.182896, 0.167548, 0.96875)
+[    1511 ms] choosing_seam searching a curved seam along (0.0278467, -0.317299, 0.947917)
+[    1661 ms] choosing_seam searching a curved seam along (0.228077, 0.297485, 0.927083)
+[    1785 ms] choosing_seam searching a curved seam along (-0, -0, -1)
+[    1910 ms] choosing_seam searching a curved seam along (-0.126566, -0.165083, -0.978125)
+[    2040 ms] choosing_seam refining the curved seam search along (-0, -0, -1)
+[    4151 ms] choosing_seam building the halves around a curved seam
+[    4155 ms] building_working_halves building the two working-mold halves
+[    5961 ms] choosing_seam refining the curved seam search along (0.143961, 0, 0.989583)
+[    8923 ms] choosing_seam building the halves around a curved seam
+[    8926 ms] building_working_halves building the two working-mold halves
+[   10939 ms] choosing_seam refining the curved seam search along (-0.126566, -0.165083, -0.978125)
+[   14038 ms] choosing_seam building the halves around a curved seam
+[   14042 ms] building_working_halves building the two working-mold halves
+[   16147 ms] inverting_masters inverting each half into its own master
+[   16677 ms] verifying_release sweeping each release motion over the final solids
+[   35376 ms] finalizing measuring reproduction fidelity
+[   39685 ms] finalizing publishing both masters
+  log: orientations: 171 candidate release axes judged on every triangle (world axes, principal axes, dominant face normals, a hemisphere sample, local refinement of the best four); 0 have a feasible flat seam interval, 0 kept for offset search.
+  log: curved seam along (0.143961, 0, 0.989583): no seam at the uniform grids: 1672 vertices, worst gap 0.756885 mm
+  log: curved seam along (-0.182896, 0.167548, 0.96875): no seam at the uniform grids: 1754 vertices, worst gap 0.968314 mm
+  log: curved seam along (0.0278467, -0.317299, 0.947917): no seam at the uniform grids: 1724 vertices, worst gap 1.08548 mm
+  log: curved seam along (0.228077, 0.297485, 0.927083): no seam at the uniform grids: 1736 vertices, worst gap 1.27376 mm
+  log: curved seam along (-0, -0, -1): no seam at the uniform grids: 1662 vertices, worst gap 0.58912 mm
+  log: curved seam along (-0.126566, -0.165083, -0.978125): no seam at the uniform grids: 1703 vertices, worst gap 0.9172 mm
+  log: curved seam, axis refinement from (-0, -0, -1): 20 trial axes, worst unsatisfiable column gap 0.58912 -> 0.58912 mm at the coarse grid, cell 1.0625 mm (best gap every 8 trials: 0.58912 0.58912 0.58912); along (-0, -0, -1) per grid (cells:gap mm) 64:1.3979 160:0.58912 adaptive:ok (25660 leaves, finest cell 0.0664062 mm, residual gap 0.0999359 mm)
+  log: curved seam along (-0, -0, -1): construction ended in construction_failure/not_single_closed_solid (Working half B is not a single closed solid for this seam (1 body(ies), watertight no, manifold no, volume 64015.5 mm^3, 0 degenerate triangle(s), 0 open edge(s), 20 non-manifold edge(s)); 7 edge-connected body(ies), largest first (volume mm^3, bounding box): )
+  log: curved seam, axis refinement from (0.143961, 0, 0.989583): 20 trial axes, worst unsatisfiable column gap 0.756885 -> 0.756885 mm at the coarse grid, cell 1.0625 mm (best gap every 8 trials: 0.756885 0.756885 0.756885); along (0.143961, 0, 0.989583) per grid (cells:gap mm) 64:1.84656 160:0.756885 adaptive:ok (29554 leaves, finest cell 0.0166016 mm, residual gap 0.103125 mm)
+  log: curved seam along (0.143961, 0, 0.989583): construction ended in construction_failure/not_single_closed_solid (Working half A is not a single closed solid for this seam (1 body(ies), watertight no, manifold no, volume 68511.1 mm^3, 0 degenerate triangle(s), 0 open edge(s), 2 non-manifold edge(s)); 3 edge-connected body(ies), largest first (volume mm^3, bounding box): 6)
+  log: curved seam, axis refinement from (-0.126566, -0.165083, -0.978125): 20 trial axes, worst unsatisfiable column gap 0.9172 -> 0.9172 mm at the coarse grid, cell 1.05697 mm (best gap every 8 trials: 0.9172 0.9172 0.9172); along (-0.126566, -0.165083, -0.978125) per grid (cells:gap mm) 64:2.20833 160:0.9172 adaptive:ok (32488 leaves, finest cell 0.0165152 mm, residual gap 0.101453 mm)

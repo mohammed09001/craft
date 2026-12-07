@@ -1,7 +1,7 @@
 // Step 096: one case of the performance campaign, planned once in this process, one line of JSON out. The same source is built at the baseline commit and at the head (it uses only what both have:
 // `planTwoPartMasters` and the progress hook; the counters and the deadline are used where the commit has them), so the campaign compares the same input, the same budget and the same measurements.
 //
-//   master_campaign_case <case> [budgetMs]        the cases are listed by `master_campaign_case --list`
+//   master_campaign_case <case> [budgetMs [maxThreads]]    the cases are listed by `master_campaign_case --list`
 //
 // It reads its own process (working set and private bytes with their peaks, CPU seconds, a thread count sampled every 10 ms for the peak), and prints: the case, a hash of the input mesh, the outcome
 // (success, refusal with its subcode, timeout, unverified, other), wall milliseconds, the stage clock (when each stage began), the kernel counts (calls, Booleans, imports, exports) where the commit
@@ -149,6 +149,7 @@ int main(int argc, char** argv) {
   }
   const std::string want = argv[1];
   const int budgetMs = argc >= 3 ? std::atoi(argv[2]) : 0;
+  const int maxThreads = argc >= 4 ? std::atoi(argv[3]) : 0;
   const Case* chosen = nullptr;
   for (const Case& c : all)
     if (c.name == want) chosen = &c;
@@ -174,6 +175,7 @@ int main(int argc, char** argv) {
     if (stages.empty() || stages.back().first != s.stage) stages.emplace_back(s.stage, sinceStart());
   };
 #ifdef CRAFT_CAMPAIGN_DEADLINE
+  if (maxThreads > 0) hooks.maxThreads = maxThreads;
   if (budgetMs > 0) hooks.deadline = t0 + std::chrono::milliseconds(budgetMs);
 #endif
   long long calls = -1, booleans = -1, imports = -1, exports = -1;
