@@ -89,7 +89,16 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
     if (!hooks.deadline) return std::numeric_limits<double>::infinity();
     return std::chrono::duration<double, std::milli>(*hooks.deadline - std::chrono::steady_clock::now()).count();
   };
-  const auto canStart = [&](double extraAfterLimitMs = 0) { return elapsed() < profile.refinementStartLimitMs + extraAfterLimitMs && remainingMs() >= profile.validationReserveMs; };
+  // Whether a phase may start. A phase held back because the job's own budget has less than the reserve left is remembered: if the search then ends with nothing built, the failure is the budget's
+  // (`resource_limit/deadline`, as when the deadline passes), not a search that ran out (`no_feasible_plan`).
+  bool heldBackByBudget = false;
+  const auto canStart = [&](double extraAfterLimitMs = 0) {
+    if (remainingMs() < profile.validationReserveMs) {
+      heldBackByBudget = true;
+      return false;
+    }
+    return elapsed() < profile.refinementStartLimitMs + extraAfterLimitMs;
+  };
   // What the search did, phase by phase, counted as it goes and written to the log with the outcome. Counts only: the log is compared run to run and between processes, and times are in the trace.
   int scheduleFlatBuilt = 0, scheduleFlatSkipped = 0, scheduleFlatRefusedEarly = 0;
   int curvedConstructed = 0, curvedAxes = 0, curvedRefinements = 0;
@@ -756,6 +765,15 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
     // The census decides what the failure means: mold trapped for every pair of directions sampled is a witnessed obstruction under translation release
     // (evidence at the census resolution, which leans toward "free"); anything else is a search that ran out.
     const bool witnessed = coverage.ran && coverage.best.trappedMm3 > 0.0001 * coverage.moldVolumeMm3;
+    if (heldBackByBudget && !witnessed) {
+      MasterFailure budget = failureOf(MasterOutcomeCode::ResourceLimit, MasterReleaseStage::None,
+                                       "the job's time budget ended the search before a plan was found: no new phase starts in the last " + fmt(profile.validationReserveMs / 1000) + " s of the budget, kept for building and verifying, and " +
+                                           fmt(remainingMs() / 1000) + " s of it were left when the search had to stop. The search was not finished: this says nothing about whether the product can be molded.",
+                                       diagnostics, "deadline");
+      searchLog.push_back(scheduleLine());
+      for (const std::string& line : searchLog) budget.diagnostics.push_back("search: " + line);
+      return makeMasterFailure(std::move(budget), elapsed());
+    }
     MasterFailure none = failureOf(witnessed ? MasterOutcomeCode::WitnessedObstruction : MasterOutcomeCode::NoFeasiblePlan, MasterReleaseStage::None,
                                        "neither a flat parting plane along any of " + std::to_string(axesEvaluated) + " candidate release axes nor a curved parting surface along the " + std::to_string(curvedAxes) +
                                            " most promising lets both halves be pulled apart along one axis. This is a limit of the bounded search (opposing translation, a seam that is a height field), not proof that no rigid two-part solution exists.",
