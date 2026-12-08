@@ -99,6 +99,7 @@ craft_add_test(tst_master_copy_account SOURCES tst_master_copy_account.cpp LIBS 
 craft_add_test(tst_master_resources SOURCES tst_master_resources.cpp LIBS craft_mold craft_mesh_manifold Qt6::Core)
 craft_add_test(tst_master_initial_overlap SOURCES tst_master_initial_overlap.cpp InitialOverlap.cpp InitialOverlap.h TranslationClearance.cpp TranslationClearance.h LIBS craft_mold craft_mesh_manifold Qt6::Core)
 craft_add_test(tst_master_feature_locks SOURCES tst_master_feature_locks.cpp LIBS craft_mold craft_mesh_manifold Qt6::Core)
+craft_add_test(tst_master_resource_stress SOURCES tst_master_resource_stress.cpp StallingMeshEngine.h LIBS craft_mold craft_mesh_manifold Qt6::Core)
 craft_add_test(tst_master_repetition SOURCES tst_master_repetition.cpp LIBS craft_mold craft_mesh_manifold Qt6::Core)
 craft_add_test(tst_master_columns_layout SOURCES tst_master_columns_layout.cpp LIBS craft_mold Qt6::Core)
 craft_add_test(master_campaign_case SOURCES master_campaign_case.cpp LIBS craft_mold craft_mesh_manifold Qt6::Core)

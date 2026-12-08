@@ -29,7 +29,9 @@ std::vector<ReadBackOverlap> readBackOverlaps(const MeshPayload halves[2], const
 
 /// The volume of the overlap of each pair, in order, with the first thing that went wrong in each pair (a mesh that is not a solid, a cancel, a kernel fault). The pairs run on up to three threads, each on
 /// its own copy of the engine; a pair that refuses or fails ends the pairs after it that have not started (their entries are zero and must not be read). See the definition.
-std::vector<double> readBackOverlapVolumes(IMeshGeometryEngine& engine, const std::vector<ReadBackOverlap>& pairs, double toleranceMm, const MasterMoldEngineHooks& hooks, std::vector<std::exception_ptr>& errors);
+std::vector<double> readBackOverlapVolumes(IMeshGeometryEngine& engine, const std::vector<ReadBackOverlap>& pairs, double toleranceMm, const MasterMoldEngineHooks& hooks, std::vector<std::exception_ptr>& errors,
+                                           double stallTimeoutMs = 0, bool* stalled = nullptr);
+/// `stallTimeoutMs` > 0: a pair that has been in the kernel that long is taken to be looping, the threads are given up (they own what they read) and `*stalled` is set; what finished is returned, the rest is zero and must not be read.
 
 struct ReadBackRefusal {
   MasterReleaseStage stage;

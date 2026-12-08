@@ -786,7 +786,11 @@ BuildResult buildCandidateUnguarded(IMeshGeometryEngine& engine, const MasterSee
       const MeshPayload halfMeshes[2] = {plan.halves[0].mesh, plan.halves[1].mesh}, masterMeshes[2] = {plan.masters[0].mesh, plan.masters[1].mesh};
       const std::vector<ReadBackOverlap> pairs = readBackOverlaps(halfMeshes, masterMeshes, productBack, inPrint, allowed);
       std::vector<std::exception_ptr> errors;
-      const std::vector<double> v = readBackOverlapVolumes(engine, pairs, toleranceMm, hooks, errors);
+      bool readBackStalled = false;
+      const std::vector<double> v = readBackOverlapVolumes(engine, pairs, toleranceMm, hooks, errors, profile.sweepTimeoutMs, &readBackStalled);
+      if (readBackStalled)
+        return {std::nullopt, failureOf(MasterOutcomeCode::UnresolvedVerification, MasterReleaseStage::WorkingMoldAssembly,
+                                        "the geometry kernel did not finish reading the exported meshes back within " + fmt(profile.sweepTimeoutMs / 1000) + " s; it may be looping on degenerate geometry, so the pieces as exported are not certified.", {}, "kernel_stalled")};
       throwIfCancelled(hooks);
       const std::string halfNames[2] = {plan.halves[0].name, plan.halves[1].name}, masterNames[2] = {plan.masters[0].name, plan.masters[1].name};
       if (const std::optional<ReadBackRefusal> refusal = judgeReadBack(pairs, v, errors, halfNames, masterNames)) return refuse(refusal->stage, refusal->what);
