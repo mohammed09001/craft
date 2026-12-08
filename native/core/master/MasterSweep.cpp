@@ -171,6 +171,8 @@ SweepOutcome verifySweepCore(IMeshGeometryEngine& engine, const SolidPtr& moving
       double dz = 1, sMin = 0, toleranceMm = 0;
       std::size_t chunkCount = 0;
       std::vector<SolidPtr> pieces;
+      std::vector<double> chunkMs;                     // the time of each chunk, written by the thread that did it
+      std::atomic<std::uint64_t> peakPrivate{0};       // the most private bytes seen when a chunk finished
       std::vector<std::exception_ptr> errors;
       std::atomic<std::size_t> nextChunk{0}, done{0};
       std::atomic<bool> stop{false};  // cancelled or given up: no further chunk is started
@@ -189,6 +191,7 @@ SweepOutcome verifySweepCore(IMeshGeometryEngine& engine, const SolidPtr& moving
     job->toleranceMm = toleranceMm;
     job->chunkCount = (faces.size() + kChunk - 1) / kChunk;
     job->pieces.resize(job->chunkCount);
+    job->chunkMs.assign(job->chunkCount, 0.0);
     job->errors.resize(job->chunkCount);
     const auto worker = [job] {
       IMeshGeometryEngine& eng = *job->engine;
@@ -196,6 +199,7 @@ SweepOutcome verifySweepCore(IMeshGeometryEngine& engine, const SolidPtr& moving
       while (!job->stop.load()) {
         const std::size_t c = job->nextChunk.fetch_add(1);
         if (c >= job->chunkCount) break;
+        const auto chunkStarted = std::chrono::steady_clock::now();
         try {
           unsigned long fault = 0;  // a hardware fault in the kernel on this thread becomes an error of this chunk, not the end of the process
           const bool ok = runGuarded([&] {
@@ -223,6 +227,12 @@ SweepOutcome verifySweepCore(IMeshGeometryEngine& engine, const SolidPtr& moving
           if (!ok) throw CodedError("kernel_fault", "the geometry kernel faulted while sweeping a chunk of faces");
         } catch (...) {
           job->errors[c] = std::current_exception();
+        }
+        job->chunkMs[c] = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - chunkStarted).count();
+        {
+          const std::uint64_t held = processPrivateBytes();
+          std::uint64_t seen = job->peakPrivate.load();
+          while (held > seen && !job->peakPrivate.compare_exchange_weak(seen, held)) {}
         }
         job->done.fetch_add(1);
       }
@@ -268,6 +278,26 @@ SweepOutcome verifySweepCore(IMeshGeometryEngine& engine, const SolidPtr& moving
       }
     }
     throwIfCancelled(hooks);  // a stopped sweep is incomplete and must not be judged
+    {  // the account of the work, from what the chunks recorded
+      out.prisms = static_cast<int>(faces.size());
+      out.chunks = static_cast<int>(job->chunkCount);
+      out.workers = static_cast<int>(workers);
+      out.intersections = out.chunks;
+      for (std::size_t k = 0; k < job->chunkCount; ++k) {
+        const std::size_t inChunk = std::min<std::size_t>(faces.size(), (k + 1) * kChunk) - k * kChunk;
+        if (inChunk > 1) ++out.unions;
+        out.imports += static_cast<int>(inChunk);
+      }
+      out.imports += out.workers;  // each thread's private copy of the moving body
+      std::vector<double> ms = job->chunkMs;
+      std::sort(ms.begin(), ms.end());
+      if (!ms.empty()) {
+        out.chunkMsMin = ms.front();
+        out.chunkMsMedian = ms[ms.size() / 2];
+        out.chunkMsMax = ms.back();
+      }
+      out.peakPrivateMiB = static_cast<double>(job->peakPrivate.load()) / 1048576.0;
+    }
     std::vector<SolidPtr>& pieces = job->pieces;
     for (const std::exception_ptr& e : job->errors)
       if (e) std::rethrow_exception(e);
@@ -275,6 +305,7 @@ SweepOutcome verifySweepCore(IMeshGeometryEngine& engine, const SolidPtr& moving
     for (const SolidPtr& piece : pieces)
       if (piece && !piece->isEmpty()) nonEmpty.push_back(piece);
     if (nonEmpty.empty()) return out;
+    if (nonEmpty.size() > 1) ++out.unions;
     const SolidPtr overlap = nonEmpty.size() == 1 ? nonEmpty[0] : engine.unionOf(nonEmpty);
     out.overlapMm3 = overlap->isEmpty() ? 0.0 : overlap->volume();
     if (out.overlapMm3 <= profile.clearVolumeMm3) return out;

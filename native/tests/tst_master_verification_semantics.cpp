@@ -17,6 +17,7 @@
 #include <cmath>
 
 #include "ManifoldMeshEngine.h"
+#include "MasterFixtureMeshes.h"
 #include "master/MasterSweep.h"
 
 using namespace craft;
@@ -93,6 +94,35 @@ class TstMasterVerificationSemantics : public QObject {
     QVERIFY(std::fabs(blocked.overlapMm3 - 1000.0) < 1e-3);
     const planner::SweepOutcome released = sweep(cube(0, 0, 0), -1, {cube(-5, -5, 10, 20, 20, 5)});  // above: the body leaves it behind
     QCOMPARE(released.verification, MasterVerification::Verified);
+  }
+
+  void aSweepReportsWhatItDid() {
+    // Step 070: the prisms it built, the chunks (of 256), the Booleans, the imports and the chunk times, consistent with one another. An obstacle slab whose underside is cut into 512 triangles.
+    const MeshPayload slab = fixtures::subdivided(fixtures::box(40, 40, 5), 4);  // 3,072 triangles, 512 of them on the underside
+    MeshPayload placed = slab;
+    for (std::size_t i = 0; i < placed.vertexCount(); ++i) {
+      placed.positions[3 * i] -= 10;
+      placed.positions[3 * i + 1] -= 10;
+      placed.positions[3 * i + 2] += 20;  // 20 mm above the moving cube
+    }
+    const SolidPtr obstacle = engine_->solidFromMesh(placed, kTolerance, "slab");
+    const SolidPtr moving = cube(-10, -10, 0, 40, 40, 10);  // as wide as the slab, so that every face of its underside is in the footprint
+    const planner::SweepOutcome o = sweep(moving, 1, {obstacle});
+    QCOMPARE(o.verification, MasterVerification::Blocked);
+    QVERIFY2(o.prisms > 256, qPrintable(QString::number(o.prisms)));
+    QCOMPARE(o.prisms, o.opposingFaces);
+    QCOMPARE(o.chunks, (o.prisms + 255) / 256);
+    QCOMPARE(o.intersections, o.chunks);
+    QVERIFY(o.unions >= o.chunks && o.unions <= o.chunks + 1);  // a union for each chunk of more than one prism, and at most one of the pieces
+    QCOMPARE(o.imports, o.prisms + o.workers);
+    QVERIFY(o.workers >= 1 && o.workers <= o.chunks);
+    QVERIFY(o.chunkMsMin >= 0 && o.chunkMsMin <= o.chunkMsMedian && o.chunkMsMedian <= o.chunkMsMax);
+    QVERIFY(o.chunkMsMax <= o.elapsedMs + 1);
+    QVERIFY(o.peakPrivateMiB > 0);
+    // a clear release does no work at all
+    const planner::SweepOutcome clear = sweep(cube(0, 0, 0), 1, {cube(50, 0, 0)});
+    QCOMPARE(clear.chunks, 0);
+    QCOMPARE(clear.prisms, 0);
   }
 
   void anOverlapBetweenTheTwoLimitsIsNotCertifiedAndNeverClear() {
