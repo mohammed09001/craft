@@ -25,6 +25,7 @@ struct SweepOutcome {
   // went in, the time of each chunk's union and cut, the Booleans (a union for each chunk of more than one prism, one cut for each chunk, one union of the pieces), the solids imported, the threads
   // and the most private memory the process held when a chunk finished.
   int prisms = 0, chunks = 0, workers = 0, unions = 0, intersections = 0, imports = 0;
+  double collectMs = 0;  // finding the opposing faces (the footprint grid, the reach and the sliver filter), before any prism
   double chunkMsMin = 0, chunkMsMedian = 0, chunkMsMax = 0, peakPrivateMiB = 0;
   bool kernelStalled = false;  // a kernel call outlived the time limit and its thread is still running: nothing more may be built in this process
   std::string note;

@@ -42,6 +42,7 @@ namespace craft::planner {
 SweepOutcome verifySweepCore(IMeshGeometryEngine& engine, const SolidPtr& moving, const MeshPayload& movingMesh, double dz, const std::vector<const MeshPayload*>& obstacles,
                          const MasterProcessProfile& profile, double toleranceMm, double reachMm, const MasterMoldEngineHooks& hooks, double thinFilmMm) {
   SweepOutcome out;
+  const auto collectStarted = std::chrono::steady_clock::now();
   const Bounds3 mb = moving->bounds();
   const double sMin = dz > 0 ? mb.min.z : -mb.max.z;
   const double sMax = dz > 0 ? mb.max.z : -mb.min.z;
@@ -141,6 +142,7 @@ SweepOutcome verifySweepCore(IMeshGeometryEngine& engine, const SolidPtr& moving
     faces = std::move(kept);
   }
   out.opposingFaces = static_cast<int>(faces.size());
+  out.collectMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - collectStarted).count();
   if (faces.empty()) return out;
   if (static_cast<int>(faces.size()) > profile.maxSweepPrisms) {
     out.verification = MasterVerification::Unverified;

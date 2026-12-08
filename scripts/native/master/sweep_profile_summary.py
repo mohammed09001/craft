@@ -4,7 +4,7 @@
 
 A sweep longer than ten minutes is counted apart (a machine that went to sleep inside it adds the sleep to a steady clock): it is in the counts and not in the times."""
 import math, re, statistics, sys, collections
-line = re.compile(r'^\[\s*(\d+) ms\] verifying_release (?P<what>[^:]+): (?P<rest>.*) \[(?P<ms>[\d.e+-]+) ms; (?P<prisms>\d+) prisms in (?P<chunks>\d+) chunks on (?P<workers>\d+) thread\(s\), chunk ms min/median/max (?P<cmin>[\d.e+-]+)/(?P<cmed>[\d.e+-]+)/(?P<cmax>[\d.e+-]+); (?P<unions>\d+) unions, (?P<cuts>\d+) cuts, (?P<imports>\d+) imports; process private memory (?P<mem>[\d.e+-]+) MiB at the most\]$')
+line = re.compile(r'^\[\s*(\d+) ms\] verifying_release (?P<what>[^:]+): (?P<rest>.*) \[(?P<ms>[\d.e+-]+) ms; (?P<prisms>\d+) prisms in (?P<chunks>\d+) chunks on (?P<workers>\d+) thread\(s\), chunk ms min/median/max (?P<cmin>[\d.e+-]+)/(?P<cmed>[\d.e+-]+)/(?P<cmax>[\d.e+-]+); (?P<unions>\d+) unions, (?P<cuts>\d+) cuts, (?P<imports>\d+) imports; process private memory (?P<mem>[\d.e+-]+) MiB at the most(?:; opposing faces found in (?P<collect>[\d.e+-]+) ms)?\]$')
 def pct(xs, p):
     xs = sorted(xs); return xs[max(1, math.ceil(p / 100 * len(xs))) - 1]
 rows = []
@@ -35,3 +35,8 @@ print("ended: " + ", ".join(f"{k} {v}" for k, v in ends.items()))
 left = [re.search(r"(\d+) opposing face\(s\) below the kernel's resolution left out \([\d.e+-]+ mm\^2 in all; at most ([\d.e+-]+) mm\^3", m["rest"]) for m in rows]
 left = [x for x in left if x]
 print(f"sweeps that left faces out: {len(left)}; faces left out {sum(int(x.group(1)) for x in left)}; the largest volume they could hide {max((float(x.group(2)) for x in left), default=0):.3g} mm^3")
+collect = [f(m, "collect") for m in rows if m["collect"] is not None]
+if collect:
+    withp = [f(m, "collect") for m in rows if m["collect"] is not None and int(m["prisms"]) > 0]
+    allms = sum(f(m, "ms") for m in rows if m["collect"] is not None)
+    print(f"finding the opposing faces: {sum(collect)/1000:.1f} s of {allms/1000:.0f} s of sweeps ({100*sum(collect)/max(allms,1e-9):.1f} %), over {len(collect)} sweeps; the slowest {max(collect):.0f} ms; P95 {pct(collect,95):.0f} ms")

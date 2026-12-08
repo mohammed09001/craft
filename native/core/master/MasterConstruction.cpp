@@ -619,7 +619,7 @@ BuildResult buildCandidateUnguarded(IMeshGeometryEngine& engine, const MasterSee
                  (s.filmContactMm3 > 0 ? "; " + fmt(s.filmContactMm3) + " mm^3 of overlap counted as contact (films up to " + fmt(s.filmLimitMm) + " mm)" : "") +
                  (s.note.empty() ? "" : "; " + s.note);
       emit("verifying_release", chk.note + " [" + fmt(s.elapsedMs) + " ms; " + std::to_string(s.prisms) + " prisms in " + std::to_string(s.chunks) + " chunks on " + std::to_string(s.workers) + " thread(s), chunk ms min/median/max " + fmt(s.chunkMsMin) + "/" +
-                                    fmt(s.chunkMsMedian) + "/" + fmt(s.chunkMsMax) + "; " + std::to_string(s.unions) + " unions, " + std::to_string(s.intersections) + " cuts, " + std::to_string(s.imports) + " imports; process private memory " + fmt(s.peakPrivateMiB) + " MiB at the most]");
+                                    fmt(s.chunkMsMedian) + "/" + fmt(s.chunkMsMax) + "; " + std::to_string(s.unions) + " unions, " + std::to_string(s.intersections) + " cuts, " + std::to_string(s.imports) + " imports; process private memory " + fmt(s.peakPrivateMiB) + " MiB at the most; opposing faces found in " + fmt(s.collectMs) + " ms]");
       sliding += s.slidingAreaMm2;
       plan.releaseChecks.push_back(chk);
       if (s.verification == MasterVerification::Blocked) return failureOf(MasterOutcomeCode::BlockedRelease, stage, what + " is blocked: " + s.note, {}, "swept_overlap");
@@ -1310,7 +1310,7 @@ BuildResult buildThreePieceUnguarded(IMeshGeometryEngine& engine, const MasterSe
       chk.note = what + ": " + std::to_string(s.opposingFaces) + " opposing face(s)" + (s.slidingAreaMm2 > 0 ? ", " + fmt(s.slidingAreaMm2) + " mm^2 zero-draft sliding contact" : "") +
                  (s.filmContactMm3 > 0 ? "; " + fmt(s.filmContactMm3) + " mm^3 of overlap counted as contact (films up to " + fmt(s.filmLimitMm) + " mm)" : "") + (s.note.empty() ? "" : "; " + s.note);
       emit("verifying_release", chk.note + " [" + fmt(s.elapsedMs) + " ms; " + std::to_string(s.prisms) + " prisms in " + std::to_string(s.chunks) + " chunks on " + std::to_string(s.workers) + " thread(s), chunk ms min/median/max " + fmt(s.chunkMsMin) + "/" +
-                                    fmt(s.chunkMsMedian) + "/" + fmt(s.chunkMsMax) + "; " + std::to_string(s.unions) + " unions, " + std::to_string(s.intersections) + " cuts, " + std::to_string(s.imports) + " imports; process private memory " + fmt(s.peakPrivateMiB) + " MiB at the most]");
+                                    fmt(s.chunkMsMedian) + "/" + fmt(s.chunkMsMax) + "; " + std::to_string(s.unions) + " unions, " + std::to_string(s.intersections) + " cuts, " + std::to_string(s.imports) + " imports; process private memory " + fmt(s.peakPrivateMiB) + " MiB at the most; opposing faces found in " + fmt(s.collectMs) + " ms]");
       sliding += s.slidingAreaMm2;
       plan.releaseChecks.push_back(chk);
       if (s.verification == MasterVerification::Blocked) return failureOf(MasterOutcomeCode::BlockedRelease, stage, what + " is blocked: " + s.note, {}, "swept_overlap");
