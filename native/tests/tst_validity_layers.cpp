@@ -88,7 +88,7 @@ class TstValidityLayers : public QObject {
   void everyCodeOfBothValidatorsHasALayer() {
     for (const char* code : {"part_solid_empty", "part_solid_indices_invalid", "part_solid_non_finite_vertex", "part_solid_triangle_reference_invalid", "part_solid_transform_invalid", "part_solid_degenerate_faces_removed",
                              "part_solid_duplicate_faces_removed", "part_solid_opposite_duplicate_faces", "part_solid_hole_repair_orientation_failed", "part_solid_hole_repair_invalid", "part_solid_triangular_holes_repaired",
-                             "part_solid_open_mesh", "part_solid_non_manifold", "part_solid_bow_tie_vertex", "part_solid_overlapping_components", "part_solid_zero_volume_component", "part_solid_multiple_components",
+                             "part_solid_open_mesh", "part_solid_non_manifold", "part_solid_inconsistent_winding", "part_solid_bow_tie_vertex", "part_solid_overlapping_components", "part_solid_zero_volume_component", "part_solid_multiple_components",
                              "part_solid_audit_budget_exceeded"})
       QVERIFY2(layerOfMoldPartSolidCode(code) != ValidityLayer::Unknown, code);
     for (const char* code : {"non_finite_geometry", "duplicate_face", "open_boundary_edge", "non_manifold_edge", "inconsistent_winding", "disconnected_component", "invalid_volume", "self_intersection", "surface_contact",
@@ -140,9 +140,9 @@ class TstValidityLayers : public QObject {
     {
       Mesh m = baseSolid();
       std::swap(m.i[1], m.i[2]);  // one face flipped
-      // AUDIT FINDING: direct Mold's validation counts edges without their direction and does not test that neighbouring faces agree on orientation, so a single flipped face passes with no
-      // blocker and no warning and no repair; Master Mold finds it (`inconsistent_winding`), repairs it without moving a point and says so. Pinned as it is; the direct tool's validator is a port
-      // of a reference implementation and is not changed here.
+      // AUDIT FINDING, answered by the owner with a warning: direct Mold's validation did not test that neighbouring faces agree on orientation, so a single flipped face passed with no blocker, no
+      // warning and no repair. It now warns (`part_solid_inconsistent_winding`) and still accepts, as the reference does; Master Mold finds it (`inconsistent_winding`), repairs it without moving a
+      // point and says so.
       rows.push_back({"one face flipped", m, true, true, ValidityLayer::Unknown});
     }
     {
@@ -177,7 +177,7 @@ class TstValidityLayers : public QObject {
       const Verdict mo = moldVerdict(r.mesh), ma = masterVerdict(r.mesh);
       qInfo("%-40s | %s; %s; %s | %s; %s; %s", r.name, mo.usable ? "yes" : "no", join(mo.blockers).c_str(), join(mo.warnings).c_str(), ma.usable ? (ma.repaired ? "yes, repaired" : "yes") : "no", join(ma.blockers).c_str(), join(ma.warnings).c_str());
       QVERIFY2(mo.usable == r.moldUsable, (std::string(r.name) + ": direct Mold").c_str());
-      if (std::string(r.name) == "one face flipped") QVERIFY(ma.repaired && layerOfMasterPreflightCode("inconsistent_winding") == ValidityLayer::ClosedSolid && mo.blockers.empty() && mo.warnings.empty());
+      if (std::string(r.name) == "one face flipped") QVERIFY(ma.repaired && layerOfMasterPreflightCode("inconsistent_winding") == ValidityLayer::ClosedSolid && mo.blockers.empty() && mo.warnings.count("part_solid_inconsistent_winding"));
       if (std::string(r.name) == "a face twice") QVERIFY(ma.repaired && mo.warnings.count("part_solid_duplicate_faces_removed"));
       QVERIFY2(ma.usable == r.masterUsable, (std::string(r.name) + ": Master Mold").c_str());
       for (const ValidityLayer l : mo.blockerLayers) QVERIFY2(l != ValidityLayer::Unknown, r.name);

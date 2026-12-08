@@ -70,6 +70,24 @@ EdgeTopology buildEdgeTopology(const std::vector<std::uint32_t>& indices) {
   return topology;
 }
 
+/// Edges shared by exactly two triangles that both run along the edge in the same direction: neighbouring faces that disagree on which side is outside (a flipped face, or a part of the surface
+/// wound the other way). A consistently wound closed solid has none. Counted from the directed edges, apart from the undirected topology above, which keeps only the first direction.
+std::size_t countInconsistentlyWoundEdges(const std::vector<std::uint32_t>& indices) {
+  std::unordered_map<std::uint64_t, std::pair<std::uint32_t, std::uint32_t>> directions;  // undirected edge -> triangles running a -> b (smaller to larger), triangles running b -> a
+  directions.reserve(indices.size());
+  for (std::uint32_t triangle = 0; triangle < indices.size() / 3; ++triangle)
+    for (int e = 0; e < 3; ++e) {
+      const std::uint32_t from = indices[triangle * 3 + e];
+      const std::uint32_t to = indices[triangle * 3 + (e + 1) % 3];
+      auto& counts = directions[edgeKey(from, to)];
+      ++(from < to ? counts.first : counts.second);
+    }
+  std::size_t inconsistent = 0;
+  for (const auto& [key, counts] : directions)
+    if (counts.first + counts.second == 2 && (counts.first == 2 || counts.second == 2)) ++inconsistent;
+  return inconsistent;
+}
+
 struct BoundaryLoopExtraction {
   std::vector<std::vector<std::uint32_t>> loops;
   std::size_t invalidOpenChains = 0;
@@ -390,6 +408,16 @@ PartSolidValidationResult validateAndPreparePartSolid(const std::vector<double>&
     blockers.push_back(blocker("part_solid_non_manifold",
                                "Uploaded model has non-manifold edges: " +
                                    std::to_string(topology.nonManifoldEdgeCount) + "."));
+  }
+
+  // A warning, not a blocker (the validation is a port of the reference implementation and refuses what it always refused): neighbouring faces that disagree on orientation. Master Mold repairs
+  // a face turned inward and says so; this tool does not repair it, and a mold made from such a surface is not reliable.
+  if (topology.openEdgeCount == 0 && topology.nonManifoldEdgeCount == 0) {
+    const std::size_t inconsistent = countInconsistentlyWoundEdges(indices);
+    if (inconsistent > 0)
+      warnings.push_back(warning("part_solid_inconsistent_winding",
+                                 "Uploaded model has " + std::to_string(inconsistent) +
+                                     " edge(s) where neighbouring faces disagree on orientation (a flipped face or part of the surface wound the other way). It is not repaired here; the mold made from it may be unreliable."));
   }
 
   // --- connected components ----------------------------------------------

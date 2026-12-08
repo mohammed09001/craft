@@ -30,6 +30,7 @@ ValidityLayer layerOfMoldPartSolidCode(const std::string& code) {
       {"part_solid_triangular_holes_repaired", ValidityLayer::ClosedSolid},
       {"part_solid_open_mesh", ValidityLayer::ClosedSolid},
       {"part_solid_non_manifold", ValidityLayer::ClosedSolid},
+      {"part_solid_inconsistent_winding", ValidityLayer::ClosedSolid},
       {"part_solid_bow_tie_vertex", ValidityLayer::ClosedSolid},
       {"part_solid_overlapping_components", ValidityLayer::ClosedSolid},
       {"part_solid_zero_volume_component", ValidityLayer::ClosedSolid},
