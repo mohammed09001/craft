@@ -37,6 +37,7 @@ struct MasterProcessProfile {
   double repairBudgetFloorMm = 0.2;               // ...and never less than this
   int maxConstructedCandidates = 6;
   bool directReachQuery = true;            // a release sweep first drops the opposing faces that have no moving material under their footprint (step 073); off: every opposing face gets its prism, as before
+  int sweepRetryGroup = 32;                // a sweep that reaches its time limit cuts the chunks still running again in groups of this many faces before it reports a stall (0: report at once)
   double sweepTimeoutMs = 60000;           // one release sweep may take this long before the kernel is taken to be looping and the release is reported not certified
   int maxSweepPrisms = 12000;               // beyond this the sweep is reported unverified instead of being cut short
   double symmetricVarianceTolerance = 0.05; // two principal variances this close make a body nearly symmetric about the third axis

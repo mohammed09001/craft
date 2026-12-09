@@ -108,6 +108,40 @@ class TstMasterResourceStress : public QObject {
     QVERIFY2(waitFor([&] { return threadsNow() <= before + 1; }, 10000), qPrintable(QString("threads %1 against %2 before").arg(threadsNow()).arg(before)));
   }
 
+  void aChunkThatIsSlowNotLoopingIsCutAgainInSmallGroupsAndTheSweepGoesOn() {
+    // The stall of the knife-edge lens was a chunk whose union of 256 prisms had grown out of proportion and ran past the limit, not a kernel that loops: the same faces in groups of 32 take a second.
+    // Here a union of more than 32 solids hangs (until released) and a smaller one does not: the sweep must give up on the hung threads, cut those chunks again in groups of 32, and certify exactly what a
+    // sweep with no hang certifies. With the retry switched off the same hang is a stall, as before.
+    const Case c = slabCase();
+    profile_.sweepTimeoutMs = 400;
+    const planner::SweepOutcome plain = sweep(c);
+    QVERIFY(!plain.kernelStalled);
+    QCOMPARE(plain.redoneChunks, 0);
+    QVERIFY2(plain.chunks >= 2, qPrintable(QString::number(plain.chunks)));
+
+    const int before = threadsNow();
+    control_->hangUnionAbove = 32;
+    const auto t0 = Clock::now();
+    const planner::SweepOutcome redone = sweep(c);
+    const double took = msSince(t0);
+    QVERIFY2(!redone.kernelStalled, redone.note.c_str());
+    QCOMPARE(redone.redoneChunks, plain.chunks);
+    QCOMPARE(redone.verification, plain.verification);
+    QVERIFY2(std::fabs(redone.overlapMm3 - plain.overlapMm3) <= 1e-9 * std::max(1.0, std::fabs(plain.overlapMm3)), qPrintable(QString("%1 against %2").arg(redone.overlapMm3).arg(plain.overlapMm3)));
+    QVERIFY2(took < 4000, qPrintable(QString::number(took)));  // the limit (0.4 s) and the groups, not a second limit
+    QVERIFY(control_->blocked.load() > 0);                      // the first threads are still in the kernel and are not waited for
+
+    profile_.sweepRetryGroup = 0;
+    const planner::SweepOutcome stalled = sweep(c);
+    QVERIFY(stalled.kernelStalled);
+    QCOMPARE(stalled.verification, MasterVerification::Unverified);
+    profile_.sweepRetryGroup = 32;
+
+    control_->hangUnionAbove = 0;
+    releaseAndWaitForTheThreads();
+    QVERIFY2(waitFor([&] { return threadsNow() <= before + 1; }, 10000), qPrintable(QString("threads %1 against %2 before").arg(threadsNow()).arg(before)));
+  }
+
   void aHungReadBackIsGivenUpWithinItsTimeoutAndTheThreadsOwnWhatTheyRead() {
     const int before = threadsNow();
     bool stalled = false;

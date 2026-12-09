@@ -17,6 +17,7 @@ namespace craft {
 struct StallControl {
   std::atomic<bool> stall{false}, release{false};
   std::atomic<int> blocked{0}, entered{0}, finished{0};
+  std::atomic<std::size_t> hangUnionAbove{0};  // when set, a union of more solids than this hangs the way a stalled intersect does (a union that has grown out of proportion, not a loop)
 };
 
 class StallingMeshEngine final : public IMeshGeometryEngine {
@@ -37,7 +38,16 @@ class StallingMeshEngine final : public IMeshGeometryEngine {
   SolidPtr box(const Bounds3& bounds) override { return inner_->box(bounds); }
   SolidPtr asOriginal(const SolidPtr& solid) override { return inner_->asOriginal(solid); }
   SolidPtr cylinder(double radius, double height, int segments, const Point3& axis, const Point3& origin) override { return inner_->cylinder(radius, height, segments, axis, origin); }
-  SolidPtr unionOf(const std::vector<SolidPtr>& solids) override { return inner_->unionOf(solids); }
+  SolidPtr unionOf(const std::vector<SolidPtr>& solids) override {
+    if (const std::size_t limit = control_->hangUnionAbove.load(); limit > 0 && solids.size() > limit) {
+      ++control_->entered;
+      ++control_->blocked;
+      while (!control_->release.load()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      --control_->blocked;
+      ++control_->finished;
+    }
+    return inner_->unionOf(solids);
+  }
   std::pair<SolidPtr, SolidPtr> splitByPlane(const SolidPtr& solid, const Point3& normal, double originOffset) override { return inner_->splitByPlane(solid, normal, originOffset); }
   SolidPtr translate(const SolidPtr& solid, double dx, double dy, double dz) override { return inner_->translate(solid, dx, dy, dz); }
   SolidPtr rotate(const SolidPtr& solid, double rx, double ry, double rz) override { return inner_->rotate(solid, rx, ry, rz); }

@@ -269,6 +269,7 @@ SweepOutcome verifySweepCore(IMeshGeometryEngine& engine, const SolidPtr& moving
       std::atomic<std::uint64_t> peakPrivate{0};       // the most private bytes seen when a chunk finished
       std::vector<std::exception_ptr> errors;
       std::atomic<std::size_t> nextChunk{0}, done{0};
+      std::vector<char> claimed;                  // per chunk: whose result stands (guarded by mutex): the first of the worker that did it and the redo after the time limit to say so
       std::unique_ptr<std::atomic<int>[]> state;  // per chunk: 0 not started, 1 running, 2 finished (read when the sweep gives up, for the dump below)
       std::atomic<bool> stop{false};  // cancelled or given up: no further chunk is started
       std::size_t exited = 0;         // threads that have returned (guarded by mutex)
@@ -288,45 +289,61 @@ SweepOutcome verifySweepCore(IMeshGeometryEngine& engine, const SolidPtr& moving
     job->pieces.resize(job->chunkCount);
     job->chunkMs.assign(job->chunkCount, 0.0);
     job->errors.resize(job->chunkCount);
+    job->claimed.assign(job->chunkCount, 0);
     job->state.reset(new std::atomic<int>[job->chunkCount]);
     for (std::size_t k = 0; k < job->chunkCount; ++k) job->state[k] = 0;
-    const auto worker = [job] {
-      IMeshGeometryEngine& eng = *job->engine;
+    // The cut of a range of faces: a prism for each, their union, cut against this thread's private copy of the moving body. `ownMoving` is that copy, made on first use.
+    const auto cutRange = [](const std::shared_ptr<ChunkJob>& jobRef, SolidPtr& ownMoving, std::size_t begin, std::size_t end, bool mayShareTheSolid) -> SolidPtr {
+      IMeshGeometryEngine& eng = *jobRef->engine;
+      std::vector<SolidPtr> prisms;
+      for (std::size_t i = begin; i < end; ++i) {
+        const Face& f = jobRef->faces[i];
+        const double length = (f.tMax - jobRef->sMin) + 1.0;
+        prisms.push_back(eng.solidFromMesh(prismMesh(f.a, f.b, f.c, {0, 0, -jobRef->dz * length}), jobRef->toleranceMm, "Sweep prism"));
+      }
+      const SolidPtr swept = prisms.size() == 1 ? prisms[0] : eng.unionOf(prisms);
+      if (!ownMoving) {  // one private copy of the moving body per worker, so no two threads evaluate against the same solid
+        try {
+          ownMoving = eng.solidFromMesh(jobRef->movingMesh, jobRef->toleranceMm, "Sweep moving copy");
+          (void)ownMoving->volume();
+        } catch (const CodedError&) {
+          if (!mayShareTheSolid) throw;
+          ownMoving = jobRef->moving;  // the exported mesh is not accepted as a solid again (it was rounded to float32): use the solid itself
+        }
+      }
+      std::unique_lock<std::mutex> shared(jobRef->sharedSolid, std::defer_lock);
+      if (ownMoving == jobRef->moving) shared.lock();  // one thread at a time on the one solid they would otherwise share
+      SolidPtr cut = eng.intersect(ownMoving, swept);
+      (void)cut->volume();  // the kernel evaluates lazily: force the work here, on this thread, not later on the caller's
+      return cut;
+    };
+    const auto worker = [job, cutRange] {
       SolidPtr ownMoving;
       while (!job->stop.load()) {
         const std::size_t c = job->nextChunk.fetch_add(1);
         if (c >= job->chunkCount) break;
         job->state[c] = 1;
         const auto chunkStarted = std::chrono::steady_clock::now();
+        SolidPtr result;
+        std::exception_ptr error;
         try {
           unsigned long fault = 0;  // a hardware fault in the kernel on this thread becomes an error of this chunk, not the end of the process
-          const bool ok = runGuarded([&] {
-            std::vector<SolidPtr> prisms;
-            const std::size_t end = std::min(job->faces.size(), (c + 1) * kChunk);
-            for (std::size_t i = c * kChunk; i < end; ++i) {
-              const Face& f = job->faces[i];
-              const double length = (f.tMax - job->sMin) + 1.0;
-              prisms.push_back(eng.solidFromMesh(prismMesh(f.a, f.b, f.c, {0, 0, -job->dz * length}), job->toleranceMm, "Sweep prism"));
-            }
-            const SolidPtr swept = prisms.size() == 1 ? prisms[0] : eng.unionOf(prisms);
-            if (!ownMoving) {  // one private copy of the moving body per worker, so no two threads evaluate against the same solid
-              try {
-                ownMoving = eng.solidFromMesh(job->movingMesh, job->toleranceMm, "Sweep moving copy");
-                (void)ownMoving->volume();
-              } catch (const CodedError&) {
-                ownMoving = job->moving;  // the exported mesh is not accepted as a solid again (it was rounded to float32): use the solid itself
-              }
-            }
-            std::unique_lock<std::mutex> shared(job->sharedSolid, std::defer_lock);
-            if (ownMoving == job->moving) shared.lock();  // one thread at a time on the one solid they would otherwise share
-            job->pieces[c] = eng.intersect(ownMoving, swept);
-            (void)job->pieces[c]->volume();  // the kernel evaluates lazily: force the work here, on this thread, not later on the caller's
-          }, &fault);
+          const bool ok = runGuarded([&] { result = cutRange(job, ownMoving, c * kChunk, std::min(job->faces.size(), (c + 1) * kChunk), true); }, &fault);
           if (!ok) throw CodedError("kernel_fault", "the geometry kernel faulted while sweeping a chunk of faces");
         } catch (...) {
-          job->errors[c] = std::current_exception();
+          error = std::current_exception();
         }
-        job->chunkMs[c] = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - chunkStarted).count();
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - chunkStarted).count();
+        {
+          // A chunk the sweep has already redone after its time limit is not written again: this thread is a latecomer whose result nobody reads.
+          std::lock_guard<std::mutex> lock(job->mutex);
+          if (!job->claimed[c]) {
+            job->claimed[c] = 1;
+            job->pieces[c] = result;
+            job->errors[c] = error;
+            job->chunkMs[c] = ms;
+          }
+        }
         {
           const std::uint64_t held = processPrivateBytes();
           std::uint64_t seen = job->peakPrivate.load();
@@ -393,11 +410,102 @@ SweepOutcome verifySweepCore(IMeshGeometryEngine& engine, const SolidPtr& moving
         }
         for (std::thread& t : threads.running) t.detach();
         threads.running.clear();
-        out.kernelStalled = true;
-        out.verification = MasterVerification::Unverified;
-        out.note = "the geometry kernel did not finish this sweep within " + fmt(profile.sweepTimeoutMs / 1000) + " s (" + std::to_string(job->done.load()) + " of " + std::to_string(job->chunkCount) +
-                   " chunks of faces done); it may be looping on degenerate geometry, so the release is not certified.";
-        return out;
+        // A chunk that has run past the limit is usually not looping but slow: the union of its prisms has grown out of proportion (one chunk of the knife-edge lens took 53 s where its faces in groups of 32 take
+        // 1.3 s, with the same volume). The chunks still running, and any not started, are cut again in small groups on fresh threads, within a limit of their own; only when that does not finish either is
+        // the kernel taken to be looping. The thread that is given up keeps running; its result is never read (the claim above).
+        const std::size_t group = static_cast<std::size_t>(std::max(1, profile.sweepRetryGroup));
+        std::vector<std::size_t> pending;
+        for (std::size_t c = 0; c < job->chunkCount; ++c)
+          if (job->state[c].load() != 2) pending.push_back(c);
+        bool redone = false;
+        if (profile.sweepRetryGroup > 0 && !pending.empty() && !jobStopCode(hooks)) {
+          lock.unlock();
+          struct Task { std::size_t chunk, begin, end; };
+          struct Redo {
+            std::vector<Task> tasks;
+            std::vector<SolidPtr> results;
+            std::vector<std::exception_ptr> errors;
+            std::atomic<std::size_t> next{0};
+            std::atomic<bool> stop{false};
+            std::size_t exited = 0;
+            std::mutex mutex;
+            std::condition_variable finished;
+          };
+          const auto redo = std::make_shared<Redo>();
+          for (const std::size_t c : pending)
+            for (std::size_t b = c * kChunk; b < std::min(job->faces.size(), (c + 1) * kChunk); b += group) redo->tasks.push_back({c, b, std::min({job->faces.size(), (c + 1) * kChunk, b + group})});
+          redo->results.resize(redo->tasks.size());
+          redo->errors.resize(redo->tasks.size());
+          const std::size_t redoWorkers = std::min<std::size_t>(redo->tasks.size(), std::max<std::size_t>(1, workers));
+          const auto redoWorker = [redo, job, cutRange] {
+            SolidPtr ownMoving;
+            while (!redo->stop.load()) {
+              const std::size_t k = redo->next.fetch_add(1);
+              if (k >= redo->tasks.size()) break;
+              try {
+                unsigned long fault = 0;
+                const bool ok = runGuarded([&] { redo->results[k] = cutRange(job, ownMoving, redo->tasks[k].begin, redo->tasks[k].end, false); }, &fault);
+                if (!ok) throw CodedError("kernel_fault", "the geometry kernel faulted while sweeping a group of faces");
+              } catch (...) {
+                redo->errors[k] = std::current_exception();
+              }
+            }
+            {
+              std::lock_guard<std::mutex> lk(redo->mutex);
+              ++redo->exited;
+            }
+            redo->finished.notify_all();
+          };
+          std::vector<std::thread> redoThreads;
+          const auto redoStarted = std::chrono::steady_clock::now();
+          for (std::size_t w = 0; w < redoWorkers; ++w) redoThreads.emplace_back(redoWorker);
+          const auto redoDeadline = redoStarted + std::chrono::microseconds(static_cast<long long>(profile.sweepTimeoutMs * 1000));
+          bool finishedInTime = true;
+          {
+            std::unique_lock<std::mutex> lk(redo->mutex);
+            while (!redo->finished.wait_until(lk, std::min(redoDeadline, std::chrono::steady_clock::now() + std::chrono::milliseconds(50)), [&] { return redo->exited >= redoWorkers; })) {
+              if (jobStopCode(hooks)) redo->stop = true;
+              if (std::chrono::steady_clock::now() >= redoDeadline) {
+                redo->stop = true;
+                finishedInTime = false;
+                break;
+              }
+            }
+          }
+          if (!finishedInTime) {
+            for (std::thread& t : redoThreads) t.detach();
+          } else {
+            for (std::thread& t : redoThreads) t.join();
+            throwIfCancelled(hooks);
+            bool failed = false;
+            for (const std::exception_ptr& e : redo->errors) failed = failed || static_cast<bool>(e);
+            if (!failed) {
+              const double redoMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - redoStarted).count();
+              for (const std::size_t c : pending) {
+                std::vector<SolidPtr> parts;
+                for (std::size_t k = 0; k < redo->tasks.size(); ++k)
+                  if (redo->tasks[k].chunk == c && redo->results[k] && !redo->results[k]->isEmpty()) parts.push_back(redo->results[k]);
+                const SolidPtr combined = parts.empty() ? SolidPtr{} : (parts.size() == 1 ? parts[0] : engine.unionOf(parts));
+                std::lock_guard<std::mutex> lk(job->mutex);
+                if (!job->claimed[c]) {  // not finished by the first thread in the meantime
+                  job->claimed[c] = 1;
+                  job->pieces[c] = combined;
+                  job->chunkMs[c] = redoMs;
+                }
+              }
+              out.redoneChunks = static_cast<int>(pending.size());
+              redone = true;
+            }
+          }
+        }
+        if (!redone) {
+          out.kernelStalled = true;
+          out.verification = MasterVerification::Unverified;
+          out.note = "the geometry kernel did not finish this sweep within " + fmt(profile.sweepTimeoutMs / 1000) + " s (" + std::to_string(job->done.load()) + " of " + std::to_string(job->chunkCount) +
+                     " chunks of faces done)" + (profile.sweepRetryGroup > 0 ? ", nor the unfinished ones again in groups of " + std::to_string(group) + " faces" : std::string()) + "; it may be looping on degenerate geometry, so the release is not certified.";
+          return out;
+        }
+        break;  // the pieces are all in: on to the account and the judgment
       }
     }
     throwIfCancelled(hooks);  // a stopped sweep is incomplete and must not be judged
