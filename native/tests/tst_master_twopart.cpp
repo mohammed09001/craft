@@ -206,8 +206,24 @@ class TstMasterTwoPart : public QObject {
     part = engine_->subtract(part, engine_->cylinder(4, 14, 32, {0, 1, 0}, {-5, 4, 0}));  // opens on +y
     return engine_->meshFromSolid(part, {}, "block with two blind holes");
   }
-  void construction_aBlockWithBlindHolesOnTwoFacesGetsAThreePieceMold() {
+  /// A block turned so that its two-face holes can no longer be freed by two halves in two directions, which is what still needs a side core (step 053 gives the unturned block two halves).
+  MeshPayload turnedBlockNeedingASideCore() {
+    MeshPayload turned = blockWithBlindHolesOnAdjacentFaces();
+    rotate(turned, 0.3, -0.5, 0.8, 37);
+    return turned;
+  }
+  void construction_aBlockWithBlindHolesOnTwoFacesGetsTwoHalvesThatLeaveInTwoDirections() {
     const MeshPayload block = blockWithBlindHolesOnAdjacentFaces();
+    const MasterMoldOutcome o = planTwoPartMasters(*engine_, seedFor(block, "ordered halves"));
+    QVERIFY2(o.success(), describe(o).c_str());
+    QCOMPARE(o.plan->masters.size(), std::size_t{2});
+    QCOMPARE(o.plan->halves.size(), std::size_t{2});
+    QCOMPARE(o.plan->materials.size(), std::size_t{2});
+    QCOMPARE(o.plan->seam.kind, std::string("ordered"));
+    verifyIndependently(block, o);
+  }
+  void construction_aTurnedBlockStillGetsAThreePieceMold() {
+    const MeshPayload block = turnedBlockNeedingASideCore();
     const MasterMoldOutcome o = planTwoPartMasters(*engine_, seedFor(block, "three pieces"));
     QVERIFY2(o.success(), describe(o).c_str());
     QCOMPARE(o.plan->masters.size(), std::size_t{3});
@@ -234,7 +250,7 @@ class TstMasterTwoPart : public QObject {
   }
 
   void export_aThreePieceMoldWritesEveryMaster() {
-    const MasterMoldOutcome o = planTwoPartMasters(*engine_, seedFor(blockWithBlindHolesOnAdjacentFaces(), "export three"));
+    const MasterMoldOutcome o = planTwoPartMasters(*engine_, seedFor(turnedBlockNeedingASideCore(), "export three"));
     QVERIFY2(o.success(), describe(o).c_str());
     const auto plan = std::make_shared<const MasterMoldPlan>(*o.plan);
     QTemporaryDir folder;
@@ -257,7 +273,7 @@ class TstMasterTwoPart : public QObject {
   void construction_sideCoresCanBeSwitchedOff() {
     MasterProcessProfile off;
     off.allowSideCores = false;
-    const MasterMoldOutcome o = planTwoPartMasters(*engine_, seedFor(blockWithBlindHolesOnAdjacentFaces(), "no cores"), off);
+    const MasterMoldOutcome o = planTwoPartMasters(*engine_, seedFor(turnedBlockNeedingASideCore(), "no cores"), off);
     QVERIFY(!o.success());
     QVERIFY2(o.failure.has_value() && o.failure->subcode == "needs_side_core", describe(o).c_str());
   }
@@ -586,6 +602,24 @@ class TstMasterTwoPart : public QObject {
     // The mean thickness of the pair is about 0.001 mm, well inside the limit: only the per-body test sees the lump.
     QVERIFY(!filmOf(engine_->unionOf({film, lump}), 0.005));
     QVERIFY(!filmOf(engine_->unionOf({film, engine_->box({{120, 0, 0}, {120.05, 0.05, 0.05}})}), 2e-5));  // 50 um, apart from the film
+  }
+  void contact_aHookFusedToAFilmIsNotContactAndALoneFilmOrSliverIs() {
+    // Step 075: the mean thickness of a body made mostly of film hides a hook standing on it; the local thickness does not. The controls: a sub-resolution sliver (a sheet 1e-5 mm thick), a film, a
+    // film with a corner wall, a real thin hook alone, and the same hook fused to the film (one body, so no per-body test sees it).
+    const auto filmOf = [&](const SolidPtr& s, double limit) { return isContactFilm(engine_->meshFromSolid(s, {}, "overlap"), s->volume(), limit); };
+    const SolidPtr film = engine_->box({{0, 0, 0}, {100, 100, 0.001}});
+    QVERIFY(filmOf(engine_->box({{0, 0, 0}, {100, 100, 1e-5}}), 0.005));  // a sub-resolution sliver
+    QVERIFY(filmOf(film, 0.005));
+    QVERIFY(filmOf(engine_->unionOf({film, engine_->box({{0, 0, 0}, {0.001, 100, 20}})}), 0.005));  // two films in a corner: still contact
+    const SolidPtr hook = engine_->box({{50, 50, 0}, {50.3, 50.3, 0.3}});
+    QVERIFY(!filmOf(hook, 0.005));                                    // a real thin hook alone
+    QVERIFY(!filmOf(engine_->unionOf({film, hook}), 0.005));          // the same hook standing on the film: ONE body, the mean is 0.001 mm
+    QVERIFY(!filmOf(engine_->unionOf({film, engine_->box({{20, 20, 0}, {20.05, 20.05, 0.05}})}), 0.005));  // a 50 um bump fused to it, 10 times the limit
+    QVERIFY(filmOf(engine_->unionOf({film, engine_->box({{20, 20, 0}, {20.05, 20.05, 0.004}})}), 0.005));   // a bump within the limit is still film
+    // an adaptive seam's declared film (0.2 mm) is contact; a 0.5 mm hook on it is not
+    const SolidPtr thick = engine_->box({{0, 0, 0}, {100, 100, 0.15}});
+    QVERIFY(filmOf(thick, 0.2));
+    QVERIFY(!filmOf(engine_->unionOf({thick, engine_->box({{50, 50, 0}, {50.6, 50.6, 0.5}})}), 0.2));
   }
   void fidelity_aSmallLostFeatureMovesTheSampledMaximumNotTheMean() {
     const SolidPtr ball = engine_->sphere(20, 96, {0, 0, 0});

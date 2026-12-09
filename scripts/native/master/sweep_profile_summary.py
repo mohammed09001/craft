@@ -4,7 +4,7 @@
 
 A sweep longer than ten minutes is counted apart (a machine that went to sleep inside it adds the sleep to a steady clock): it is in the counts and not in the times."""
 import math, re, statistics, sys, collections
-line = re.compile(r'^\[\s*(\d+) ms\] verifying_release (?P<what>[^:]+): (?P<rest>.*) \[(?P<ms>[\d.e+-]+) ms; (?P<prisms>\d+) prisms in (?P<chunks>\d+) chunks on (?P<workers>\d+) thread\(s\), chunk ms min/median/max (?P<cmin>[\d.e+-]+)/(?P<cmed>[\d.e+-]+)/(?P<cmax>[\d.e+-]+); (?P<unions>\d+) unions, (?P<cuts>\d+) cuts, (?P<imports>\d+) imports; process private memory (?P<mem>[\d.e+-]+) MiB at the most(?:; opposing faces found in (?P<collect>[\d.e+-]+) ms)?\]$')
+line = re.compile(r'^\[\s*(\d+) ms\] verifying_release (?P<what>[^:]+): (?P<rest>.*) \[(?P<ms>[\d.e+-]+) ms; (?P<prisms>\d+) prisms in (?P<chunks>\d+) chunks on (?P<workers>\d+) thread\(s\), chunk ms min/median/max (?P<cmin>[\d.e+-]+)/(?P<cmed>[\d.e+-]+)/(?P<cmax>[\d.e+-]+); (?P<unions>\d+) unions, (?P<cuts>\d+) cuts, (?P<imports>\d+) imports; process private memory (?P<mem>[\d.e+-]+) MiB at the most(?:; opposing faces found in (?P<collect>[\d.e+-]+) ms)?(?:; (?P<query>\d+) faces resolved clear by the direct query)?\]$')
 def pct(xs, p):
     xs = sorted(xs); return xs[max(1, math.ceil(p / 100 * len(xs))) - 1]
 rows = []

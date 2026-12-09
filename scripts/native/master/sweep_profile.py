@@ -6,7 +6,7 @@ Booleans and imports, the memory, what was left out and how it ended.
 A trace line of a sweep reads  "[ t ms] verifying_release <what>: N opposing face(s) ... [E ms; P prisms in C chunks on W thread(s), chunk ms min/median/max a/b/c; U unions, I cuts, M imports; process private memory X MiB at the most]"."""
 import re, sys
 
-line = re.compile(r'^\[\s*(\d+) ms\] verifying_release (?P<what>[^:]+): (?P<rest>.*) \[(?P<ms>[\d.e+-]+) ms; (?P<prisms>\d+) prisms in (?P<chunks>\d+) chunks on (?P<workers>\d+) thread\(s\), chunk ms min/median/max (?P<cmin>[\d.e+-]+)/(?P<cmed>[\d.e+-]+)/(?P<cmax>[\d.e+-]+); (?P<unions>\d+) unions, (?P<cuts>\d+) cuts, (?P<imports>\d+) imports; process private memory (?P<mem>[\d.e+-]+) MiB at the most(?:; opposing faces found in (?P<collect>[\d.e+-]+) ms)?\]$')
+line = re.compile(r'^\[\s*(\d+) ms\] verifying_release (?P<what>[^:]+): (?P<rest>.*) \[(?P<ms>[\d.e+-]+) ms; (?P<prisms>\d+) prisms in (?P<chunks>\d+) chunks on (?P<workers>\d+) thread\(s\), chunk ms min/median/max (?P<cmin>[\d.e+-]+)/(?P<cmed>[\d.e+-]+)/(?P<cmax>[\d.e+-]+); (?P<unions>\d+) unions, (?P<cuts>\d+) cuts, (?P<imports>\d+) imports; process private memory (?P<mem>[\d.e+-]+) MiB at the most(?:; opposing faces found in (?P<collect>[\d.e+-]+) ms)?(?:; (?P<query>\d+) faces resolved clear by the direct query)?\]$')
 print("| trace | sweep | opposing faces | prisms | chunks | threads | sweep ms | chunk ms min / median / max | unions | cuts | imports | private MiB (process, max) | left out | ended |")
 print("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
 for path in sys.argv[1:]:

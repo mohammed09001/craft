@@ -24,6 +24,7 @@ struct SweepOutcome {
   // What the sweep did, for the profile of step 070 (counts and times; they change no verdict and are not written into the plan): the prisms it built (one for each opposing face kept), the chunks they
   // went in, the time of each chunk's union and cut, the Booleans (a union for each chunk of more than one prism, one cut for each chunk, one union of the pieces), the solids imported, the threads
   // and the most private memory the process held when a chunk finished.
+  int resolvedByQuery = 0;  // opposing faces the direct query found to have no moving material under their footprint at all: no prism was built for them (step 073)
   int prisms = 0, chunks = 0, workers = 0, unions = 0, intersections = 0, imports = 0;
   double collectMs = 0;  // finding the opposing faces (the footprint grid, the reach and the sliver filter), before any prism
   double chunkMsMin = 0, chunkMsMedian = 0, chunkMsMax = 0, peakPrivateMiB = 0;

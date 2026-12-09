@@ -42,10 +42,10 @@ class TstMasterSingleReleaseContract : public QObject {
     for (auto it = files.begin(); it != files.end(); ++it)
       if (it.value().contains(call)) callers << it.key();
     callers.sort();
-    // the definition and declaration, and the construction's calls: the six of a two-part plan and the two of a three-piece plan
+    // the definition and declaration, and the construction's calls: the six of a two-part plan, the two of a three-piece plan and the one that runs the same sweep on the exported meshes
     QCOMPARE(callers, (QStringList{QStringLiteral("core/master/MasterConstruction.cpp"), QStringLiteral("core/master/MasterSweep.cpp"), QStringLiteral("core/master/MasterSweep.h")}));
     const QString& construction = files.value(QStringLiteral("core/master/MasterConstruction.cpp"));
-    QCOMPARE(construction.count(call), 8);
+    QCOMPARE(construction.count(call), 9);  // the six of a two-part plan, the two of a three-piece plan, and the same sweep run again on the exported meshes (steps 076 and 077)
   }
 
   void aThreadIsDetachedOnlyWhereAHungKernelCallIsGivenUp() {

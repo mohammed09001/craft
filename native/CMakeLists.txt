@@ -157,6 +157,10 @@ add_library(craft_mold STATIC
   core/master/MasterConstruction.h
   core/master/MasterPreparation.cpp
   core/master/MasterPreparation.h
+  core/master/MasterOrderedExact.cpp
+  core/master/MasterOrderedExact.h
+  core/master/MasterExportedRelease.cpp
+  core/master/MasterExportedRelease.h
   core/master/MasterReadBack.cpp
   core/master/MasterReadBack.h
   core/master/MasterSeamField.cpp

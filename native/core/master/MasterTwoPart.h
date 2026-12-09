@@ -58,6 +58,13 @@ PlanarAxisEvaluation evaluatePlanarAxis(const std::vector<float>& positions, con
 /// a lump that stands apart from being averaged away by a large film; it only ever refuses what the first accepts. NOT detected: a hook fused into the same
 /// body as a film. (Sampling for local thickness was tried and removed: films whose two faces coincide in float32 were read as lumps and refused good plans.)
 bool isContactFilm(const MeshPayload& overlap, double volumeMm3, double maxThicknessMm);
+/// The area of the surface of `mesh` (a closed overlap) where the body is thicker than `limitMm` along the surface normal, measured by a ray into the body from each triangle (an even stride of 40,000 at most):
+/// the local thickness, which a body made mostly of film does not average away. Used by isContactFilm; exposed for the tests.
+struct LumpMeasure {
+  double areaMm2 = 0;           // the area of the surface where the body is thicker than the limit
+  double impliedVolumeMm3 = 0;  // the volume those faces stand for (a * t / 2 each): about three times the volume of a lump that is really there
+};
+LumpMeasure localLumpMeasure(const MeshPayload& mesh, double limitMm);
 
 /// What a finished master actually holds, measured on its solid: the space inside its bounding box that is not master.
 struct MasterContainment {

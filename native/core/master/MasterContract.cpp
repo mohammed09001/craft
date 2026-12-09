@@ -214,7 +214,7 @@ std::vector<std::string> validateMasterPlan(const MasterMoldPlan& plan) {
     if (!isUnit(h.releaseDirection)) v.push_back(tool + " working half: release direction is not a unit vector.");
     if (!(m.fillVolumeMm3 > 0)) v.push_back(tool + ": non-positive fill volume.");
     if (!(m.minimumWallMm > 0)) v.push_back(tool + ": minimum wall thickness not reported.");
-    if (m.registrationFeatureIds.empty() && !threePiece) v.push_back(tool + ": no registration features.");
+    if (m.registrationFeatureIds.empty() && !threePiece && plan.seam.kind != "ordered") v.push_back(tool + ": no registration features.");  // pieces that leave in different directions locate by their sliding faces, as the pieces of a three-piece mold do
     const MasterMaterialEstimate& e = plan.materials[static_cast<std::size_t>(i)];
     if (static_cast<int>(e.id) != i) v.push_back(tool + ": material estimate id out of order.");
     if (std::abs(e.fillVolumeMm3 - m.fillVolumeMm3) > 1e-9 * std::max(1.0, m.fillVolumeMm3)) v.push_back(tool + ": material estimate disagrees with the fill volume.");

@@ -110,7 +110,7 @@ class TstMasterVerificationSemantics : public QObject {
     const planner::SweepOutcome o = sweep(moving, 1, {obstacle});
     QCOMPARE(o.verification, MasterVerification::Blocked);
     QVERIFY2(o.prisms > 256, qPrintable(QString::number(o.prisms)));
-    QCOMPARE(o.prisms, o.opposingFaces);
+    QCOMPARE(o.prisms + o.resolvedByQuery, o.opposingFaces);  // the faces found are the prisms built and the faces the direct query resolved clear
     QCOMPARE(o.chunks, (o.prisms + 255) / 256);
     QCOMPARE(o.intersections, o.chunks);
     QVERIFY(o.unions >= o.chunks && o.unions <= o.chunks + 1);  // a union for each chunk of more than one prism, and at most one of the pieces

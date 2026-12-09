@@ -15,6 +15,7 @@ struct MasterProcessProfile {
   std::string profileId = "rigidTwoPart";
   std::optional<double> workingWallMm;      // working-mold margin around the part (default: 15 % of the largest extent, clamped to 10..25)
   std::optional<double> sprueRadiusMm;      // final-cast inlet radius (default: 4 % of the largest extent, clamped to 3..8)
+  bool allowOrderedHalves = true;           // two halves that leave in two different directions, made exactly (step 053), tried for the pair of directions the census finds before a side core is
   bool allowSideCores = true;               // a product two halves cannot release may get a third piece, a side core, each cast in its own master (false: refuse it, saying so)
   double ventRadiusMm = 1.0;                // air vents: channels through half A over the cavity's other high points (0: none)
   int maxVents = 8;
@@ -35,6 +36,7 @@ struct MasterProcessProfile {
   double repairBudgetShareOfLongestSide = 0.005;  // how far a rebuilt surface (a source that crosses itself, rebuilt on a lattice) may lie from the original, as a share of its longest side...
   double repairBudgetFloorMm = 0.2;               // ...and never less than this
   int maxConstructedCandidates = 6;
+  bool directReachQuery = true;            // a release sweep first drops the opposing faces that have no moving material under their footprint (step 073); off: every opposing face gets its prism, as before
   double sweepTimeoutMs = 60000;           // one release sweep may take this long before the kernel is taken to be looping and the release is reported not certified
   int maxSweepPrisms = 12000;               // beyond this the sweep is reported unverified instead of being cut short
   double symmetricVarianceTolerance = 0.05; // two principal variances this close make a body nearly symmetric about the third axis

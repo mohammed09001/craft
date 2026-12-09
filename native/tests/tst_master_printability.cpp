@@ -31,7 +31,9 @@ class TstMasterPrintability : public QObject {
     SolidPtr part = engine_->box({{-15, -15, -15}, {15, 15, 15}});
     part = engine_->subtract(part, engine_->cylinder(4, 14, 32, {1, 0, 0}, {4, -5.13, -4.87}));
     part = engine_->subtract(part, engine_->cylinder(4, 14, 32, {0, 1, 0}, {5.17, 4, 4.91}));
-    return engine_->meshFromSolid(part, {}, "block with two blind holes");
+    MeshPayload block = engine_->meshFromSolid(part, {}, "block with two blind holes");
+    rotate(block, 0.3, -0.5, 0.8, 37);  // turned: two halves in two directions no longer free it, so it still takes a side core (three pieces)
+    return block;
   }
 
  private slots:

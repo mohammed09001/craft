@@ -29,6 +29,8 @@
 #include "master/MasterGuard.h"
 #include "master/MasterPlanning.h"
 #include "master/MasterTolerances.h"
+#include "master/MasterExportedRelease.h"
+#include "master/MasterOrderedExact.h"
 #include "master/MasterReadBack.h"
 #include "master/MasterSplit.h"
 #include "master/MeshRepair.h"
@@ -619,7 +621,7 @@ BuildResult buildCandidateUnguarded(IMeshGeometryEngine& engine, const MasterSee
                  (s.filmContactMm3 > 0 ? "; " + fmt(s.filmContactMm3) + " mm^3 of overlap counted as contact (films up to " + fmt(s.filmLimitMm) + " mm)" : "") +
                  (s.note.empty() ? "" : "; " + s.note);
       emit("verifying_release", chk.note + " [" + fmt(s.elapsedMs) + " ms; " + std::to_string(s.prisms) + " prisms in " + std::to_string(s.chunks) + " chunks on " + std::to_string(s.workers) + " thread(s), chunk ms min/median/max " + fmt(s.chunkMsMin) + "/" +
-                                    fmt(s.chunkMsMedian) + "/" + fmt(s.chunkMsMax) + "; " + std::to_string(s.unions) + " unions, " + std::to_string(s.intersections) + " cuts, " + std::to_string(s.imports) + " imports; process private memory " + fmt(s.peakPrivateMiB) + " MiB at the most; opposing faces found in " + fmt(s.collectMs) + " ms]");
+                                    fmt(s.chunkMsMedian) + "/" + fmt(s.chunkMsMax) + "; " + std::to_string(s.unions) + " unions, " + std::to_string(s.intersections) + " cuts, " + std::to_string(s.imports) + " imports; process private memory " + fmt(s.peakPrivateMiB) + " MiB at the most; opposing faces found in " + fmt(s.collectMs) + " ms; " + std::to_string(s.resolvedByQuery) + " faces resolved clear by the direct query]");
       sliding += s.slidingAreaMm2;
       plan.releaseChecks.push_back(chk);
       if (s.verification == MasterVerification::Blocked) return failureOf(MasterOutcomeCode::BlockedRelease, stage, what + " is blocked: " + s.note, {}, "swept_overlap");
@@ -794,6 +796,22 @@ BuildResult buildCandidateUnguarded(IMeshGeometryEngine& engine, const MasterSee
       throwIfCancelled(hooks);
       const std::string halfNames[2] = {plan.halves[0].name, plan.halves[1].name}, masterNames[2] = {plan.masters[0].name, plan.masters[1].name};
       if (const std::optional<ReadBackRefusal> refusal = judgeReadBack(pairs, v, errors, halfNames, masterNames)) return refuse(refusal->stage, refusal->what);
+    }
+
+    // ---- the release motions again on the exported meshes (steps 076 and 077): what is printed and cast is these meshes, single precision, in their own frames ----
+    {
+      throwIfCancelled(hooks);
+      emit("verifying_release", "sweeping each release motion over the exported halves, masters and product");
+      const MeshPayload productExported = mapMesh(partMesh, toModel);
+      const ExportedSweep sweepExported = [&](const SolidPtr& moving, const MeshPayload& movingMesh, double dz, const std::vector<const MeshPayload*>& obstacles) {
+        return verifySweep(engine, moving, movingMesh, dz, obstacles, profile, toleranceMm, reachMm, hooks, thinFilm);
+      };
+      const ExportedRecord recordExported = [&](MasterReleaseStage stage, MasterToolId subject, const Point3& direction, const SweepOutcome& outcome, const std::string& what) {
+        const std::optional<MasterFailure> failure = record(stage, subject, direction, outcome, what);
+        plan.releaseChecks.back().method = "translation-sweep on the exported meshes (single precision, as printed and cast; opposing faces extruded back over the moving solid, exact intersection)";
+        return failure;
+      };
+      if (auto f = verifyExportedRelease(engine, plan.halves, plan.masters, productExported, toleranceMm, hooks, sweepExported, recordExported)) return {std::nullopt, *f};
     }
 
     // Printed base down, a face turned down more than 45 degrees from vertical above the bed needs support.
@@ -1100,7 +1118,7 @@ std::string finReport(const MeshPayload& m) {
 
 /// The three-piece build: see MasterConstruction.h.
 BuildResult buildThreePieceUnguarded(IMeshGeometryEngine& engine, const MasterSeedSnapshot& seed, const MasterProcessProfile& profile, const V3& u, const V3& vModel, double toleranceMm,
-                                     double reachMm, const MasterMoldEngineHooks& hooks, const std::function<void(const char*, const std::string&)>& emit) {
+                                     double reachMm, const MasterMoldEngineHooks& hooks, const std::function<void(const char*, const std::string&)>& emit, bool ordered = false) {
   BuildResult result;
   try {
     // The frame of the two release directions: z along u and x along the part of v square to it, when the two are square to each other (the usual case of a block with
@@ -1143,7 +1161,31 @@ BuildResult buildThreePieceUnguarded(IMeshGeometryEngine& engine, const MasterSe
     // verified in full below.
     std::optional<MasterFailure> pieceFailure;
     ShadowSplit split;
-    for (const double multiple : {1.0, 3.0, 10.0, 30.0}) {
+    if (ordered) {
+      // Step 053: two halves that leave in two directions, made exactly (MasterOrderedExact.h); no side core.
+      const OrderedHalves made = makeOrderedHalves(engine, part, partMesh, env, vPull, toleranceMm, hooks);
+      if (!made.made) return {std::nullopt, failureOf(MasterOutcomeCode::ConstructionFailure, MasterReleaseStage::None, "two halves leaving along " + axisText(u) + " and then " + axisText(vModel) + " cannot be made: " + made.why + ".", {}, "ordered_infeasible")};
+      const double moldVolume = envBox->volume() - part->volume();
+      const auto realBodies = [&](const SolidPtr& solid) {
+        std::vector<SolidPtr> real;
+        if (solid->isEmpty()) return real;
+        for (const SolidPtr& body : engine.decompose(solid))
+          if (!body->isEmpty() && std::fabs(body->volume()) >= 1e-3 + 1e-5 * moldVolume) real.push_back(body);
+        return real;
+      };
+      const std::vector<SolidPtr> halfA = realBodies(engine.subtract(made.a, sprue)), halfB = realBodies(made.b);
+      if (halfA.size() != 1 || halfB.size() != 1)
+        return {std::nullopt, failureOf(MasterOutcomeCode::ConstructionFailure, MasterReleaseStage::None, "half A is in " + std::to_string(halfA.size()) + " piece(s) and half B in " + std::to_string(halfB.size()) + "; each must be one body.", {}, "not_single_closed_solid")};
+      pieces.push_back({{"Working half A", halfA.front(), {}, {}}, {0, 0, 1}, MasterToolId::A, {}});
+      pieces.push_back({{"Working half B", halfB.front(), {}, {}}, vPull, MasterToolId::B, {}});
+      for (Piece& p : pieces) {
+        p.g.mesh = exportMesh(engine, p.g.solid, p.g.label.c_str());
+        p.g.facts = analyzeSolidBody(p.g.mesh);
+        if (!(p.g.facts.componentCount == 1 && p.g.facts.watertight && p.g.facts.manifold && p.g.facts.volumeMm3 > 0))
+          return {std::nullopt, failureOf(MasterOutcomeCode::ConstructionFailure, MasterReleaseStage::None, p.g.label + " is not a single closed solid (" + factsText(p.g.mesh) + ").", {}, "not_single_closed_solid")};
+      }
+    }
+    for (const double multiple : ordered ? std::initializer_list<double>{} : std::initializer_list<double>{1.0, 3.0, 10.0, 30.0}) {
       pieceFailure.reset();
       pieces.clear();
       split = splitByShadows(engine, part, partMesh, envBox, Point3{0, 0, 1}, toleranceMm, multiple * reachMm, hooks);
@@ -1314,7 +1356,7 @@ BuildResult buildThreePieceUnguarded(IMeshGeometryEngine& engine, const MasterSe
       chk.note = what + ": " + std::to_string(s.opposingFaces) + " opposing face(s)" + (s.slidingAreaMm2 > 0 ? ", " + fmt(s.slidingAreaMm2) + " mm^2 zero-draft sliding contact" : "") +
                  (s.filmContactMm3 > 0 ? "; " + fmt(s.filmContactMm3) + " mm^3 of overlap counted as contact (films up to " + fmt(s.filmLimitMm) + " mm)" : "") + (s.note.empty() ? "" : "; " + s.note);
       emit("verifying_release", chk.note + " [" + fmt(s.elapsedMs) + " ms; " + std::to_string(s.prisms) + " prisms in " + std::to_string(s.chunks) + " chunks on " + std::to_string(s.workers) + " thread(s), chunk ms min/median/max " + fmt(s.chunkMsMin) + "/" +
-                                    fmt(s.chunkMsMedian) + "/" + fmt(s.chunkMsMax) + "; " + std::to_string(s.unions) + " unions, " + std::to_string(s.intersections) + " cuts, " + std::to_string(s.imports) + " imports; process private memory " + fmt(s.peakPrivateMiB) + " MiB at the most; opposing faces found in " + fmt(s.collectMs) + " ms]");
+                                    fmt(s.chunkMsMedian) + "/" + fmt(s.chunkMsMax) + "; " + std::to_string(s.unions) + " unions, " + std::to_string(s.intersections) + " cuts, " + std::to_string(s.imports) + " imports; process private memory " + fmt(s.peakPrivateMiB) + " MiB at the most; opposing faces found in " + fmt(s.collectMs) + " ms; " + std::to_string(s.resolvedByQuery) + " faces resolved clear by the direct query]");
       sliding += s.slidingAreaMm2;
       plan.releaseChecks.push_back(chk);
       if (s.verification == MasterVerification::Blocked) return failureOf(MasterOutcomeCode::BlockedRelease, stage, what + " is blocked: " + s.note, {}, "swept_overlap");
@@ -1382,9 +1424,26 @@ BuildResult buildThreePieceUnguarded(IMeshGeometryEngine& engine, const MasterSe
       for (const auto& o : kept) others.push_back(&o.second);
       if (auto f = record(MasterReleaseStage::WorkingMoldAssembly, pieces[k].id, pieces[k].dir, sweep(moving.first, moving.second, 1, others), pieces[k].g.label + " off half B, the product and the other cores")) return {std::nullopt, *f};
     }
+    if (ordered) {
+      // Half B leaves along its own direction, the product leaves it the other way: each motion in a frame where it is +z (the same sweep).
+      const auto inFrameOf = [&](const V3& dir, const SolidPtr& solid, const char* label) {
+        const SolidPtr t = engine.transform(solid, fromFrame(frameForAxis(dir)).m);
+        return std::make_pair(t, exportMesh(engine, t, label));
+      };
+      const auto bMoving = inFrameOf(pieces[1].dir, pieces[1].g.solid, "Half B"), bProduct = inFrameOf(pieces[1].dir, part, "Product");
+      if (auto f = record(MasterReleaseStage::WorkingMoldAssembly, MasterToolId::B, pieces[1].dir, sweep(bMoving.first, bMoving.second, 1, {&bProduct.second}), "working half B off the product")) return {std::nullopt, *f};
+      const V3 backB = {-pieces[1].dir[0], -pieces[1].dir[1], -pieces[1].dir[2]};
+      const auto productMoving = inFrameOf(backB, part, "Product"), bObstacle = inFrameOf(backB, pieces[1].g.solid, "Half B");
+      if (auto f = record(MasterReleaseStage::ProductRelease, MasterToolId::A, pieces[0].dir, sweep(productMoving.first, productMoving.second, 1, {&bObstacle.second}), "product out of half B")) return {std::nullopt, *f};
+    } else {
     if (auto f = record(MasterReleaseStage::WorkingMoldAssembly, MasterToolId::B, pieces[1].dir, sweep(pieces[1].g.solid, pieces[1].g.mesh, -1, {&partMesh}), "working half B off the product")) return {std::nullopt, *f};
     if (auto f = record(MasterReleaseStage::ProductRelease, MasterToolId::A, pieces[0].dir, sweep(part, partMesh, 1, {&pieces[1].g.mesh}), "product out of half B")) return {std::nullopt, *f};
-    if (auto f = record(MasterReleaseStage::ProductRelease, MasterToolId::B, pieces[1].dir, sweep(part, partMesh, -1, {&pieces[0].g.mesh}), "product out of half A")) return {std::nullopt, *f};
+    }
+    // The product out of half A is half A off the product seen from the other body: the same relative motion, already certified above by "half A off the other pieces and the product" (an ordered mold has
+    // no second sweep for it: the tilted facets of a cylinder make the two prisms differ by a film, and the one that matters is the one that moves the half).
+    if (!ordered) {
+      if (auto f = record(MasterReleaseStage::ProductRelease, MasterToolId::B, pieces[1].dir, sweep(part, partMesh, -1, {&pieces[0].g.mesh}), "product out of half A")) return {std::nullopt, *f};
+    }
 
     // ---- reproduction fidelity: the pieces must leave exactly the product plus the inlet (taken away one piece at a time) ----
     throwIfCancelled(hooks);
@@ -1421,9 +1480,12 @@ BuildResult buildThreePieceUnguarded(IMeshGeometryEngine& engine, const MasterSe
     const Affine fromModel = fromFrame(frame);
     const auto toModel = [&](const V3& p) { return frame.inverse(p); };
     plan.sourceGeometryVersion = seed.sourceGeometryVersion;
-    plan.seam.kind = "three-piece";
+    plan.seam.kind = ordered ? "ordered" : "three-piece";
     plan.seam.pullAxis = toPoint(u);
     plan.seam.planeOffsetMm = 0;
+    if (ordered)
+      plan.seam.description = "two halves that leave in two directions: half A along " + axisText(u) + ", then half B along " + axisText(vModel) + "; the cut is the product's own silhouette along +u (walls parallel to u) and the faces of the product, made exactly, no side core.";
+    else
     plan.seam.description = "three pieces: half A leaves along " + axisText(u) + ", then " + std::to_string(pieces.size() - 2) + " side core(s) along " + axisText(vModel) + ", then half B along " + axisText(scaled(u, -1)) +
                             "; A is the mold that sees out along +u, B the mold hidden from +u that sees out along -u, the cores what is seen along neither.";
     plan.masters.resize(pieces.size());
@@ -1451,6 +1513,22 @@ BuildResult buildThreePieceUnguarded(IMeshGeometryEngine& engine, const MasterSe
       half.releaseDirection = direction(pieces[i].dir);
       plan.materials[i] = estimateMasterMaterial(pieces[i].id, m.fillVolume, profile.wasteMargin, profile.workingMoldDensityGPerCm3);
     }
+    // ---- the release motions again on the exported meshes (steps 076 and 077) ----
+    {
+      throwIfCancelled(hooks);
+      emit("verifying_release", "sweeping each release motion over the exported pieces, masters and product");
+      const MeshPayload productExported = mapMesh(partMesh, toModel);
+      const ExportedSweep sweepExported = [&](const SolidPtr& moving, const MeshPayload& movingMesh, double dz, const std::vector<const MeshPayload*>& obstacles) { return sweep(moving, movingMesh, dz, obstacles); };
+      const ExportedRecord recordExported = [&](MasterReleaseStage stage, MasterToolId subject, const Point3& direction, const SweepOutcome& outcome, const std::string& what) {
+        const std::optional<MasterFailure> failure = record(stage, subject, V3{direction.x, direction.y, direction.z}, outcome, what);
+        plan.releaseChecks.back().method = "translation-sweep on the exported meshes (single precision, as printed and cast; opposing faces extruded back over the moving solid, exact intersection)";
+        return failure;
+      };
+      if (auto f = verifyExportedRelease(engine, plan.halves, plan.masters, productExported, toleranceMm, hooks, sweepExported, recordExported)) return {std::nullopt, *f};
+    }
+    if (ordered)
+      plan.warnings.push_back("Two halves that leave in two directions: take half A off first (along " + axisText(u) + "), then half B (along " + axisText(vModel) + "); each half is cast in its own master.");
+    else
     plan.warnings.push_back("A three-piece mold: half A, " + std::to_string(pieces.size() - 2) + " side core(s) and half B are cast in separate masters. Assemble B, put the core(s) in, then A; to release, take A off first (along " +
                             axisText(u) + "), then the core(s) (along " + axisText(vModel) + "), then B.");
     plan.warnings.push_back("No registration keys: the pieces locate by their sliding faces, which are parallel to the pull. Clamp them, or add keys by hand.");
@@ -1486,7 +1564,20 @@ BuildResult buildThreePiece(IMeshGeometryEngine& engine, const MasterSeedSnapsho
                             const MasterMoldEngineHooks& hooks, const std::function<void(const char*, const std::string&)>& emit) {
   BuildResult built;
   unsigned long fault = 0;
-  if (runGuarded([&] { built = buildThreePieceUnguarded(engine, seed, profile, u, v, toleranceMm, reachMm, hooks, emit); }, &fault)) return built;
+  if (runGuarded([&] { built = buildThreePieceUnguarded(engine, seed, profile, u, v, toleranceMm, reachMm, hooks, emit, false); }, &fault)) return built;
+  char code[24];
+  std::snprintf(code, sizeof code, "0x%08lX", fault);
+  BuildResult failed;
+  failed.failure = failureOf(MasterOutcomeCode::ConstructionFailure, MasterReleaseStage::None,
+                             std::string("the geometry kernel faulted (exception code ") + code + ") while building and verifying the three-piece mold; nothing from it was used.", {}, "kernel_fault");
+  return failed;
+}
+
+BuildResult buildOrdered(IMeshGeometryEngine& engine, const MasterSeedSnapshot& seed, const MasterProcessProfile& profile, const V3& u, const V3& v, double toleranceMm, double reachMm,
+                         const MasterMoldEngineHooks& hooks, const std::function<void(const char*, const std::string&)>& emit) {
+  BuildResult built;
+  unsigned long fault = 0;
+  if (runGuarded([&] { built = buildThreePieceUnguarded(engine, seed, profile, u, v, toleranceMm, reachMm, hooks, emit, true); }, &fault)) return built;
   char code[24];
   std::snprintf(code, sizeof code, "0x%08lX", fault);
   BuildResult failed;

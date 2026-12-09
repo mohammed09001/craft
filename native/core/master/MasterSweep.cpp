@@ -142,6 +142,98 @@ SweepOutcome verifySweepCore(IMeshGeometryEngine& engine, const SolidPtr& moving
     faces = std::move(kept);
   }
   out.opposingFaces = static_cast<int>(faces.size());
+  // Step 073, the direct query: the prism of an opposing face is its footprint extruded back along the motion, so it can meet the moving body only where some triangle of the moving body lies under that
+  // footprint. A face whose footprint (grown by the input's own resolution) is overlapped by no footprint of the moving body is resolved clear without building its prism or asking the kernel
+  // anything; every other face goes to the kernel as before, which is the exact resolution. The test is conservative (a separation must exceed the margin to count; a degenerate triangle is a segment or
+  // a point and is still compared), so a face that could touch material is never dropped.
+  if (!faces.empty() && profile.directReachQuery) {
+    const std::size_t mt = movingMesh.triangleCount();
+    struct Foot { double x[3], y[3], lox, hix, loy, hiy; };
+    std::vector<Foot> feet(mt);
+    for (std::size_t i = 0; i < mt; ++i) {
+      Foot& f = feet[i];
+      f.lox = f.loy = kInf;
+      f.hix = f.hiy = -kInf;
+      for (int k = 0; k < 3; ++k) {
+        const std::size_t vi = movingMesh.indices[3 * i + static_cast<std::size_t>(k)];
+        f.x[k] = movingMesh.positions[3 * vi];
+        f.y[k] = movingMesh.positions[3 * vi + 1];
+        f.lox = std::min(f.lox, f.x[k]);
+        f.hix = std::max(f.hix, f.x[k]);
+        f.loy = std::min(f.loy, f.y[k]);
+        f.hiy = std::max(f.hiy, f.y[k]);
+      }
+    }
+    const int grid = std::clamp(static_cast<int>(std::sqrt(static_cast<double>(std::max<std::size_t>(mt, 1))) / 2), 8, 512);
+    const double gw = std::max(1e-9, (mb.max.x - mb.min.x) / grid), gh = std::max(1e-9, (mb.max.y - mb.min.y) / grid);
+    const auto gx = [&](double x) { return std::clamp(static_cast<int>(std::floor((x - mb.min.x) / gw)), 0, grid - 1); };
+    const auto gy = [&](double y) { return std::clamp(static_cast<int>(std::floor((y - mb.min.y) / gh)), 0, grid - 1); };
+    std::vector<std::uint32_t> cellStart(static_cast<std::size_t>(grid) * grid + 1, 0), cellItems;
+    for (const Foot& f : feet)
+      for (int a = gx(f.lox); a <= gx(f.hix); ++a)
+        for (int b = gy(f.loy); b <= gy(f.hiy); ++b) ++cellStart[static_cast<std::size_t>(a * grid + b) + 1];
+    for (std::size_t k = 0; k + 1 < cellStart.size(); ++k) cellStart[k + 1] += cellStart[k];
+    cellItems.resize(cellStart.back());
+    {
+      std::vector<std::uint32_t> next(cellStart.begin(), cellStart.end() - 1);
+      for (std::size_t i = 0; i < mt; ++i)
+        for (int a = gx(feet[i].lox); a <= gx(feet[i].hix); ++a)
+          for (int b = gy(feet[i].loy); b <= gy(feet[i].hiy); ++b) cellItems[next[static_cast<std::size_t>(a * grid + b)]++] = static_cast<std::uint32_t>(i);
+    }
+    const double margin = std::max(reachMm, 2 * toleranceMm);
+    const auto overlap2D = [&](const double ax[3], const double ay[3], const double bx[3], const double by[3]) {
+      for (int pass = 0; pass < 2; ++pass) {
+        const double* px = pass == 0 ? ax : bx;
+        const double* py = pass == 0 ? ay : by;
+        for (int e = 0; e < 3; ++e) {
+          const int e2 = (e + 1) % 3;
+          double nx = py[e2] - py[e], ny = px[e] - px[e2];  // the normal of this edge
+          const double len = std::sqrt(nx * nx + ny * ny);
+          if (!(len > 1e-300)) continue;
+          nx /= len;
+          ny /= len;
+          double lowA = kInf, highA = -kInf, lowB = kInf, highB = -kInf;
+          for (int k = 0; k < 3; ++k) {
+            const double da = nx * ax[k] + ny * ay[k], db = nx * bx[k] + ny * by[k];
+            lowA = std::min(lowA, da);
+            highA = std::max(highA, da);
+            lowB = std::min(lowB, db);
+            highB = std::max(highB, db);
+          }
+          if (highA < lowB - margin || highB < lowA - margin) return false;
+        }
+      }
+      return true;
+    };
+    std::vector<std::uint32_t> stamp(mt, 0);
+    std::uint32_t round = 0;
+    std::vector<Face> kept;
+    kept.reserve(faces.size());
+    for (const Face& f : faces) {
+      const double fx[3] = {f.a[0], f.b[0], f.c[0]}, fy[3] = {f.a[1], f.b[1], f.c[1]};
+      const double lox = std::min({fx[0], fx[1], fx[2]}) - margin, hix = std::max({fx[0], fx[1], fx[2]}) + margin, loy = std::min({fy[0], fy[1], fy[2]}) - margin, hiy = std::max({fy[0], fy[1], fy[2]}) + margin;
+      ++round;
+      bool reaches = false;
+      for (int a = gx(lox); a <= gx(hix) && !reaches; ++a)
+        for (int b = gy(loy); b <= gy(hiy) && !reaches; ++b) {
+          const std::size_t cell = static_cast<std::size_t>(a * grid + b);
+          for (std::uint32_t it = cellStart[cell]; it < cellStart[cell + 1]; ++it) {
+            const std::uint32_t id = cellItems[it];
+            if (stamp[id] == round) continue;
+            stamp[id] = round;
+            const Foot& m = feet[id];
+            if (m.hix < lox || m.lox > hix || m.hiy < loy || m.loy > hiy) continue;
+            if (overlap2D(fx, fy, m.x, m.y)) {
+              reaches = true;
+              break;
+            }
+          }
+        }
+      if (reaches) kept.push_back(f);
+    }
+    out.resolvedByQuery = static_cast<int>(faces.size() - kept.size());
+    faces = std::move(kept);
+  }
   out.collectMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - collectStarted).count();
   if (faces.empty()) return out;
   if (static_cast<int>(faces.size()) > profile.maxSweepPrisms) {
@@ -380,7 +472,70 @@ bool isContactFilm(const MeshPayload& overlap, double volumeMm3, double maxThick
   const double local = std::max(maxThicknessMm, kContactLumpFloorMm);
   for (std::size_t b = 0; b < bodyArea.size(); ++b)
     if (bodyArea[b] > 0 && 2 * std::fabs(bodies.volume[b]) / bodyArea[b] > local) return false;
-  return true;
+  // The mean of a body can still hide a lump FUSED to a film (a hook standing on the sheet that the same body is mostly made of): the thickness is measured where it is, on the surface (step 075).
+  const LumpMeasure lump = localLumpMeasure(overlap, local);
+  // Thickness below the noise of the coordinates is not a thickness: two surfaces that coincide to a few micrometres (the rounding of a model far from the origin, or of a rotated one) make a sheet whose
+  // inward rays leave it through its cracks and strike the far side of the part. Those lumps claim more volume than the whole overlap holds; a lump that is really there claims about three times its own.
+  // A measurement that claims more than four times the body's volume is not believed, and the body is judged by its mean as before (it is then numeric epsilon, not a hook).
+  const bool believed = lump.impliedVolumeMm3 <= 4 * std::fabs(volumeMm3);
+  return !(believed && lump.areaMm2 > local * local);
+}
+
+LumpMeasure localLumpMeasure(const MeshPayload& mesh, double limitMm) {
+  const std::size_t tc = mesh.triangleCount();
+  if (tc == 0) return {};
+  const TriangleTree<double> tree(mesh.positions.data(), mesh.indices.data(), tc);
+  // Every triangle up to 40,000 of them (an overlap of a film is a few thousand); beyond that an even stride, each counted for the triangles it stands for.
+  const std::size_t stride = std::max<std::size_t>(1, tc / 40000);
+  Bounds3 box;
+  box.min = {1e300, 1e300, 1e300};
+  box.max = {-1e300, -1e300, -1e300};
+  for (std::size_t v = 0; v < mesh.vertexCount(); ++v) {
+    box.min = {std::min(box.min.x, mesh.positions[3 * v]), std::min(box.min.y, mesh.positions[3 * v + 1]), std::min(box.min.z, mesh.positions[3 * v + 2])};
+    box.max = {std::max(box.max.x, mesh.positions[3 * v]), std::max(box.max.y, mesh.positions[3 * v + 1]), std::max(box.max.z, mesh.positions[3 * v + 2])};
+  }
+  const double extent = std::max({box.max.x - box.min.x, box.max.y - box.min.y, box.max.z - box.min.z, 1e-9});
+  const double tMin = 1e-12 * extent;  // the triangle itself is skipped by its index; this only keeps a ray from counting the plane it starts on
+  LumpMeasure measure;
+  for (std::size_t t = 0; t < tc; t += stride) {
+    V3 p[3];
+    for (std::size_t k = 0; k < 3; ++k) {
+      const std::size_t v = mesh.indices[3 * t + k];
+      p[k] = {mesh.positions[3 * v], mesh.positions[3 * v + 1], mesh.positions[3 * v + 2]};
+    }
+    const V3 c = cross(sub(p[1], p[0]), sub(p[2], p[0]));
+    const double len = norm(c);
+    if (!(len > 0)) continue;
+    const V3 n = {c[0] / len, c[1] / len, c[2] / len};
+    const std::array<double, 3> origin{(p[0][0] + p[1][0] + p[2][0]) / 3, (p[0][1] + p[1][1] + p[2][1]) / 3, (p[0][2] + p[1][2] + p[2][2]) / 3};
+    // The thickness here is the shortest way through the body from this point, not the way along the normal: on the rim of a film the normal runs along the sheet for its whole length, and the sheet
+    // is thin. So the normal and a cone of six rays leaning 40 degrees from it are cast, and the shortest hit is the thickness (a film's rim reads the film's thickness; a hook reads its own).
+    V3 u = std::fabs(n[0]) < 0.9 ? V3{1, 0, 0} : V3{0, 1, 0};
+    u = sub(u, {n[0] * dot(u, n), n[1] * dot(u, n), n[2] * dot(u, n)});
+    const double un = norm(u);
+    u = {u[0] / un, u[1] / un, u[2] / un};
+    const V3 w = cross(n, u);
+    double nearest = kInf;
+    const auto cast = [&](const V3& d) {
+      tree.rayCast(origin, {d[0], d[1], d[2]}, tMin, [&](std::uint32_t hitTriangle, double hit) {
+        if (hitTriangle != static_cast<std::uint32_t>(t)) nearest = std::min(nearest, hit);
+        return true;
+      });
+    };
+    cast({-n[0], -n[1], -n[2]});
+    if (std::fabs(n[2]) > 0.2) cast({0, 0, n[2] > 0 ? -1.0 : 1.0});  // and along the motion, into the body: a release is along z, and a sheet of coincident surfaces is thin there whatever its tilt
+    constexpr double kLean = 0.6981317007977318;  // 40 degrees
+    for (int k = 0; k < 6; ++k) {
+      const double az = 1.0471975511965976 * k, ca = std::cos(az), sa = std::sin(az);
+      const V3 side{ca * u[0] + sa * w[0], ca * u[1] + sa * w[1], ca * u[2] + sa * w[2]};
+      cast({-std::cos(kLean) * n[0] + std::sin(kLean) * side[0], -std::cos(kLean) * n[1] + std::sin(kLean) * side[1], -std::cos(kLean) * n[2] + std::sin(kLean) * side[2]});
+    }
+    if (nearest < kInf && nearest > limitMm) {
+      measure.areaMm2 += 0.5 * len * static_cast<double>(stride);
+      measure.impliedVolumeMm3 += 0.25 * len * nearest * static_cast<double>(stride);  // a face of area a on a body of thickness t stands for a * t / 2 of its volume
+    }
+  }
+  return measure;
 }
 
 }  // namespace craft

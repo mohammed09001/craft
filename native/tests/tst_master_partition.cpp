@@ -29,6 +29,10 @@ class TstMasterPartition : public QObject {
 
   MasterMoldOutcome planOf(const MeshPayload& m, const std::string& name) { return planTwoPartMasters(*engine_, seedFor(m, name)); }
 
+  static MeshPayload turned(MeshPayload m) {
+    rotate(m, 0.3, -0.5, 0.8, 37);
+    return m;
+  }
   MeshPayload blockWithBlindHoles() {
     SolidPtr part = engine_->box({{-15, -15, -15}, {15, 15, 15}});
     part = engine_->subtract(part, engine_->cylinder(4, 14, 32, {1, 0, 0}, {4, -5, 0}));
@@ -47,7 +51,8 @@ class TstMasterPartition : public QObject {
     const std::vector<Case> cases{{"box", box(30, 20, 40), "planar", 2},
                                   {"frustum", frustum(18, 9, 30, 48), "planar", 2},
                                   {"wavy plate", wavyPlate(20, 24, 4, 6, 3), "height-field", 2},
-                                  {"block with blind holes", blockWithBlindHoles(), "three-piece", 3}};
+                                  {"block with blind holes", blockWithBlindHoles(), "ordered", 2},
+                                  {"turned block with blind holes", turned(blockWithBlindHoles()), "three-piece", 3}};
     for (const Case& c : cases) {
       const MasterMoldOutcome o = planOf(c.mesh, c.name);
       QVERIFY2(o.success(), (std::string(c.name) + ": " + describe(o)).c_str());
@@ -59,7 +64,10 @@ class TstMasterPartition : public QObject {
       const std::vector<std::string> structural = checkPartition(*o.plan);
       QVERIFY2(structural.empty(), (std::string(c.name) + ": " + first(structural)).c_str());
       if (p.twoPart()) {
-        QVERIFY(p.orderIndependent);  // opposing translation: neither half waits for the other
+        if (std::string(c.kind) == "ordered")
+          QVERIFY(!p.orderIndependent);  // two directions: half A leaves first and half B after it, so the order is part of the plan
+        else
+          QVERIFY(p.orderIndependent);  // opposing translation: neither half waits for the other
         QCOMPARE(p.releases[0].rank, 0);
         QCOMPARE(p.releases[1].rank, 1);
       }

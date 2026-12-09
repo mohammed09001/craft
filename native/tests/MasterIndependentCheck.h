@@ -48,7 +48,9 @@ inline std::string independentCheck(IMeshGeometryEngine& e, const MeshPayload& o
   }
 
   const Point3 ax = plan.seam.pullAxis;
-  if (pieces == 2) {
+  const Point3 d0 = plan.halves[0].releaseDirection, d1 = plan.halves[1].releaseDirection;
+  const bool opposite = pieces == 2 && d0.x * d1.x + d0.y * d1.y + d0.z * d1.z < -1 + 1e-6;  // two halves that leave along one axis in opposite senses; two that leave in two directions go the ordered way below
+  if (opposite) {
     const SolidPtr restA = e.unionOf({wb, part}), restB = e.unionOf({wa, part});
     for (const double t : {0.05, 0.4, 1.0, 3.0, 10.0, 40.0}) {
       const double overlapUp = volumeOf(e, e.intersect(e.translate(wa, ax.x * t, ax.y * t, ax.z * t), restA));

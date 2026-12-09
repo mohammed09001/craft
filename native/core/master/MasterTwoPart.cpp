@@ -788,6 +788,38 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
       // analysis and the build run on a double-precision twin of the engine (every other plan stays on the engine given).
       const std::unique_ptr<IMeshGeometryEngine> twin = engine.makePreciseTwin();
       IMeshGeometryEngine& exact = twin ? *twin : engine;
+      // The pieces were built and checked in double precision; what is delivered is read by consumers in single precision. The delivered pieces are read back in the engine the process was given and must still
+      // leave the product alone and one another: returns what is wrong with them, or nothing.
+      const auto readBackProblem = [&](const MasterMoldPlan& planToCheck) -> std::string {
+        std::string unreadable;
+          try {
+            MeshPayload productMesh;
+            productMesh.positions.assign(seed.sourceMesh.positions.begin(), seed.sourceMesh.positions.end());
+            productMesh.indices.assign(seed.sourceMesh.indices.begin(), seed.sourceMesh.indices.end());
+            const SolidPtr product = engine.solidFromMesh(productMesh, policy.booleanToleranceMm, "Product read back");
+            std::vector<SolidPtr> readBack;
+            for (const VirtualWorkingHalf& h : planToCheck.halves) readBack.push_back(engine.solidFromMesh(h.mesh, policy.booleanToleranceMm, "Working piece read back"));
+            const auto overlapOf = [&](const SolidPtr& a, const SolidPtr& b) {
+              const SolidPtr both = engine.intersect(a, b);
+              return both->isEmpty() ? 0.0 : both->volume();
+            };
+            for (std::size_t i = 0; i < readBack.size() && unreadable.empty(); ++i) {
+              if (const double v = overlapOf(readBack[i], product); v >= 5e-2) {
+                MeshPayload rounded = planToCheck.halves[i].mesh;  // the piece as a single-precision consumer holds it
+                for (double& c : rounded.positions) c = static_cast<double>(static_cast<float>(c));
+                const MasterBodyFacts single = analyzeSolidBody(rounded);
+                unreadable = "working piece " + std::to_string(i) + " overlaps the product by " + std::to_string(v) + " mm^3 (the piece has " + std::to_string(planToCheck.halves[i].facts.volumeMm3) + " mm^3 as built and " +
+                             std::to_string(readBack[i]->volume()) + " mm^3 read back; with its coordinates rounded to single precision it is " + (single.watertight && single.manifold ? "still a closed manifold" : "no longer a closed manifold") + ")";
+              }
+              for (std::size_t j = i + 1; j < readBack.size() && unreadable.empty(); ++j)
+                if (const double v = overlapOf(readBack[i], readBack[j]); v >= 5e-2) unreadable = "working pieces " + std::to_string(i) + " and " + std::to_string(j) + " overlap by " + std::to_string(v) + " mm^3";
+            }
+          } catch (const CodedError& error) {
+            if (isJobStop(error)) throw;
+            unreadable = std::string("the pieces could not be read back: ") + error.what();
+          }
+        return unreadable;
+      };
       SideCoreSplit split;
       std::string tried;
       // The directions to pair: the census pair, then the product's own flat-face directions and principal axes (holes are mostly drilled square to a flat face
@@ -802,6 +834,40 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
         const double len = std::sqrt(c.x * c.x + c.y * c.y + c.z * c.z);
         const Point3 unitC{c.x / len, c.y / len, c.z / len};
         if (std::none_of(distinct.begin(), distinct.end(), [&](const Point3& d) { return parallel(d, unitC); }) && distinct.size() < 6) distinct.push_back(unitC);
+      }
+      // Step 053: two halves that leave in two different directions, A first and then B, made exactly from the product's surface: tried for the pairs of these directions before a side core is, since
+      // two pieces are fewer than three. Each pair is built in full and held to the same release checks; nothing is delivered that does not pass them and the read-back.
+      // A mold the census finds trapped for every pair of directions (more than 2% of it in no pair's reach) cannot be freed by two halves either: halves that leave in two directions are a pair of directions.
+      const bool censusAllowsAPair = !(coverage.ran && coverage.best.trappedMm3 > 0.02 * coverage.moldVolumeMm3);
+      if (profile.allowOrderedHalves && censusAllowsAPair) {
+        emit("choosing_seam", "building two halves that leave in two different directions");
+        int orderedAttempts = 0;
+        const double orderedStart = elapsed();
+        std::string orderedTried;
+        for (std::size_t i = 0; i < distinct.size(); ++i)
+          for (std::size_t j = 0; j < distinct.size(); ++j) {
+            if (i == j || parallel(distinct[i], distinct[j])) continue;
+            for (const double sense : {1.0, -1.0}) {
+              if (orderedAttempts >= 16 || elapsed() - orderedStart > 40000 || !canStart()) break;
+              ++orderedAttempts;
+              const Point3 second{sense * distinct[j].x, sense * distinct[j].y, sense * distinct[j].z};
+              const double attemptStart = elapsed();
+              BuildResult ordered = buildOrdered(exact, seed, profile, toV3(distinct[i]), toV3(second), policy.booleanToleranceMm, planeTol, hooks, emit);
+              const std::string what = "halves along " + axisText(toV3(distinct[i])) + " then " + axisText(toV3(second));
+              searchLog.push_back("ordered " + what + " [" + std::to_string(static_cast<long long>(elapsed() - attemptStart)) + " ms] -> " + (ordered.plan ? std::string("success") : ordered.failure ? std::string(masterOutcomeCodeName(ordered.failure->code)) + "/" + ordered.failure->subcode + ": " + ordered.failure->message.substr(0, 420) : std::string("no result")));
+              if (ordered.plan) {
+                const std::string unreadable = readBackProblem(*ordered.plan);
+                if (unreadable.empty()) {
+                  emit("finalizing", "publishing the masters");
+                  return noted(makeMasterOutcome(std::move(*ordered.plan), elapsed()));
+                }
+                searchLog.push_back("ordered " + what + " was built and verified in double precision but fails read back in single precision: " + unreadable);
+              }
+              if (ordered.failure && ordered.failure->subcode == "kernel_stalled") return makeMasterFailure(std::move(*ordered.failure), elapsed());
+              if (orderedTried.size() < 500) orderedTried += (orderedTried.empty() ? "" : " | ") + what + ": " + (ordered.failure ? ordered.failure->subcode : std::string("not delivered"));
+            }
+          }
+        if (orderedAttempts > 0) searchLog.push_back(std::to_string(orderedAttempts) + " pair(s) of directions tried for two halves that leave in two directions: " + orderedTried);
       }
       int attempts = 0;
       const double sideCoreStart = elapsed();
@@ -828,33 +894,7 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
           // The pieces were built and checked in double precision; what is delivered is read by consumers (the viewer, the slicer, the file export, the reference's kernel)
           // in single precision, where a layer of picometres or a triangle of 1e-17 mm^2 is not what it was. The delivered pieces are read back in the engine the
           // process was given and must still leave the product alone and one another: a plan that does not is not delivered.
-          std::string unreadable;
-          try {
-            MeshPayload productMesh;
-            productMesh.positions.assign(seed.sourceMesh.positions.begin(), seed.sourceMesh.positions.end());
-            productMesh.indices.assign(seed.sourceMesh.indices.begin(), seed.sourceMesh.indices.end());
-            const SolidPtr product = engine.solidFromMesh(productMesh, policy.booleanToleranceMm, "Product read back");
-            std::vector<SolidPtr> readBack;
-            for (const VirtualWorkingHalf& h : built.plan->halves) readBack.push_back(engine.solidFromMesh(h.mesh, policy.booleanToleranceMm, "Working piece read back"));
-            const auto overlapOf = [&](const SolidPtr& a, const SolidPtr& b) {
-              const SolidPtr both = engine.intersect(a, b);
-              return both->isEmpty() ? 0.0 : both->volume();
-            };
-            for (std::size_t i = 0; i < readBack.size() && unreadable.empty(); ++i) {
-              if (const double v = overlapOf(readBack[i], product); v >= 5e-2) {
-                MeshPayload rounded = built.plan->halves[i].mesh;  // the piece as a single-precision consumer holds it
-                for (double& c : rounded.positions) c = static_cast<double>(static_cast<float>(c));
-                const MasterBodyFacts single = analyzeSolidBody(rounded);
-                unreadable = "working piece " + std::to_string(i) + " overlaps the product by " + std::to_string(v) + " mm^3 (the piece has " + std::to_string(built.plan->halves[i].facts.volumeMm3) + " mm^3 as built and " +
-                             std::to_string(readBack[i]->volume()) + " mm^3 read back; with its coordinates rounded to single precision it is " + (single.watertight && single.manifold ? "still a closed manifold" : "no longer a closed manifold") + ")";
-              }
-              for (std::size_t j = i + 1; j < readBack.size() && unreadable.empty(); ++j)
-                if (const double v = overlapOf(readBack[i], readBack[j]); v >= 5e-2) unreadable = "working pieces " + std::to_string(i) + " and " + std::to_string(j) + " overlap by " + std::to_string(v) + " mm^3";
-            }
-          } catch (const CodedError& error) {
-            if (isJobStop(error)) throw;
-            unreadable = std::string("the pieces could not be read back: ") + error.what();
-          }
+          const std::string unreadable = readBackProblem(*built.plan);
           if (unreadable.empty()) {
             emit("finalizing", "publishing the masters");
             return noted(makeMasterOutcome(std::move(*built.plan), elapsed()));

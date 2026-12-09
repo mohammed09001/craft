@@ -89,7 +89,7 @@ class TstMasterGeneralization : public QObject {
       b = engine_->subtract(b, xz ? engine_->cylinder(4, 14, 32, {0, 0, 1}, {-5.21, 5.07, 4}) : engine_->cylinder(4, 14, 32, {0, 1, 0}, {5.17, 4, 4.91}));
       add("direction pair", xz ? "holes +x and +z, turned" : "holes +x and +y, turned", Label::ThreePieces, fromSolid(b, "pair"));
       MeshPayload square = fromSolid(b, "pair");
-      add("direction pair", xz ? "holes +x and +z, in axis" : "holes +x and +y, in axis", Label::ThreePieces, square, false);
+      add("direction pair", xz ? "holes +x and +z, in axis" : "holes +x and +y, in axis", Label::TwoMasters, square, false);  // step 053: two halves in two directions make it with no side core
     }
     // --- thin features
     {
@@ -164,7 +164,7 @@ class TstMasterGeneralization : public QObject {
         {"two halves, opposite translations along one axis, a flat seam", true, "tst_master_fixtures, tst_master_campaign, this set"},
         {"two halves, opposite translations along one axis, a curved (height-field) seam", true, "tst_master_fixtures (curved), this set"},
         {"two halves and one to three side cores, translations along their own directions (a pair of square directions)", true, "tst_master_twopart (three-piece), this set"},
-        {"two halves leaving in two different, non-opposite directions, one after the other", false, "steps 050-053: partition found on a voxel model, no construction verified; the failure's diagnostic says the requirement is unmet"},
+        {"two halves leaving in two different, non-opposite directions, one after the other", true, "step 053: tst_master_ordered_exact, tst_master_ordered_plan, the two 'in axis' pair cases above; products whose half B is more than 1200 faces, or not freed by any pair tried, still go to a side core or are refused"},
         {"a half that turns, slides along a curve or moves by a combined motion", false, "not attempted: the contract has a unit translation direction per half and nothing else"},
         {"a cavity closed on every side (any motion)", false, "no mold exists: reported as a witnessed obstruction (the three cases above)"},
         {"a product with no part thick enough for the final-cast inlet (a channel of radius 3 mm or more inside the product)", false, "refused as construction_failure/no_inlet (the cup with a 1.5 mm wall above)"}};
