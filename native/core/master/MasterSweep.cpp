@@ -248,7 +248,7 @@ SweepOutcome verifySweepCore(IMeshGeometryEngine& engine, const SolidPtr& moving
     return out;
   }
   try {
-    // The faces go in chunks of 256 prisms; each chunk is unioned and cut against the moving body on its own (moving ∩ (∪ chunks) = ∪ (moving ∩ chunk)), so the
+    // The faces go in chunks of 256 prisms (64 would avoid the slow chunk of the lens stall, but costs +70 % on other curved plans: see the report on the lens stall); each chunk is unioned and cut against the moving body on its own (moving ∩ (∪ chunks) = ∪ (moving ∩ chunk)), so the
     // chunks are independent and run on worker threads: the kernel is single-threaded and this is where nearly all of a release check's time goes. The moving body
     // is evaluated once first, so the workers only read it.
     constexpr std::size_t kChunk = 256;
@@ -269,6 +269,7 @@ SweepOutcome verifySweepCore(IMeshGeometryEngine& engine, const SolidPtr& moving
       std::atomic<std::uint64_t> peakPrivate{0};       // the most private bytes seen when a chunk finished
       std::vector<std::exception_ptr> errors;
       std::atomic<std::size_t> nextChunk{0}, done{0};
+      std::unique_ptr<std::atomic<int>[]> state;  // per chunk: 0 not started, 1 running, 2 finished (read when the sweep gives up, for the dump below)
       std::atomic<bool> stop{false};  // cancelled or given up: no further chunk is started
       std::size_t exited = 0;         // threads that have returned (guarded by mutex)
       std::mutex mutex, sharedSolid;  // sharedSolid: the kernel is not trusted with two threads evaluating against one solid
@@ -287,12 +288,15 @@ SweepOutcome verifySweepCore(IMeshGeometryEngine& engine, const SolidPtr& moving
     job->pieces.resize(job->chunkCount);
     job->chunkMs.assign(job->chunkCount, 0.0);
     job->errors.resize(job->chunkCount);
+    job->state.reset(new std::atomic<int>[job->chunkCount]);
+    for (std::size_t k = 0; k < job->chunkCount; ++k) job->state[k] = 0;
     const auto worker = [job] {
       IMeshGeometryEngine& eng = *job->engine;
       SolidPtr ownMoving;
       while (!job->stop.load()) {
         const std::size_t c = job->nextChunk.fetch_add(1);
         if (c >= job->chunkCount) break;
+        job->state[c] = 1;
         const auto chunkStarted = std::chrono::steady_clock::now();
         try {
           unsigned long fault = 0;  // a hardware fault in the kernel on this thread becomes an error of this chunk, not the end of the process
@@ -328,6 +332,7 @@ SweepOutcome verifySweepCore(IMeshGeometryEngine& engine, const SolidPtr& moving
           std::uint64_t seen = job->peakPrivate.load();
           while (held > seen && !job->peakPrivate.compare_exchange_weak(seen, held)) {}
         }
+        job->state[c] = 2;
         job->done.fetch_add(1);
       }
       {
@@ -362,6 +367,30 @@ SweepOutcome verifySweepCore(IMeshGeometryEngine& engine, const SolidPtr& moving
         if (jobStopCode(hooks)) job->stop = true;  // the chunks in flight finish (or run into the time limit), no new one starts
         if (std::chrono::steady_clock::now() < deadline) continue;
         job->stop = true;
+        // For diagnosis: with CRAFT_SWEEP_STALL_DUMP=<folder>, each chunk that was running when the sweep gave up is written there (the moving body and the faces of the chunk), so the kernel call
+        // that did not return can be run again on its own (tst_master_stall_replay reads the file). Nothing is written unless the variable is set.
+        if (const char* dumpDir = std::getenv("CRAFT_SWEEP_STALL_DUMP")) {
+          static std::atomic<int> dumpCounter{0};
+          for (std::size_t c = 0; c < job->chunkCount; ++c) {
+            if (job->state[c].load() != 1) continue;
+            const std::string path = std::string(dumpDir) + "/stalled-" + std::to_string(dumpCounter.fetch_add(1)) + "-chunk" + std::to_string(c) + ".swpd";
+            if (std::FILE* f = std::fopen(path.c_str(), "wb")) {
+              const std::size_t begin = c * kChunk, end = std::min(job->faces.size(), (c + 1) * kChunk);
+              const std::uint64_t header[4] = {0x44505753ull, job->movingMesh.positions.size(), job->movingMesh.indices.size(), end - begin};
+              const double numbers[3] = {job->dz, job->sMin, job->toleranceMm};
+              std::fwrite(header, sizeof header, 1, f);
+              std::fwrite(numbers, sizeof numbers, 1, f);
+              std::fwrite(job->movingMesh.positions.data(), sizeof(double), job->movingMesh.positions.size(), f);
+              std::fwrite(job->movingMesh.indices.data(), sizeof(std::uint32_t), job->movingMesh.indices.size(), f);
+              for (std::size_t i = begin; i < end; ++i) {
+                const Face& face = job->faces[i];
+                const double row[10] = {face.a[0], face.a[1], face.a[2], face.b[0], face.b[1], face.b[2], face.c[0], face.c[1], face.c[2], face.tMax};
+                std::fwrite(row, sizeof row, 1, f);
+              }
+              std::fclose(f);
+            }
+          }
+        }
         for (std::thread& t : threads.running) t.detach();
         threads.running.clear();
         out.kernelStalled = true;

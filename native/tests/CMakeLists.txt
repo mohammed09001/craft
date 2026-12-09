@@ -104,6 +104,7 @@ craft_add_test(tst_master_exported_release SOURCES tst_master_exported_release.c
 craft_add_test(tst_master_direct_query SOURCES tst_master_direct_query.cpp LIBS craft_mold craft_mesh_manifold Qt6::Core)
 craft_add_test(tst_master_ordered_exact SOURCES tst_master_ordered_exact.cpp LIBS craft_mold craft_mesh_manifold Qt6::Core)
 craft_add_test(tst_master_ordered_plan SOURCES tst_master_ordered_plan.cpp LIBS craft_mold craft_mesh_manifold Qt6::Core)
+craft_add_test(tst_master_stall_replay SOURCES tst_master_stall_replay.cpp LIBS craft_mold craft_mesh_manifold Qt6::Core)
 craft_add_test(tst_master_resource_stress SOURCES tst_master_resource_stress.cpp StallingMeshEngine.h LIBS craft_mold craft_mesh_manifold Qt6::Core)
 craft_add_test(tst_master_single_release_contract SOURCES tst_master_single_release_contract.cpp LIBS Qt6::Core)
 craft_add_test(tst_master_repetition SOURCES tst_master_repetition.cpp LIBS craft_mold craft_mesh_manifold Qt6::Core)
