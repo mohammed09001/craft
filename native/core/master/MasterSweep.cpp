@@ -376,7 +376,11 @@ SweepOutcome verifySweepCore(IMeshGeometryEngine& engine, const SolidPtr& moving
       }
     } threads{job, {}};
     threads.running.reserve(workers);
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::microseconds(static_cast<long long>(profile.sweepTimeoutMs * 1000));
+    // The limit of one sweep (and of its redo). CRAFT_SWEEP_TIMEOUT_MS overrides it for a measurement: with it below the time of a slow chunk, the redo of that chunk can be watched on a real plan.
+    double sweepLimitMs = profile.sweepTimeoutMs;
+    if (const char* limitText = std::getenv("CRAFT_SWEEP_TIMEOUT_MS"))
+      if (const double v = std::atof(limitText); v > 0) sweepLimitMs = v;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::microseconds(static_cast<long long>(sweepLimitMs * 1000));
     for (std::size_t w = 0; w < workers; ++w) threads.running.emplace_back(worker);
     {
       std::unique_lock<std::mutex> lock(job->mutex);
@@ -459,7 +463,7 @@ SweepOutcome verifySweepCore(IMeshGeometryEngine& engine, const SolidPtr& moving
           std::vector<std::thread> redoThreads;
           const auto redoStarted = std::chrono::steady_clock::now();
           for (std::size_t w = 0; w < redoWorkers; ++w) redoThreads.emplace_back(redoWorker);
-          const auto redoDeadline = redoStarted + std::chrono::microseconds(static_cast<long long>(profile.sweepTimeoutMs * 1000));
+          const auto redoDeadline = redoStarted + std::chrono::microseconds(static_cast<long long>(sweepLimitMs * 1000));
           bool finishedInTime = true;
           {
             std::unique_lock<std::mutex> lk(redo->mutex);
@@ -501,7 +505,7 @@ SweepOutcome verifySweepCore(IMeshGeometryEngine& engine, const SolidPtr& moving
         if (!redone) {
           out.kernelStalled = true;
           out.verification = MasterVerification::Unverified;
-          out.note = "the geometry kernel did not finish this sweep within " + fmt(profile.sweepTimeoutMs / 1000) + " s (" + std::to_string(job->done.load()) + " of " + std::to_string(job->chunkCount) +
+          out.note = "the geometry kernel did not finish this sweep within " + fmt(sweepLimitMs / 1000) + " s (" + std::to_string(job->done.load()) + " of " + std::to_string(job->chunkCount) +
                      " chunks of faces done)" + (profile.sweepRetryGroup > 0 ? ", nor the unfinished ones again in groups of " + std::to_string(group) + " faces" : std::string()) + "; it may be looping on degenerate geometry, so the release is not certified.";
           return out;
         }
