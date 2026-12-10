@@ -115,7 +115,7 @@ class TstMasterGeneralization : public QObject {
       three = engine_->subtract(three, engine_->cylinder(4, 14, 32, {1, 0, 0}, {4, -5.13, -4.87}));
       three = engine_->subtract(three, engine_->cylinder(4, 14, 32, {0, 1, 0}, {5.17, 4, 4.91}));
       three = engine_->subtract(three, engine_->cylinder(4, 14, 32, {0, 0, 1}, {-5.21, 5.07, 4}));
-      add("trapped", "holes on three faces", Label::Trapped, fromSolid(three, "three"));
+      add("direction pair", "holes on three faces (cores in two directions)", Label::ThreePieces, fromSolid(three, "three"));  // it was refused as trapped: half A and two cores that leave along different directions free it
       SolidPtr cavity = engine_->subtract(engine_->box({{0, 0, 0}, {40, 40, 40}}), engine_->box({{12, 12, 12}, {28, 28, 28}}));
       add("trapped", "block with a closed cavity", Label::Trapped, fromSolid(cavity, "cavity"));
     }
@@ -168,6 +168,7 @@ class TstMasterGeneralization : public QObject {
         {"two halves, opposite translations along one axis, a flat seam", true, "tst_master_fixtures, tst_master_campaign, this set"},
         {"two halves, opposite translations along one axis, a curved (height-field) seam", true, "tst_master_fixtures (curved), this set"},
         {"two halves and one to three side cores, translations along their own directions (a pair of square directions)", true, "tst_master_twopart (three-piece), this set"},
+        {"two halves and side cores that each leave along their own direction (up to three cores)", true, "tst_master_ordered_plan (holes on three faces, on four directions, six faces refused), this set"},
         {"two halves leaving in two different, non-opposite directions, one after the other", true, "step 053: tst_master_ordered_exact, tst_master_ordered_plan, the two 'in axis' pair cases above; products whose half B is more than 1200 faces, or not freed by any pair tried, still go to a side core or are refused"},
         {"a half that turns, slides along a curve or moves by a combined motion", false, "not attempted: the contract has a unit translation direction per half and nothing else"},
         {"a cavity closed on every side (any motion)", false, "no mold exists: reported as a witnessed obstruction (the three cases above)"},

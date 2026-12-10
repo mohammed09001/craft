@@ -75,8 +75,11 @@ inline std::string independentCheck(IMeshGeometryEngine& e, const MeshPayload& o
           for (std::size_t j = 1; j < pieces; ++j) others.push_back(w[j]);
         } else if (i >= 2) {
           others.push_back(w[1]);
-          for (std::size_t j = 2; j < pieces; ++j)
-            if (j != i) others.push_back(w[j]);
+          for (std::size_t j = 2; j < pieces; ++j) {  // the cores still in place, and those that leave along the same way; one that has come out along another way is not an obstacle
+            const Point3 di = plan.halves[i].releaseDirection, dj = plan.halves[j].releaseDirection;
+            const bool sameWay = di.x * dj.x + di.y * dj.y + di.z * dj.z > 1 - 1e-9;
+            if (j != i && (j > i || sameWay)) others.push_back(w[j]);
+          }
         }
         const double ov = against(e.translate(w[i], d.x * t, d.y * t, d.z * t), others);
         if (ov >= 1e-2) return "piece " + std::to_string(i) + " touches the rest while leaving (" + std::to_string(ov) + " mm^3 after " + std::to_string(t) + " mm)";

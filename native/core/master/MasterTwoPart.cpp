@@ -908,6 +908,7 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
       int attempts = 0;
       const double sideCoreStart = elapsed();
       bool halfAFails = false;  // A does not depend on the core's direction: once it fails along a u, no v helps
+      std::vector<char> halfAFailsAlong(distinct.size(), 0);
       for (std::size_t i = 0; i < distinct.size() && !split.valid; ++i) {
         halfAFails = false;
         for (std::size_t j = 0; j < distinct.size() && !split.valid && !halfAFails; ++j) {
@@ -918,13 +919,41 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
             split = analyzeSideCore(exact, seed.sourceMesh.positions, seed.sourceMesh.indices, moldMargin, policy.booleanToleranceMm, distinct[i], {sense * distinct[j].x, sense * distinct[j].y, sense * distinct[j].z}, hooks, planeTol);
             if (!split.valid && tried.size() < 700) tried += (tried.empty() ? "" : " | ") + split.note;
             halfAFails = !split.valid && split.note.rfind("half A does not leave", 0) == 0;
+            if (halfAFails) halfAFailsAlong[i] = 1;
           }
         }
+      }
+      // More than one direction for the cores: when no single direction frees them all, each core may leave along its own (the product's other directions, either way), in an order in which none is in
+      // another's way. Half A and half B are what they were; only the cores' directions are chosen among.
+      if (!split.valid && profile.allowSideCores && profile.allowMultiDirectionCores) {
+        int multiAttempts = 0;
+        const double multiStageStart = elapsed();
+        for (std::size_t i = 0; i < distinct.size() && !split.valid; ++i) {
+          if (halfAFailsAlong[i]) continue;
+          std::vector<Point3> vs;
+          for (std::size_t j = 0; j < distinct.size(); ++j) {
+            if (i == j || parallel(distinct[i], distinct[j])) continue;
+            for (const double sense : {1.0, -1.0}) vs.push_back({sense * distinct[j].x, sense * distinct[j].y, sense * distinct[j].z});
+          }
+          if (vs.size() < 4) continue;  // a single direction (two senses) was tried above
+          if (multiAttempts >= 6 || elapsed() - sideCoreStart > 60000 || elapsed() - multiStageStart > 30000 || !canStart()) break;
+          ++multiAttempts;
+          const double multiStart = elapsed();
+          split = analyzeSideCores(exact, seed.sourceMesh.positions, seed.sourceMesh.indices, moldMargin, policy.booleanToleranceMm, distinct[i], vs, hooks, planeTol);
+          if (!split.valid && tried.size() < 900) tried += (tried.empty() ? "" : " | ") + std::string("cores in several directions along ") + std::to_string(vs.size()) + " candidates [" + std::to_string(static_cast<long long>(elapsed() - multiStart)) + " ms]: " + split.note;
+        }
+        if (multiAttempts > 0) searchLog.push_back(std::to_string(multiAttempts) + " half A direction(s) tried with the cores free to leave along different directions" + (split.valid ? ": " + split.note : std::string()));
       }
       if (!split.valid) tried = std::to_string(attempts) + " direction pair(s) tried: " + tried;
       if (split.valid && profile.allowSideCores) {
         emit("choosing_seam", "building the three-piece mold");
-        BuildResult built = buildThreePiece(exact, seed, profile, toV3(split.a), toV3(split.core), policy.booleanToleranceMm, planeTol, hooks, emit);
+        std::vector<V3> coreWays;  // the distinct directions the cores leave along, in the order they come out
+        for (const Point3& d : split.coreDirections) {
+          const V3 dv = toV3(d);
+          if (std::none_of(coreWays.begin(), coreWays.end(), [&](const V3& w) { return w[0] * dv[0] + w[1] * dv[1] + w[2] * dv[2] > 1 - 1e-9; })) coreWays.push_back(dv);
+        }
+        BuildResult built = coreWays.size() > 1 ? buildThreePiece(exact, seed, profile, toV3(split.a), coreWays, policy.booleanToleranceMm, planeTol, hooks, emit)
+                                                : buildThreePiece(exact, seed, profile, toV3(split.a), toV3(split.core), policy.booleanToleranceMm, planeTol, hooks, emit);
         searchLog.push_back("three-piece mold: " + split.note + " -> " + (built.plan ? std::string("success") : built.failure ? std::string(masterOutcomeCodeName(built.failure->code)) + "/" + built.failure->subcode + ": " + built.failure->message.substr(0, 200) : std::string("no result")));
         if (built.plan) {
           // The pieces were built and checked in double precision; what is delivered is read by consumers (the viewer, the slicer, the file export, the reference's kernel)

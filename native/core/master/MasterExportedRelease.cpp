@@ -75,8 +75,12 @@ std::optional<MasterFailure> verifyExportedRelease(IMeshGeometryEngine& engine, 
     if (auto f = motion(halves[0].mesh, up, everything, MasterReleaseStage::WorkingMoldAssembly, MasterToolId::A, "working half A off the other pieces and the product")) return f;
     for (std::size_t k = 2; k < halves.size(); ++k) {
       std::vector<const MeshPayload*> others{&product, &halves[1].mesh};
-      for (std::size_t j = 2; j < halves.size(); ++j)
-        if (j != k) others.push_back(&halves[j].mesh);
+      // the cores still in place are obstacles, and those that leave along the same way (earlier or not); a core that has already come out along another way is not
+      for (std::size_t j = 2; j < halves.size(); ++j) {
+        const Point3 dk = halves[k].releaseDirection, dj = halves[j].releaseDirection;
+        const bool sameWay = dk.x * dj.x + dk.y * dj.y + dk.z * dj.z > 1 - 1e-9;
+        if (j != k && (j > k || sameWay)) others.push_back(&halves[j].mesh);
+      }
       if (auto f = motion(halves[k].mesh, halves[k].releaseDirection, others, MasterReleaseStage::WorkingMoldAssembly, halves[k].id, halves[k].name + " off half B, the product and the other cores")) return f;
     }
     if (auto f = motion(halves[1].mesh, down, {&product}, MasterReleaseStage::WorkingMoldAssembly, MasterToolId::B, "working half B off the product")) return f;

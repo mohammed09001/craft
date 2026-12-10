@@ -33,6 +33,10 @@ double workingWallFor(const MasterProcessProfile& profile, const Bounds3& b);
 /// Nothing is built unless the pieces fill the mold, every release verifies, and every master holds its material.
 BuildResult buildThreePiece(IMeshGeometryEngine& engine, const MasterSeedSnapshot& seed, const MasterProcessProfile& profile, const V3& u, const V3& v, double toleranceMm, double reachMm,
                             const MasterMoldEngineHooks& hooks, const std::function<void(const char*, const std::string&)>& emit);
+/// The same with the cores free to leave along different directions: `coreDirections` (model frame, the first sets the frame) are the directions a core may leave along; each core takes one of them and
+/// they come out in an order in which none is in another's way (assignCoreDirections). With one direction it is the build above.
+BuildResult buildThreePiece(IMeshGeometryEngine& engine, const MasterSeedSnapshot& seed, const MasterProcessProfile& profile, const V3& u, const std::vector<V3>& coreDirections, double toleranceMm,
+                            double reachMm, const MasterMoldEngineHooks& hooks, const std::function<void(const char*, const std::string&)>& emit);
 /// Two halves that leave in two different directions (step 053): half A along `u`, then half B along `v`, made exactly from the product's surface (MasterOrderedExact.h) and built, masted and verified by the same
 /// per-piece machinery as the three-piece mold, with no side core.
 BuildResult buildOrdered(IMeshGeometryEngine& engine, const MasterSeedSnapshot& seed, const MasterProcessProfile& profile, const V3& u, const V3& v, double toleranceMm, double reachMm,

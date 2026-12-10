@@ -15,4 +15,14 @@ inline MeshPayload blockWithHolesInThreeDirections(IMeshGeometryEngine& engine) 
   return engine.meshFromSolid(part, {}, "block with blind holes on +x, -x and +z");
 }
 
+/// Four directions: holes opening on +x, -x, +z and +y. Opposing halves along x leave the +z hole and the +y hole to two side cores that leave along different directions (z and y); no single direction frees both.
+inline MeshPayload blockWithHolesInFourDirections(IMeshGeometryEngine& engine) {
+  SolidPtr part = engine.box({{-15, -15, -15}, {15, 15, 15}});
+  part = engine.subtract(part, engine.cylinder(4, 14, 32, {1, 0, 0}, {4, -5.13, -4.87}));   // opens on +x
+  part = engine.subtract(part, engine.cylinder(4, 14, 32, {-1, 0, 0}, {-4, 5.07, 4.91}));  // opens on -x
+  part = engine.subtract(part, engine.cylinder(4, 14, 32, {0, 0, 1}, {-5.21, -5.07, 4}));  // opens on +z
+  part = engine.subtract(part, engine.cylinder(4, 14, 32, {0, 1, 0}, {6.03, 4, 7.11}));    // opens on +y
+  return engine.meshFromSolid(part, {}, "block with blind holes on +x, -x, +z and +y");
+}
+
 }  // namespace craft::fixtures

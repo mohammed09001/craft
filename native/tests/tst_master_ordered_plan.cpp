@@ -161,6 +161,75 @@ class TstMasterOrderedPlan : public QObject {
     }
   }
 
+  void aBlockThatNeedsFourDirectionsGetsCoresThatLeaveInDifferentWays() {
+    // Holes opening on +x, -x, +z and +y: four directions. No pair of directions frees it and no single direction frees all its cores; each core leaves along its own, in an order in which none is in
+    // another's way (half A along +z, half B along -z, and cores along -x, +x and +y was the plan found). Also turned 37 degrees about (0.3, -0.5, 0.8) and moved (60, -40, 25).
+    for (const bool turnedAndMoved : {false, true}) {
+      MeshPayload block = blockWithHolesInFourDirections(*engine_);
+      if (turnedAndMoved) {
+        rotate(block, 0.3, -0.5, 0.8, 37);
+        for (std::size_t i = 0; i < block.vertexCount(); ++i) {
+          block.positions[3 * i] += 60;
+          block.positions[3 * i + 1] -= 40;
+          block.positions[3 * i + 2] += 25;
+        }
+      }
+      const MasterMoldOutcome o = planTwoPartMasters(*engine_, seedFor(block, "four directions"));
+      QVERIFY2(o.success(), (std::string(turnedAndMoved ? "turned and moved: " : "in axis: ") + describe(o)).c_str());
+      QCOMPARE(o.plan->seam.kind, std::string("three-piece"));
+      QVERIFY2(o.plan->masters.size() >= 4 && o.plan->masters.size() <= 5, std::to_string(o.plan->masters.size()).c_str());
+      std::vector<Point3> ways;
+      for (std::size_t k = 2; k < o.plan->halves.size(); ++k) {
+        const Point3 d = o.plan->halves[k].releaseDirection;
+        bool known = false;
+        for (const Point3& w : ways) known = known || (d.x * w.x + d.y * w.y + d.z * w.z > 1 - 1e-9);
+        if (!known) ways.push_back(d);
+      }
+      QVERIFY2(ways.size() >= 2, "the cores must leave along at least two different directions");
+      bool searched = false;
+      for (const std::string& l : o.plan->searchLog) searched = searched || l.find("the cores free to leave along different directions") != std::string::npos;
+      QVERIFY2(searched, "the plan must come from the search with the cores free to leave along different directions");
+      QVERIFY(validateMasterPlan(*o.plan).empty());
+      const std::string why = independentCheck(*engine_, block, o);
+      QVERIFY2(why.empty(), why.c_str());
+      for (const MasterReleaseCheck& c : o.plan->releaseChecks) QCOMPARE(c.verification, MasterVerification::Verified);
+    }
+  }
+
+  void aBlockWithHolesOnThreeAdjacentFacesNowGetsCoresInTwoDirections() {
+    // Holes opening on +x, +y and +z: no pair of directions frees it (it was refused), half A along z and a core along x and another along y does.
+    SolidPtr part = engine_->box({{-15, -15, -15}, {15, 15, 15}});
+    part = engine_->subtract(part, engine_->cylinder(4, 14, 32, {1, 0, 0}, {4, -5.13, -4.87}));
+    part = engine_->subtract(part, engine_->cylinder(4, 14, 32, {0, 1, 0}, {5.17, 4, 4.91}));
+    part = engine_->subtract(part, engine_->cylinder(4, 14, 32, {0, 0, 1}, {-5.21, 5.07, 4}));
+    const MeshPayload block = engine_->meshFromSolid(part, {}, "block with holes on three faces");
+    MasterProcessProfile off;
+    off.allowMultiDirectionCores = false;
+    const MasterMoldOutcome refused = planTwoPartMasters(*engine_, seedFor(block, "three faces"), off);
+    QVERIFY2(!refused.success(), "with the cores held to one direction the product is refused, as it was");
+    const MasterMoldOutcome o = planTwoPartMasters(*engine_, seedFor(block, "three faces"));
+    QVERIFY2(o.success(), describe(o).c_str());
+    QCOMPARE(o.plan->seam.kind, std::string("three-piece"));
+    QVERIFY(validateMasterPlan(*o.plan).empty());
+    const std::string why = independentCheck(*engine_, block, o);
+    QVERIFY2(why.empty(), why.c_str());
+  }
+
+  void aBlockThatNeedsMoreCoresThanAPlanHoldsIsStillRefused() {
+    // Holes opening on all six faces: the mold hidden from two opposite directions is in four or five cores, and a plan holds three.
+    SolidPtr part = engine_->box({{-15, -15, -15}, {15, 15, 15}});
+    const auto hole = [&](double ax, double ay, double az, double ox, double oy, double oz) { part = engine_->subtract(part, engine_->cylinder(4, 14, 32, {ax, ay, az}, {ox, oy, oz})); };
+    hole(1, 0, 0, 4, -5.13, -4.87);
+    hole(0, 1, 0, 5.17, 4, 4.91);
+    hole(0, 0, 1, -5.21, 5.07, 4);
+    hole(-1, 0, 0, -4, 5.07, -6.4);
+    hole(0, -1, 0, -5.9, -4, 3.3);
+    hole(0, 0, -1, 6.2, -5.4, -4);
+    const MeshPayload block = engine_->meshFromSolid(part, {}, "block with holes on six faces");
+    const MasterMoldOutcome o = planTwoPartMasters(*engine_, seedFor(block, "six faces"));
+    QVERIFY2(!o.success(), "a product that needs more than three cores is refused, never given a plan that is not one");
+  }
+
   void aBoxAndAFlatPlanAreUnchanged() {
     const MasterMoldOutcome o = planTwoPartMasters(*engine_, seedFor(box(30, 20, 40), "box"));
     QVERIFY(o.success());

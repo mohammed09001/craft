@@ -1118,7 +1118,7 @@ std::string finReport(const MeshPayload& m) {
 
 /// The three-piece build: see MasterConstruction.h.
 BuildResult buildThreePieceUnguarded(IMeshGeometryEngine& engine, const MasterSeedSnapshot& seed, const MasterProcessProfile& profile, const V3& u, const V3& vModel, double toleranceMm,
-                                     double reachMm, const MasterMoldEngineHooks& hooks, const std::function<void(const char*, const std::string&)>& emit, bool ordered = false) {
+                                     double reachMm, const MasterMoldEngineHooks& hooks, const std::function<void(const char*, const std::string&)>& emit, bool ordered = false, const std::vector<V3>* coreDirectionsModel = nullptr) {
   BuildResult result;
   try {
     // The frame of the two release directions: z along u and x along the part of v square to it, when the two are square to each other (the usual case of a block with
@@ -1167,6 +1167,15 @@ BuildResult buildThreePieceUnguarded(IMeshGeometryEngine& engine, const MasterSe
     const SolidPtr envBox = engine.box(env);
     const MeshPayload partMesh = exportMesh(engine, part, "Mesh export");
     const V3 vPull = squareFrame ? V3{1, 0, 0} : unit(frame.apply(vModel));
+    // The directions a core may leave along, in the frame (the first is vPull; the others are put on an exact axis of the frame when they are within 1e-6 of one).
+    std::vector<V3> coreCandidates{vPull};
+    if (coreDirectionsModel && !ordered)
+      for (std::size_t k = 1; k < coreDirectionsModel->size(); ++k) {
+        V3 f = unit(frame.apply((*coreDirectionsModel)[k]));
+        for (std::size_t q = 0; q < 3; ++q)
+          if (std::fabs(std::fabs(f[q]) - 1) < 1e-6) f = {q == 0 ? (f[q] > 0 ? 1.0 : -1.0) : 0.0, q == 1 ? (f[q] > 0 ? 1.0 : -1.0) : 0.0, q == 2 ? (f[q] > 0 ? 1.0 : -1.0) : 0.0};
+        coreCandidates.push_back(f);
+      }
 
     // ---- the pieces: A sees out along +u, B along -u, the cores along neither ----
     throwIfCancelled(hooks);
@@ -1238,10 +1247,28 @@ BuildResult buildThreePieceUnguarded(IMeshGeometryEngine& engine, const MasterSe
                                  "half A is in " + std::to_string(halfA.size()) + " piece(s) and half B in " + std::to_string(halfB.size()) + "; each must be one body.", {}, "not_single_closed_solid");
         continue;
       }
+      // The cores leave along one direction (vPull) or, when more were given, each along one of them, in an order in which none is in another's way.
+      std::vector<SolidPtr> coresInOrder = coreBodies;
+      std::vector<V3> coreWays(coreBodies.size(), vPull);
+      if (coreCandidates.size() > 1) {
+        std::vector<Point3> candidates;
+        for (const V3& c : coreCandidates) candidates.push_back({c[0], c[1], c[2]});
+        const CoreDirections assigned = assignCoreDirections(engine, halfB.front(), coreBodies, part, candidates, split.reach, hooks);
+        if (!assigned.valid) {
+          pieceFailure = failureOf(MasterOutcomeCode::ConstructionFailure, MasterReleaseStage::None, "the side cores cannot each leave along one of " + std::to_string(coreCandidates.size()) + " directions: " + assigned.note, {}, "core_directions");
+          continue;
+        }
+        coresInOrder.clear();
+        coreWays.clear();
+        for (std::size_t k = 0; k < assigned.order.size(); ++k) {
+          coresInOrder.push_back(coreBodies[assigned.order[k]]);
+          coreWays.push_back({assigned.direction[k].x, assigned.direction[k].y, assigned.direction[k].z});
+        }
+      }
       pieces.push_back({{"Working half A", halfA.front(), {}, {}}, {0, 0, 1}, MasterToolId::A, {}});
       pieces.push_back({{"Working half B", halfB.front(), {}, {}}, {0, 0, -1}, MasterToolId::B, {}});
-      for (std::size_t k = 0; k < coreBodies.size(); ++k)
-        pieces.push_back({{std::string("Working half ") + masterToolLetter(static_cast<MasterToolId>(2 + k)) + " (side core)", coreBodies[k], {}, {}}, vPull, static_cast<MasterToolId>(2 + k), {}});
+      for (std::size_t k = 0; k < coresInOrder.size(); ++k)
+        pieces.push_back({{std::string("Working half ") + masterToolLetter(static_cast<MasterToolId>(2 + k)) + " (side core)", coresInOrder[k], {}, {}}, coreWays[k], static_cast<MasterToolId>(2 + k), {}});
       for (Piece& p : pieces) {
         p.g.mesh = exportMesh(engine, p.g.solid, p.g.label.c_str());
         p.g.facts = analyzeSolidBody(p.g.mesh);
@@ -1448,18 +1475,21 @@ BuildResult buildThreePieceUnguarded(IMeshGeometryEngine& engine, const MasterSe
       for (std::size_t j = 1; j < pieces.size(); ++j) others.push_back(&pieces[j].g.mesh);
       if (auto f = record(MasterReleaseStage::WorkingMoldAssembly, MasterToolId::A, pieces[0].dir, sweep(pieces[0].g.solid, pieces[0].g.mesh, 1, others), "working half A off the other pieces and the product")) return {std::nullopt, *f};
     }
-    const Affine toCoreFrame = fromFrame(frameForAxis(vPull));
-    const auto inCoreFrame = [&](const SolidPtr& s, const char* label) {
-      const SolidPtr t = engine.transform(s, toCoreFrame.m);
-      return std::make_pair(t, exportMesh(engine, t, label));
-    };
     for (std::size_t k = 2; k < pieces.size(); ++k) {
+      // each core in a frame where its own direction is +z; the cores still in place are obstacles, and those that leave along the same way (which come out earlier or not) too
+      const Affine toCoreFrame = fromFrame(frameForAxis(pieces[k].dir));
+      const auto inCoreFrame = [&](const SolidPtr& s, const char* label) {
+        const SolidPtr t = engine.transform(s, toCoreFrame.m);
+        return std::make_pair(t, exportMesh(engine, t, label));
+      };
       const auto moving = inCoreFrame(pieces[k].g.solid, "Side core");
       const auto product = inCoreFrame(part, "Product");
       const auto bottom = inCoreFrame(pieces[1].g.solid, "Half B");
       std::vector<std::pair<SolidPtr, MeshPayload>> kept;
-      for (std::size_t j = 2; j < pieces.size(); ++j)
-        if (j != k) kept.push_back(inCoreFrame(pieces[j].g.solid, "Side core"));
+      for (std::size_t j = 2; j < pieces.size(); ++j) {
+        const bool sameWay = pieces[j].dir[0] * pieces[k].dir[0] + pieces[j].dir[1] * pieces[k].dir[1] + pieces[j].dir[2] * pieces[k].dir[2] > 1 - 1e-9;
+        if (j != k && (j > k || sameWay)) kept.push_back(inCoreFrame(pieces[j].g.solid, "Side core"));
+      }
       std::vector<const MeshPayload*> others{&product.second, &bottom.second};
       for (const auto& o : kept) others.push_back(&o.second);
       if (auto f = record(MasterReleaseStage::WorkingMoldAssembly, pieces[k].id, pieces[k].dir, sweep(moving.first, moving.second, 1, others), pieces[k].g.label + " off half B, the product and the other cores")) return {std::nullopt, *f};
@@ -1517,6 +1547,9 @@ BuildResult buildThreePieceUnguarded(IMeshGeometryEngine& engine, const MasterSe
     }
 
     // ---- the contract ----
+    std::string coreWaysText;
+    for (std::size_t k = 2; k < pieces.size(); ++k) coreWaysText += (coreWaysText.empty() ? "" : ", ") + axisText(frame.inverse(pieces[k].dir));
+    if (coreWaysText.empty()) coreWaysText = axisText(vModel);
     Affine fromModel = fromFrame(frame);
     fromModel.m[9] = -centre[0];
     fromModel.m[10] = -centre[1];
@@ -1529,7 +1562,7 @@ BuildResult buildThreePieceUnguarded(IMeshGeometryEngine& engine, const MasterSe
     if (ordered)
       plan.seam.description = "two halves that leave in two directions: half A along " + axisText(u) + ", then half B along " + axisText(vModel) + "; the cut is the product's own silhouette along +u (walls parallel to u) and the faces of the product, made exactly, no side core.";
     else
-    plan.seam.description = "three pieces: half A leaves along " + axisText(u) + ", then " + std::to_string(pieces.size() - 2) + " side core(s) along " + axisText(vModel) + ", then half B along " + axisText(scaled(u, -1)) +
+    plan.seam.description = "three pieces: half A leaves along " + axisText(u) + ", then " + std::to_string(pieces.size() - 2) + " side core(s) along " + coreWaysText + ", then half B along " + axisText(scaled(u, -1)) +
                             "; A is the mold that sees out along +u, B the mold hidden from +u that sees out along -u, the cores what is seen along neither.";
     plan.masters.resize(pieces.size());
     plan.halves.resize(pieces.size());
@@ -1573,7 +1606,7 @@ BuildResult buildThreePieceUnguarded(IMeshGeometryEngine& engine, const MasterSe
       plan.warnings.push_back("Two halves that leave in two directions: take half A off first (along " + axisText(u) + "), then half B (along " + axisText(vModel) + "); each half is cast in its own master.");
     else
     plan.warnings.push_back("A three-piece mold: half A, " + std::to_string(pieces.size() - 2) + " side core(s) and half B are cast in separate masters. Assemble B, put the core(s) in, then A; to release, take A off first (along " +
-                            axisText(u) + "), then the core(s) (along " + axisText(vModel) + "), then B.");
+                            axisText(u) + "), then the core(s) (along " + coreWaysText + ", in that order), then B.");
     plan.warnings.push_back("No registration keys: the pieces locate by their sliding faces, which are parallel to the pull. Clamp them, or add keys by hand.");
     if (sliding > 0)
       plan.warnings.push_back(fmt(sliding) + " mm^2 of faces are parallel to the release motion (zero draft). They slide without interference in the digital model, but friction, adhesion and shrinkage can bind them in practice.");
@@ -1590,7 +1623,7 @@ BuildResult buildThreePieceUnguarded(IMeshGeometryEngine& engine, const MasterSe
       plan.residualUncertainty.push_back("Farthest sampled point between the reproduced and source surfaces: " + fmt(plan.fidelity.sampledMaxDeviationMm) + " mm (finite samples, not a bound).");
     std::string volumes;
     for (const MasterBuild& m : builds) volumes += "|" + fmt(m.fillVolume);
-    plan.fingerprint = "master-plan:" + finishHash(hashText(seed.seedId + "|" + seed.sourceGeometryVersion + "|three-piece|" + axisText(u) + "|" + axisText(vModel) + volumes));
+    plan.fingerprint = "master-plan:" + finishHash(hashText(seed.seedId + "|" + seed.sourceGeometryVersion + "|three-piece|" + axisText(u) + "|" + (ordered ? axisText(vModel) : coreWaysText) + volumes));
     result.plan = std::move(plan);
   } catch (const CodedError& error) {
     if (isJobStop(error)) throw;
@@ -1601,6 +1634,19 @@ BuildResult buildThreePieceUnguarded(IMeshGeometryEngine& engine, const MasterSe
     result.failure = failureOf(MasterOutcomeCode::ConstructionFailure, MasterReleaseStage::None, std::string("geometry kernel failure: ") + error.what(), {}, "kernel");
   }
   return result;
+}
+
+BuildResult buildThreePiece(IMeshGeometryEngine& engine, const MasterSeedSnapshot& seed, const MasterProcessProfile& profile, const V3& u, const std::vector<V3>& coreDirections, double toleranceMm,
+                            double reachMm, const MasterMoldEngineHooks& hooks, const std::function<void(const char*, const std::string&)>& emit) {
+  BuildResult built;
+  unsigned long fault = 0;
+  if (runGuarded([&] { built = buildThreePieceUnguarded(engine, seed, profile, u, coreDirections.front(), toleranceMm, reachMm, hooks, emit, false, &coreDirections); }, &fault)) return built;
+  char code[24];
+  std::snprintf(code, sizeof code, "0x%08lX", fault);
+  BuildResult failed;
+  failed.failure = failureOf(MasterOutcomeCode::ConstructionFailure, MasterReleaseStage::None,
+                             std::string("the geometry kernel faulted (exception code ") + code + ") while building and verifying the three-piece mold; nothing from it was used.", {}, "kernel_fault");
+  return failed;
 }
 
 BuildResult buildThreePiece(IMeshGeometryEngine& engine, const MasterSeedSnapshot& seed, const MasterProcessProfile& profile, const V3& u, const V3& v, double toleranceMm, double reachMm,
