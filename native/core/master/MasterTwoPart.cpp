@@ -857,8 +857,9 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
       }
       // Step 053: two halves that leave in two different directions, A first and then B, made exactly from the product's surface: tried for the pairs of these directions before a side core is, since
       // two pieces are fewer than three. Each pair is built in full and held to the same release checks; nothing is delivered that does not pass them and the read-back.
-      // A mold the census finds trapped for every pair of directions (more than 2% of it in no pair's reach) cannot be freed by two halves either: halves that leave in two directions are a pair of directions.
-      const bool censusAllowsAPair = !(coverage.ran && coverage.best.trappedMm3 > 0.02 * coverage.moldVolumeMm3);
+      // A mold the census finds trapped for every pair of directions (more than 0.05% of it in no pair's reach) cannot be freed by two halves either: halves that leave in two directions are a pair of directions.
+      const bool censusAllowsAPair = !(coverage.ran && coverage.best.trappedMm3 > 0.0005 * coverage.moldVolumeMm3);  // measured: products two halves free show 0 for their best pair; blocks that need three directions 0.1 to 0.3 %
+      if (coverage.ran) searchLog.push_back("census pair for two halves in two directions: " + std::to_string(coverage.best.trappedMm3) + " mm^3 of " + std::to_string(coverage.moldVolumeMm3) + " mm^3 of mold trapped (" + std::to_string(100 * coverage.best.trappedMm3 / std::max(1.0, coverage.moldVolumeMm3)) + " %)");
       if (profile.allowOrderedHalves && censusAllowsAPair) {
         emit("choosing_seam", "building two halves that leave in two different directions");
         int orderedAttempts = 0;

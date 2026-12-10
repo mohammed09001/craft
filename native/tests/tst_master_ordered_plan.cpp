@@ -137,6 +137,30 @@ class TstMasterOrderedPlan : public QObject {
     }
   }
 
+  void aBlockThatNeedsThreeDirectionsIsMadeTurnedAndMovedToo() {
+    // Holes opening on +x, -x and +z: opposing halves along x and a side core along z, whatever the turn and wherever the product stands. It used to get no plan once turned; the ordered attempts, which cannot
+    // work for three directions, are not made (the census finds 0.1 to 0.3 % of the mold trapped for the best pair of directions, where a product two halves free has none).
+    struct Place { double x, y, z, degrees, dx, dy, dz; };
+    for (const Place& p : {Place{0.3, -0.5, 0.8, 37, 0, 0, 0}, Place{1, 2, 3, 71, 0, 0, 0}, Place{0.3, -0.5, 0.8, 37, 80, -100, 60}}) {
+      MeshPayload m = blockWithHolesInThreeDirections(*engine_);
+      rotate(m, p.x, p.y, p.z, p.degrees);
+      for (std::size_t i = 0; i < m.vertexCount(); ++i) {
+        m.positions[3 * i] += p.dx;
+        m.positions[3 * i + 1] += p.dy;
+        m.positions[3 * i + 2] += p.dz;
+      }
+      const MasterMoldOutcome o = planTwoPartMasters(*engine_, seedFor(m, "three directions, turned"));
+      const std::string what = std::to_string(p.degrees) + " degrees, moved (" + std::to_string(p.dx) + " " + std::to_string(p.dy) + " " + std::to_string(p.dz) + ")";
+      QVERIFY2(o.success(), (what + ": " + describe(o)).c_str());
+      QCOMPARE(o.plan->seam.kind, std::string("three-piece"));
+      QCOMPARE(o.plan->masters.size(), std::size_t{3});
+      QVERIFY(validateMasterPlan(*o.plan).empty());
+      const std::string why = independentCheck(*engine_, m, o);
+      QVERIFY2(why.empty(), (what + ": " + why).c_str());
+      for (const std::string& l : o.plan->searchLog) QVERIFY2(l.find("ordered halves along") == std::string::npos, (what + ": an ordered attempt was made: " + l).c_str());
+    }
+  }
+
   void aBoxAndAFlatPlanAreUnchanged() {
     const MasterMoldOutcome o = planTwoPartMasters(*engine_, seedFor(box(30, 20, 40), "box"));
     QVERIFY(o.success());

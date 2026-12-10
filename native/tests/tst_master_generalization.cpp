@@ -94,6 +94,7 @@ class TstMasterGeneralization : public QObject {
     }
     // a product that still needs a side core: holes on +x, -x and +z
     add("direction pair", "holes +x, -x and +z, in axis", Label::ThreePieces, blockWithHolesInThreeDirections(*engine_), false);
+    add("direction pair", "holes +x, -x and +z, turned and moved", Label::ThreePieces, blockWithHolesInThreeDirections(*engine_));  // it used to get no plan once turned
     // --- thin features
     {
       SolidPtr rib = engine_->unionOf({engine_->box({{0, 0, 0}, {40, 30, 3}}), engine_->box({{10, 14.5, 3}, {30, 15.5, 13}})});  // a rib 1 mm thick on a plate 3 mm thick
