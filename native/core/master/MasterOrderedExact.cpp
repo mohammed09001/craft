@@ -125,10 +125,23 @@ static OrderedHalves makeOrderedHalvesOnce(IMeshGeometryEngine& engine, const So
 OrderedHalves makeOrderedHalves(IMeshGeometryEngine& engine, const SolidPtr& part, const MeshPayload& partMesh, const Bounds3& env, const V3& dB, double toleranceMm, const MasterMoldEngineHooks& hooks) {
   // Where an end of a swept prism falls on a face of the envelope or the Booleans meet coincident edges, the kernel can leave a half with an edge shared by four faces. The sweep reaches are only required to pass beyond
   // the envelope, so a half that does not come out one clean closed solid is made again with a different reach; the first clean pair is kept, and the last attempt's answer is given when none is.
+  // A half is clean when, leaving out the specks the planner itself leaves out, it is one closed manifold body.
+  const double speckMm3 = 1e-3 + 1e-5 * std::max(0.0, engine.box(env)->volume() - part->volume());
+  const auto clean = [&](const SolidPtr& solid) {
+    std::vector<SolidPtr> real;
+    for (const SolidPtr& body : engine.decompose(solid))
+      if (!body->isEmpty() && std::fabs(body->volume()) >= speckMm3) real.push_back(body);
+    if (real.size() != 1) return false;
+    const MasterBodyFacts f = analyzeSolidBody(exportMesh(engine, real.front(), "Half"));
+    return f.componentCount == 1 && f.watertight && f.manifold;
+  };
+  // The retries change the reach of the sweeps (a different reach can leave a half clean where another leaves an edge shared by four faces). Moving the scene by a fraction of a millimetre instead made it
+  // worse: a translation that is not exact destroys the equalities the snaps made (B0 of the shadow went from 0 to 56 to 122 bad edges).
+  static const double factors[4] = {2.0, 2.71, 3.37, 4.19};
   OrderedHalves first;
   bool haveFirst = false;
-  for (const double factor : {2.0, 2.71, 3.37, 4.19}) {
-    OrderedHalves tried = makeOrderedHalvesOnce(engine, part, partMesh, env, dB, toleranceMm, factor, hooks);
+  for (int k = 0; k < 4; ++k) {
+    OrderedHalves tried = makeOrderedHalvesOnce(engine, part, partMesh, env, dB, toleranceMm, factors[k], hooks);
     if (!haveFirst) {
       if (!tried.made) return tried;  // infeasibility is a property of the product: it is believed from the first attempt only (a different reach can fail on noise alone)
       first = tried;
@@ -136,9 +149,7 @@ OrderedHalves makeOrderedHalves(IMeshGeometryEngine& engine, const SolidPtr& par
     } else if (!tried.made) {
       continue;
     }
-    const MeshPayload am = exportMesh(engine, tried.a, "Half A"), bm = exportMesh(engine, tried.b, "Half B");
-    const MasterBodyFacts fa = analyzeSolidBody(am), fb = analyzeSolidBody(bm);
-    if (fa.componentCount == 1 && fa.watertight && fa.manifold && fb.componentCount == 1 && fb.watertight && fb.manifold) return tried;
+    if (clean(tried.a) && clean(tried.b)) return tried;
   }
   return first;
 }

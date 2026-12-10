@@ -1127,12 +1127,36 @@ BuildResult buildThreePieceUnguarded(IMeshGeometryEngine& engine, const MasterSe
     const bool squareFrame = squareFrameFor(u, vModel, frame);
     MeshPayload pullMesh = rotatedMesh(seed.sourceMesh.positions, seed.sourceMesh.indices, frame);
     double snappedMm = 0;
-    if (squareFrame) snapSquareFacesToPlanes(pullMesh, 5e-5, 1e-6, snappedMm);
+    // The single-precision noise of the coordinates grows with their distance from the origin (a spacing of 1.5e-5 mm at 130 mm), and the snaps must reach as far as the noise: for an ordered build the gap is
+    // 7e-7 of the farthest coordinate where that is more than the usual 5e-5 mm (91 microns at 130 mm).
+    double farthest = 0;
+    for (const float c : seed.sourceMesh.positions) farthest = std::max(farthest, static_cast<double>(std::fabs(c)));
+    const double snapGap = ordered ? std::max(5e-5, 7e-7 * farthest) : 5e-5;
+    if (squareFrame) snapSquareFacesToPlanes(pullMesh, snapGap, 1e-6, snappedMm);
     if (squareFrame && ordered) {  // the facets of a hole drilled along z or x are put exactly parallel to it too (the exact two-direction halves are made from the product's own faces, and a facet 1e-7 rad off leaves a sheet of nothing along it)
       double edgeMm = 0;
-      snapEdgesAlongAxes(pullMesh, 5e-5, 1e-5, edgeMm);
+      snapEdgesAlongAxes(pullMesh, snapGap, 1e-5, edgeMm);
       snappedMm = std::max(snappedMm, edgeMm);
     }
+    // The two-direction halves are made around the product, at the origin of their frame: the kernel's Booleans are exact to a fraction of the coordinates' size, and a product 100 mm from the origin leaves
+    // bodies that meet on one plane as edges shared by four faces. `centre` (in the frame) is added back when the pieces return to the model's frame and is in the transform of each master.
+    V3 centre{0, 0, 0};
+    if (ordered && pullMesh.vertexCount() > 0) {
+      V3 lo{1e300, 1e300, 1e300}, hi{-1e300, -1e300, -1e300};
+      for (std::size_t i = 0; i < pullMesh.vertexCount(); ++i)
+        for (std::size_t k = 0; k < 3; ++k) {
+          lo[k] = std::min(lo[k], pullMesh.positions[3 * i + k]);
+          hi[k] = std::max(hi[k], pullMesh.positions[3 * i + k]);
+        }
+      for (std::size_t k = 0; k < 3; ++k) centre[k] = 0.5 * (lo[k] + hi[k]);
+      for (std::size_t i = 0; i < pullMesh.vertexCount(); ++i)
+        for (std::size_t k = 0; k < 3; ++k) pullMesh.positions[3 * i + k] -= centre[k];
+    }
+    // Coordinates that differ by a fraction of a micron are the same coordinate seen through single precision (a spacing of 1e-5 mm at 130 mm), and the precise engine keeps them apart: bodies a tenth of a
+    // micron apart, and edges that short, which the export then welds into edges shared by four faces. The ordered build rounds the product to a grid of a micron (a move of 5e-7 mm at most, under the Boolean
+    // tolerance), so that coordinates that should be one are one.
+    if (ordered)
+      for (double& c : pullMesh.positions) c = std::round(c / 1e-6) * 1e-6;
     const SolidPtr part = engine.solidFromMesh(pullMesh, toleranceMm, "Mesh preparation");
     const Bounds3 pb = part->bounds();
     const double extent = std::max({pb.max.x - pb.min.x, pb.max.y - pb.min.y, pb.max.z - pb.min.z});
@@ -1318,6 +1342,17 @@ BuildResult buildThreePieceUnguarded(IMeshGeometryEngine& engine, const MasterSe
       const SolidPtr head = engine.unionOf(columns);
       m.headVolume = headAreaMm2 * headHeightUsed;  // the columns above the piece's top face: each one's footprint times its height
       m.solid = engine.subtract(engine.subtract(engine.box(tool), m.pourHalf), head);  // one after the other: no union of two bodies with coplanar sides
+      {
+        // A sliver gap between two columns of the headspace (the top face of a piece that came out of a general rotation is a hair off level) leaves a body of 1e-7 mm^3 floating in the freeboard, which
+        // no printer prints and which is not part of the tool: when exactly one body is real (1e-3 mm^3 or more) the specks are dropped. Several real bodies are left for the check below to report.
+        const std::vector<SolidPtr> bodies = engine.decompose(m.solid);
+        if (bodies.size() > 1) {
+          std::vector<SolidPtr> real;
+          for (const SolidPtr& body : bodies)
+            if (!body->isEmpty() && std::fabs(body->volume()) >= 1e-3) real.push_back(body);
+          if (real.size() == 1) m.solid = real.front();
+        }
+      }
       m.mesh = exportMesh(engine, m.solid, name.c_str());
       m.facts = analyzeSolidBody(m.mesh);
       m.fillVolume = engine.box(tool)->volume() - m.facts.volumeMm3 - m.headVolume;
@@ -1482,8 +1517,11 @@ BuildResult buildThreePieceUnguarded(IMeshGeometryEngine& engine, const MasterSe
     }
 
     // ---- the contract ----
-    const Affine fromModel = fromFrame(frame);
-    const auto toModel = [&](const V3& p) { return frame.inverse(p); };
+    Affine fromModel = fromFrame(frame);
+    fromModel.m[9] = -centre[0];
+    fromModel.m[10] = -centre[1];
+    fromModel.m[11] = -centre[2];
+    const auto toModel = [&](const V3& p) { return frame.inverse({p[0] + centre[0], p[1] + centre[1], p[2] + centre[2]}); };
     plan.sourceGeometryVersion = seed.sourceGeometryVersion;
     plan.seam.kind = ordered ? "ordered" : "three-piece";
     plan.seam.pullAxis = toPoint(u);

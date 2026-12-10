@@ -110,6 +110,33 @@ class TstMasterOrderedPlan : public QObject {
     qInfo("holes on three faces: %s", o.success() ? o.plan->seam.kind.c_str() : "no plan");
   }
 
+  void aTurnedBlockMovedOffTheOriginIsMadeToo() {
+    // Turned and moved: the case that went to a side core. The halves are made around the product, in a frame at its own center, and returned to the model's frame.
+    struct Move { double ax, ay, az, degrees, dx, dy, dz; };
+    for (const Move& mv : {Move{0.4, 0.7, 0.6, 40, 30, -20, 10}, Move{0.4, 0.7, 0.6, 40, 80, -100, 60}, Move{-0.3, 0.9, 0.5, 120, 110, 90, -115}, Move{0, 0, 0, 0, 120, -90, 100}}) {
+      MeshPayload m = blockWithHoles(true, true, false);
+      if (mv.degrees != 0) rotate(m, mv.ax, mv.ay, mv.az, mv.degrees);
+      for (std::size_t i = 0; i < m.vertexCount(); ++i) {
+        m.positions[3 * i] += mv.dx;
+        m.positions[3 * i + 1] += mv.dy;
+        m.positions[3 * i + 2] += mv.dz;
+      }
+      const MasterMoldOutcome o = planTwoPartMasters(*engine_, seedFor(m, "turned and moved"));
+      const std::string what = std::to_string(mv.degrees) + " degrees, moved (" + std::to_string(mv.dx) + " " + std::to_string(mv.dy) + " " + std::to_string(mv.dz) + ")";
+      QVERIFY2(o.success(), (what + ": " + describe(o)).c_str());
+      qInfo("MOVEDPLAN %s: %s", what.c_str(), o.plan->seam.kind.c_str());
+      if (o.plan->seam.kind != "ordered") {
+        int shown = 0;
+        for (const std::string& l : o.plan->searchLog)
+          if (l.find("ordered halves along") != std::string::npos && l.find("ordered_infeasible") == std::string::npos && shown++ < 4) qInfo("MOVEDPLAN    %s", l.substr(0, 800).c_str());
+      }
+      QCOMPARE(o.plan->seam.kind, std::string("ordered"));
+      QVERIFY(validateMasterPlan(*o.plan).empty());
+      const std::string why = independentCheck(*engine_, m, o);
+      QVERIFY2(why.empty(), (what + ": " + why).c_str());
+    }
+  }
+
   void aBoxAndAFlatPlanAreUnchanged() {
     const MasterMoldOutcome o = planTwoPartMasters(*engine_, seedFor(box(30, 20, 40), "box"));
     QVERIFY(o.success());

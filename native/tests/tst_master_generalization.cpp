@@ -88,7 +88,7 @@ class TstMasterGeneralization : public QObject {
       SolidPtr b = engine_->box({{-15, -15, -15}, {15, 15, 15}});
       b = engine_->subtract(b, engine_->cylinder(4, 14, 32, {1, 0, 0}, {4, -5.13, -4.87}));
       b = engine_->subtract(b, xz ? engine_->cylinder(4, 14, 32, {0, 0, 1}, {-5.21, 5.07, 4}) : engine_->cylinder(4, 14, 32, {0, 1, 0}, {5.17, 4, 4.91}));
-      add("direction pair", xz ? "holes +x and +z, turned and moved" : "holes +x and +y, turned and moved", Label::ThreePieces, fromSolid(b, "pair"));  // turned and moved off the origin (up to 120 mm): the two-direction halves are not made reliably there (single-precision coordinates leave edges the kernel pinches), so a side core, as before step 053
+      add("direction pair", xz ? "holes +x and +z, turned and moved" : "holes +x and +y, turned and moved", Label::TwoMasters, fromSolid(b, "pair"));  // step 053: two halves, turned and moved off the origin by up to 120 mm
       MeshPayload square = fromSolid(b, "pair");
       add("direction pair", xz ? "holes +x and +z, in axis" : "holes +x and +y, in axis", Label::TwoMasters, square, false);  // step 053: two halves in two directions make it with no side core
     }
