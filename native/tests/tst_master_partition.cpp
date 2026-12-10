@@ -5,6 +5,7 @@
 
 #include "ManifoldMeshEngine.h"
 #include "MasterFixtureMeshes.h"
+#include "SideCoreFixtures.h"
 #include "master/MasterPartition.h"
 #include "master/MasterTwoPart.h"
 
@@ -52,7 +53,8 @@ class TstMasterPartition : public QObject {
                                   {"frustum", frustum(18, 9, 30, 48), "planar", 2},
                                   {"wavy plate", wavyPlate(20, 24, 4, 6, 3), "height-field", 2},
                                   {"block with blind holes", blockWithBlindHoles(), "ordered", 2},
-                                  {"turned block with blind holes", turned(blockWithBlindHoles()), "three-piece", 3}};
+                                  {"turned block with blind holes", turned(blockWithBlindHoles()), "ordered", 2},
+                                  {"block with holes in three directions", blockWithHolesInThreeDirections(*engine_), "three-piece", 3}};
     for (const Case& c : cases) {
       const MasterMoldOutcome o = planOf(c.mesh, c.name);
       QVERIFY2(o.success(), (std::string(c.name) + ": " + describe(o)).c_str());

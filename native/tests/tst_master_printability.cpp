@@ -6,6 +6,7 @@
 
 #include "ManifoldMeshEngine.h"
 #include "MasterFixtureMeshes.h"
+#include "SideCoreFixtures.h"
 #include "master/MasterPrintability.h"
 #include "master/MasterTwoPart.h"
 
@@ -27,14 +28,7 @@ class TstMasterPrintability : public QObject {
 
   std::unique_ptr<IMeshGeometryEngine> engine_ = createManifoldMeshEngine();
 
-  MeshPayload blockWithHoles() {
-    SolidPtr part = engine_->box({{-15, -15, -15}, {15, 15, 15}});
-    part = engine_->subtract(part, engine_->cylinder(4, 14, 32, {1, 0, 0}, {4, -5.13, -4.87}));
-    part = engine_->subtract(part, engine_->cylinder(4, 14, 32, {0, 1, 0}, {5.17, 4, 4.91}));
-    MeshPayload block = engine_->meshFromSolid(part, {}, "block with two blind holes");
-    rotate(block, 0.3, -0.5, 0.8, 37);  // turned: two halves in two directions no longer free it, so it still takes a side core (three pieces)
-    return block;
-  }
+  MeshPayload blockWithHoles() { return blockWithHolesInThreeDirections(*engine_); }  // a side core: three pieces
 
  private slots:
   void theFinishedMastersOfRealPlansMeetTheCriteria() {
@@ -51,7 +45,7 @@ class TstMasterPrintability : public QObject {
                                   {"frustum, turned and moved", turned, Point3{250, 210, 210}},
                                   {"cylinder", cylinder(15, 40, 48), std::nullopt},
                                   {"wavy plate (curved)", wavyPlate(20, 24, 4, 6, 3), Point3{250, 210, 210}},
-                                  {"block with two holes (three-piece)", blockWithHoles(), Point3{250, 210, 210}}};
+                                  {"block with holes in three directions (three-piece)", blockWithHoles(), Point3{250, 210, 210}}};
     int masters = 0;
     for (const Case& c : cases) {
       MasterSeedSnapshot seed = seedFor(c.mesh, c.name);

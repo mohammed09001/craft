@@ -2,12 +2,32 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 
 namespace craft::planner {
 
 namespace {
 
-/// `solid` swept by `shift`: the solid and the prism of every face of `mesh` (the solid's own export) along `shift`, the faces along the shift sweeping nothing.
+/// Whether a triangle of an outward-oriented mesh leads along `shift` (its normal points along it by more than 1e-4 of its length): a face along the shift or facing back sweeps nothing that the solid and the
+/// leading faces' prisms do not, because a line along the shift that leaves the solid leaves it through a leading face.
+bool leadsAlong(const MeshPayload& mesh, std::size_t t, const V3& shift) {
+  V3 p[3];
+  for (std::size_t k = 0; k < 3; ++k) {
+    const std::size_t v = mesh.indices[3 * t + k];
+    p[k] = {mesh.positions[3 * v], mesh.positions[3 * v + 1], mesh.positions[3 * v + 2]};
+  }
+  const V3 cr = cross(sub(p[1], p[0]), sub(p[2], p[0]));
+  const double crLen = norm(cr), shiftLen = norm(shift);
+  return crLen > 0 && dot(cr, shift) >= 1e-4 * crLen * shiftLen;
+}
+std::size_t leadingFaces(const MeshPayload& mesh, const V3& shift) {
+  std::size_t n = 0;
+  for (std::size_t t = 0; t < mesh.triangleCount(); ++t) n += leadsAlong(mesh, t, shift) ? 1 : 0;
+  return n;
+}
+
+/// `solid` swept by `shift`: the solid and the prism of every leading face of `mesh` (the solid's own export) along `shift`.
 SolidPtr sweptBy(IMeshGeometryEngine& engine, const SolidPtr& solid, const MeshPayload& mesh, const V3& shift, double toleranceMm, const MasterMoldEngineHooks& hooks) {
   std::vector<SolidPtr> parts{solid};
   std::vector<SolidPtr> chunk;
@@ -22,11 +42,9 @@ SolidPtr sweptBy(IMeshGeometryEngine& engine, const SolidPtr& solid, const MeshP
       const std::size_t v = mesh.indices[3 * t + k];
       p[k] = {mesh.positions[3 * v], mesh.positions[3 * v + 1], mesh.positions[3 * v + 2]};
     }
-    // A face along the shift sweeps no volume, and one within 1e-4 of along it sweeps a sliver (a facet of a cylinder, turned by the rounding of single precision): a prism of it is a sheet thinner than the kernel
+    // A face within 1e-4 of along the shift sweeps a sliver (a facet of a cylinder, turned by the rounding of single precision): a prism of it is a sheet thinner than the kernel
     // can hold and 100 mm long, which is what leaves a layer of nothing on the cut. Both are left out; what they would have swept is within 1e-4 of the line they lie along.
-    const V3 cr = cross(sub(p[1], p[0]), sub(p[2], p[0]));
-    const double crLen = norm(cr), shiftLen = norm(shift);
-    if (!(crLen > 0) || std::fabs(dot(cr, shift)) < 1e-4 * crLen * shiftLen) continue;
+    if (!leadsAlong(mesh, t, shift)) continue;
     chunk.push_back(engine.solidFromMesh(prismMesh(p[0], p[1], p[2], shift), toleranceMm, "Sweep prism"));
     if (chunk.size() >= 128) {
       throwIfCancelled(hooks);
@@ -39,7 +57,7 @@ SolidPtr sweptBy(IMeshGeometryEngine& engine, const SolidPtr& solid, const MeshP
 
 }  // namespace
 
-constexpr std::size_t kMaxOrderedFaces = 1200;
+constexpr std::size_t kMaxOrderedFaces = 800;  // leading faces of half B along the second direction (a sweep of 983 took 53 s where 200 take 0.4 s)
 
 static OrderedHalves makeOrderedHalvesOnce(IMeshGeometryEngine& engine, const SolidPtr& part, const MeshPayload& partMesh, const Bounds3& env, const V3& dB, double toleranceMm, double reachFactor, const MasterMoldEngineHooks& hooks) {
   OrderedHalves out;
@@ -53,6 +71,21 @@ static OrderedHalves makeOrderedHalvesOnce(IMeshGeometryEngine& engine, const So
   // each of its points along +dB to the envelope (up-closed along dB); and A must leave along +z clear of B, so B must contain every line from each of its points down to the floor (down-closed along z)
   // through the mold. The two closures are repeated until nothing is added; where a line along +dB meets the product, B cannot leave that way and there are no such halves.
   SolidPtr b = engine.subtract(shadow, part);
+  // A product that arrived rotated, in single precision, has its walls parallel to a direction only to 1e-8 or so, so the product's wall and the shadow's wall (exactly parallel) leave specks of mold, bodies of
+  // 1e-6 mm^3 and less with four to twelve triangles, along it. Swept along the second direction a speck is a slab through the product, so bodies that are specks (the planner's own measure: under 1e-3 mm^3
+  // plus 1e-5 of the mold) are dropped before anything is swept, and again after each step that adds mold.
+  const double speckMm3 = 1e-3 + 1e-5 * std::max(0.0, volumeOf(envBox) - volumeOf(part));
+  const auto withoutSpecks = [&](const SolidPtr& solid) {
+    if (solid->isEmpty()) return solid;
+    const std::vector<SolidPtr> bodies = engine.decompose(solid);
+    std::vector<SolidPtr> real;
+    for (const SolidPtr& body : bodies)
+      if (!body->isEmpty() && std::fabs(body->volume()) >= speckMm3) real.push_back(body);
+    if (real.size() == bodies.size()) return solid;
+    if (real.empty()) return SolidPtr{engine.subtract(solid, solid)};
+    return real.size() == 1 ? real[0] : engine.unionOf(real);
+  };
+  b = withoutSpecks(b);
   double volume = volumeOf(b);
   int rounds = 0;
   for (; rounds < 3; ++rounds) {
@@ -60,19 +93,19 @@ static OrderedHalves makeOrderedHalvesOnce(IMeshGeometryEngine& engine, const So
     const MeshPayload bMesh = exportMesh(engine, b, "Half B so far");
     // A sweep is a union of one prism per face: the cost grows with the faces faster than they are counted (1,966 faces took 53 s where 400 take 0.4 s), and a half that complex is the mark of an oblique pair of
     // directions that does not fit the product. The pair is given up, not waited for; the three-piece search below it still runs.
-    if (bMesh.triangleCount() > kMaxOrderedFaces) {
-      out.why = "half B is too complex to sweep along the second direction (" + std::to_string(bMesh.triangleCount()) + " faces against a limit of " + std::to_string(kMaxOrderedFaces) + ")";
+    if (const std::size_t leading = leadingFaces(bMesh, along); leading > kMaxOrderedFaces) {
+      out.why = "half B is too complex to sweep along the second direction (" + std::to_string(leading) + " leading faces against a limit of " + std::to_string(kMaxOrderedFaces) + ")";
       return out;
     }
     const SolidPtr path = engine.intersect(sweptBy(engine, b, bMesh, along, toleranceMm, hooks), envBox);
     const SolidPtr hit = engine.intersect(path, part);
     if (!hit->isEmpty() && hit->volume() > 1e-6) {
-      out.why = "a part of the mold under the product meets the product along the second direction (" + std::to_string(hit->volume()) + " mm^3; half B so far had " + std::to_string(bMesh.triangleCount()) + " triangles, round " + std::to_string(rounds) + ")";
+      out.why = "a part of the mold under the product meets the product along the second direction (" + std::to_string(hit->volume()) + " mm^3 in x " + std::to_string(hit->bounds().min.x) + " to " + std::to_string(hit->bounds().max.x) + ", y " + std::to_string(hit->bounds().min.y) + " to " + std::to_string(hit->bounds().max.y) + ", z " + std::to_string(hit->bounds().min.z) + " to " + std::to_string(hit->bounds().max.z) + "; half B so far had " + std::to_string(bMesh.triangleCount()) + " triangles, round " + std::to_string(rounds) + ")";
       return out;
     }
     const SolidPtr columns = engine.intersect(sweptBy(engine, path, exportMesh(engine, path, "Half B path"), down, toleranceMm, hooks), envBox);
     // what the two closures add to B (nothing, for a product whose B is already closed both ways: B is then left exactly as it was, with no union to leave a seam on its own faces)
-    const SolidPtr added = engine.subtract(engine.subtract(engine.unionOf({path, columns}), b), part);
+    const SolidPtr added = withoutSpecks(engine.subtract(engine.subtract(engine.unionOf({path, columns}), b), part));
     const double addedVolume = volumeOf(added);
     if (addedVolume <= 1e-6 * std::max(1.0, volume)) break;
     b = engine.unionOf({b, added});

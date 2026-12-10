@@ -13,6 +13,8 @@
 #include <QtTest>
 
 #include <chrono>
+#include <map>
+#include <tuple>
 #include <cmath>
 
 #include "ManifoldMeshEngine.h"
@@ -108,19 +110,71 @@ class TstMasterOrderedExact : public QObject {
   }
 
  private slots:
-  void marginsOfTheXHoleExample() {
-    const MeshPayload product = blockWithHoles(true, false, true);
-    const SolidPtr P = engine_->solidFromMesh(product, 5e-7, "P");
-    const Bounds3 pb = P->bounds();
-    for (const double margin : {2.0, 3.0, 4.5, 6.0, 8.0, 10.0, 12.0, 15.0, 20.0}) {
-      const Bounds3 eb = {{pb.min.x - margin, pb.min.y - margin, pb.min.z - margin}, {pb.max.x + margin, pb.max.y + margin, pb.max.z + margin}};
-      const OrderedHalves made = makeOrderedHalves(*engine_, P, product, eb, {1, 0, 0}, 5e-7, {});
-      if (!made.made) { qInfo("margin %g: %s", margin, made.why.c_str()); continue; }
-      const MeshPayload bm = engine_->meshFromSolid(made.b, {}, "B");
-      const MeshPayload am = engine_->meshFromSolid(made.a, {}, "A");
-      MasterBodyDefects db, da;
-      const auto fb = analyzeSolidBody(bm, &db), fa = analyzeSolidBody(am, &da);
-      qInfo("margin %g: B %d body, watertight %d manifold %d nonManifoldEdges %d; A %d body, watertight %d manifold %d nonManifoldEdges %d", margin, fb.componentCount, fb.watertight, fb.manifold, db.nonManifoldEdges, fa.componentCount, fa.watertight, fa.manifold, da.nonManifoldEdges);
+  void aBlockWithHolesOnTwoFacesTurnedThreeWaysIsMadeInItsFrame() {
+    SolidPtr blk = engine_->box({{-15, -15, -15}, {15, 15, 15}});
+    blk = engine_->subtract(blk, engine_->cylinder(4, 14, 32, {1, 0, 0}, {4, -5, 0}));
+    blk = engine_->subtract(blk, engine_->cylinder(4, 14, 32, {0, 1, 0}, {-5, 4, 0}));
+    const MeshPayload original = engine_->meshFromSolid(blk, {}, "block");
+    struct Turn { double x, y, z, degrees; };
+    for (const Turn& turn : {Turn{0, 0, 0, 0}, Turn{0.3, -0.5, 0.8, 37}, Turn{1, 2, 3, 71}}) {
+      MeshPayload turned = original;
+      if (turn.degrees != 0) rotate(turned, turn.x, turn.y, turn.z, turn.degrees);
+      std::vector<float> floats(turned.positions.begin(), turned.positions.end());
+      const auto rodrigues = [&](V3 w) {
+        if (turn.degrees == 0) return w;
+        const double n = std::sqrt(turn.x * turn.x + turn.y * turn.y + turn.z * turn.z), k[3] = {turn.x / n, turn.y / n, turn.z / n}, t = turn.degrees * 3.14159265358979323846 / 180, c = std::cos(t), sn = std::sin(t), d = k[0] * w[0] + k[1] * w[1] + k[2] * w[2];
+        const double cr[3] = {k[1] * w[2] - k[2] * w[1], k[2] * w[0] - k[0] * w[2], k[0] * w[1] - k[1] * w[0]};
+        return V3{w[0] * c + cr[0] * sn + k[0] * d * (1 - c), w[1] * c + cr[1] * sn + k[1] * d * (1 - c), w[2] * c + cr[2] * sn + k[2] * d * (1 - c)};
+      };
+      const V3 u = rodrigues({1, 0, 0}), v = rodrigues({0, 1, 0});
+      Frame frame = frameForAxis(u);
+      QVERIFY(squareFrameFor(u, v, frame));
+      MeshPayload pull = rotatedMesh(floats, turned.indices, frame);
+      double planes = 0, edges = 0;
+      snapSquareFacesToPlanes(pull, 5e-5, 1e-6, planes);
+      snapEdgesAlongAxes(pull, 5e-5, 1e-5, edges);
+      const SolidPtr part = engine_->solidFromMesh(pull, 8.46387e-07, "P");
+      const Bounds3 pb = part->bounds();
+      const Bounds3 eb = {{pb.min.x - 10, pb.min.y - 10, pb.min.z - 10}, {pb.max.x + 10, pb.max.y + 10, pb.max.z + 10}};
+      const MeshPayload partMesh = engine_->meshFromSolid(part, {}, "P");
+      const OrderedHalves made = makeOrderedHalves(*engine_, part, partMesh, eb, {1, 0, 0}, 8.46387e-07, {});
+      qInfo("%g degrees about (%g %g %g): planes moved %.2e edges moved %.2e; %s", turn.degrees, turn.x, turn.y, turn.z, planes, edges, made.made ? "made" : made.why.substr(0, 260).c_str());
+      QVERIFY2(made.made, made.why.c_str());
+    }
+  }
+
+  void aSkewTurnedBlockInItsOwnFrameNeedsBothSnapsAndTheSpeckRemoval() {
+    MeshPayload turned = blockWithHoles(false, true, true);
+    rotate(turned, 0.3, -0.5, 0.8, 37);
+    std::vector<float> floats(turned.positions.begin(), turned.positions.end());  // as the seed holds it
+    const V3 u = {-0.254649, -0.264567, 0.930139}, v = {-0.517161, 0.850004, 0.100188};
+    // the exact axes of the turn (the planner's are the same to 1e-6)
+    Frame frame = frameForAxis(u);
+    QVERIFY(squareFrameFor(u, v, frame));
+    for (const int stage : {0, 1, 2}) {
+      MeshPayload pull = rotatedMesh(floats, turned.indices, frame);
+      double planes = 0, edges = 0;
+      if (stage >= 1) snapSquareFacesToPlanes(pull, 5e-5, 1e-6, planes);
+      if (stage >= 2) snapEdgesAlongAxes(pull, 5e-5, 1e-5, edges);
+      // how far from exactly parallel to z or to x is each facet that should be
+      double worstZ = 0, worstX = 0;
+      for (std::size_t t = 0; t < pull.triangleCount(); ++t) {
+        V3 q[3];
+        for (std::size_t k = 0; k < 3; ++k) q[k] = {pull.positions[3 * pull.indices[3 * t + k]], pull.positions[3 * pull.indices[3 * t + k] + 1], pull.positions[3 * pull.indices[3 * t + k] + 2]};
+        const V3 n = cross(sub(q[1], q[0]), sub(q[2], q[0]));
+        const double len = norm(n);
+        if (!(len > 0)) continue;
+        const double nz = std::fabs(n[2]) / len, nx = std::fabs(n[0]) / len;
+        if (nz < 1e-3 && nz > worstZ) worstZ = nz;
+        if (nx < 1e-3 && nx > worstX) worstX = nx;
+      }
+      const SolidPtr part = engine_->solidFromMesh(pull, 8.46387e-07, "P");
+      const Bounds3 pb = part->bounds();
+      const Bounds3 eb = {{pb.min.x - 6, pb.min.y - 6, pb.min.z - 6}, {pb.max.x + 6, pb.max.y + 6, pb.max.z + 6}};
+      const MeshPayload partMesh = engine_->meshFromSolid(part, {}, "P");
+      const OrderedHalves made = makeOrderedHalves(*engine_, part, partMesh, eb, {1, 0, 0}, 8.46387e-07, {});
+      qInfo("stage %d (%s): planes moved %.2e, edges moved %.2e; worst facet tilt from z %.3e, from x %.3e: %s", stage, stage == 0 ? "no snap" : stage == 1 ? "planes" : "planes and edges", planes, edges, worstZ, worstX, made.made ? "MADE" : made.why.substr(0, 150).c_str());
+      if (stage == 2) QVERIFY2(made.made, made.why.c_str());  // with both snaps the halves are made (the planner applies both); the other stages are the record of why they are needed
     }
   }
 

@@ -799,8 +799,24 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
             const SolidPtr product = engine.solidFromMesh(productMesh, policy.booleanToleranceMm, "Product read back");
             std::vector<SolidPtr> readBack;
             for (const VirtualWorkingHalf& h : planToCheck.halves) readBack.push_back(engine.solidFromMesh(h.mesh, policy.booleanToleranceMm, "Working piece read back"));
+            // Two pieces that meet along a face tilted to the axes, written in single precision in the model's frame, overlap by a sheet over the whole face (the faces are the same plane in double precision and are
+            // rounded vertex by vertex); a sheet no thicker than this (a fifth of a print layer) is the two pieces in contact, not interference. The check against the product below stays by volume.
+            constexpr double kPieceFilmMm = 0.02;
+            Bounds3 overlapBounds{};
+            double overlapThicknessMm = 0;
             const auto overlapOf = [&](const SolidPtr& a, const SolidPtr& b) {
               const SolidPtr both = engine.intersect(a, b);
+              if (!both->isEmpty()) {
+                overlapBounds = both->bounds();
+                const MeshPayload om = exportMesh(engine, both, "Read-back overlap");
+                double area = 0;
+                for (std::size_t t = 0; t < om.triangleCount(); ++t) {
+                  V3 q[3];
+                  for (std::size_t k = 0; k < 3; ++k) q[k] = {om.positions[3 * om.indices[3 * t + k]], om.positions[3 * om.indices[3 * t + k] + 1], om.positions[3 * om.indices[3 * t + k] + 2]};
+                  area += 0.5 * norm(cross(sub(q[1], q[0]), sub(q[2], q[0])));
+                }
+                overlapThicknessMm = area > 0 ? 2 * both->volume() / area : 0;
+              }
               return both->isEmpty() ? 0.0 : both->volume();
             };
             for (std::size_t i = 0; i < readBack.size() && unreadable.empty(); ++i) {
@@ -812,7 +828,7 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
                              std::to_string(readBack[i]->volume()) + " mm^3 read back; with its coordinates rounded to single precision it is " + (single.watertight && single.manifold ? "still a closed manifold" : "no longer a closed manifold") + ")";
               }
               for (std::size_t j = i + 1; j < readBack.size() && unreadable.empty(); ++j)
-                if (const double v = overlapOf(readBack[i], readBack[j]); v >= 5e-2) unreadable = "working pieces " + std::to_string(i) + " and " + std::to_string(j) + " overlap by " + std::to_string(v) + " mm^3";
+                if (const double v = overlapOf(readBack[i], readBack[j]); v >= 5e-2 && overlapThicknessMm > kPieceFilmMm) unreadable = "working pieces " + std::to_string(i) + " and " + std::to_string(j) + " overlap by " + std::to_string(v) + " mm^3 (in x " + std::to_string(overlapBounds.min.x) + " to " + std::to_string(overlapBounds.max.x) + ", y " + std::to_string(overlapBounds.min.y) + " to " + std::to_string(overlapBounds.max.y) + ", z " + std::to_string(overlapBounds.min.z) + " to " + std::to_string(overlapBounds.max.z) + ", mean thickness " + std::to_string(overlapThicknessMm) + " mm)";
             }
           } catch (const CodedError& error) {
             if (isJobStop(error)) throw;
@@ -826,14 +842,18 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
       // and a plug leaves only along its exact axis, which a sampled census direction rarely is). Each u (A) with each v (the core), either sense of v.
       std::vector<Point3> candidates;
       for (const V3& d : structuralAxes(tris, seed.sourceMesh.positions, profile.structuralFaceShare)) candidates.push_back({d[0], d[1], d[2]});
+      const std::size_t structuralCandidates = candidates.size();
       candidates.push_back(coverage.best.first);
       candidates.push_back(coverage.best.second);
       const auto parallel = [](const Point3& x, const Point3& y) { return std::fabs(x.x * y.x + x.y * y.y + x.z * y.z) > 0.99; };
       std::vector<Point3> distinct;
-      for (const Point3& c : candidates) {
+      std::size_t structuralDistinct = 0;  // how many of `distinct` are the product's own flat-face and principal directions (they come first)
+      for (std::size_t k = 0; k < candidates.size(); ++k) {
+        const Point3& c = candidates[k];
         const double len = std::sqrt(c.x * c.x + c.y * c.y + c.z * c.z);
         const Point3 unitC{c.x / len, c.y / len, c.z / len};
         if (std::none_of(distinct.begin(), distinct.end(), [&](const Point3& d) { return parallel(d, unitC); }) && distinct.size() < 6) distinct.push_back(unitC);
+        if (k + 1 == structuralCandidates) structuralDistinct = distinct.size();
       }
       // Step 053: two halves that leave in two different directions, A first and then B, made exactly from the product's surface: tried for the pairs of these directions before a side core is, since
       // two pieces are fewer than three. Each pair is built in full and held to the same release checks; nothing is delivered that does not pass them and the read-back.
@@ -844,29 +864,44 @@ static MasterMoldOutcome planWithinBudget(IMeshGeometryEngine& engine, const Mas
         int orderedAttempts = 0;
         const double orderedStart = elapsed();
         std::string orderedTried;
-        for (std::size_t i = 0; i < distinct.size(); ++i)
-          for (std::size_t j = 0; j < distinct.size(); ++j) {
-            if (i == j || parallel(distinct[i], distinct[j])) continue;
-            for (const double sense : {1.0, -1.0}) {
-              if (orderedAttempts >= 16 || elapsed() - orderedStart > 40000 || !canStart()) break;
-              ++orderedAttempts;
-              const Point3 second{sense * distinct[j].x, sense * distinct[j].y, sense * distinct[j].z};
-              const double attemptStart = elapsed();
-              BuildResult ordered = buildOrdered(exact, seed, profile, toV3(distinct[i]), toV3(second), policy.booleanToleranceMm, planeTol, hooks, emit);
-              const std::string what = "halves along " + axisText(toV3(distinct[i])) + " then " + axisText(toV3(second));
-              searchLog.push_back("ordered " + what + " [" + std::to_string(static_cast<long long>(elapsed() - attemptStart)) + " ms] -> " + (ordered.plan ? std::string("success") : ordered.failure ? std::string(masterOutcomeCodeName(ordered.failure->code)) + "/" + ordered.failure->subcode + ": " + ordered.failure->message.substr(0, 420) : std::string("no result")));
-              if (ordered.plan) {
-                const std::string unreadable = readBackProblem(*ordered.plan);
-                if (unreadable.empty()) {
-                  emit("finalizing", "publishing the masters");
-                  return noted(makeMasterOutcome(std::move(*ordered.plan), elapsed()));
-                }
-                searchLog.push_back("ordered " + what + " was built and verified in double precision but fails read back in single precision: " + unreadable);
-              }
-              if (ordered.failure && ordered.failure->subcode == "kernel_stalled") return makeMasterFailure(std::move(*ordered.failure), elapsed());
-              if (orderedTried.size() < 500) orderedTried += (orderedTried.empty() ? "" : " | ") + what + ": " + (ordered.failure ? ordered.failure->subcode : std::string("not delivered"));
+        // The pairs, in the order tried: the product's own directions with one another first (a mold turned any way has its faces and holes square to its own axes, so the pair is among these), each direction in
+        // either sense for A and for B, then the pairs that involve the census's sampled directions.
+        {
+          std::string list;
+          for (std::size_t k = 0; k < distinct.size(); ++k) list += (list.empty() ? "" : "; ") + std::string(k < structuralDistinct ? "own " : "census ") + axisText(toV3(distinct[k]));
+          searchLog.push_back("directions paired for two halves in two directions: " + list);
+        }
+        struct OrderedPair { Point3 first, second; };
+        std::vector<OrderedPair> orderedPairs;
+        // In the order tried: by the larger place of the two directions in the list (the list is the product's own flat-face directions first, then its principal axes, then the census's), so the first
+        // three directions (a turned block's three face normals) are paired with one another in every sense before any later direction is used; the pair a mold needs is almost always among those.
+        for (std::size_t reach = 1; reach < distinct.size(); ++reach)
+          for (std::size_t i = 0; i < distinct.size(); ++i)
+            for (std::size_t j = 0; j < distinct.size(); ++j) {
+              if (i == j || std::max(i, j) != reach || parallel(distinct[i], distinct[j])) continue;
+              for (const double senseA : {1.0, -1.0})
+                for (const double senseB : {1.0, -1.0})
+                  orderedPairs.push_back({{senseA * distinct[i].x, senseA * distinct[i].y, senseA * distinct[i].z}, {senseB * distinct[j].x, senseB * distinct[j].y, senseB * distinct[j].z}});
             }
+        for (const OrderedPair& pair : orderedPairs) {
+          if (orderedAttempts >= 32 || elapsed() - orderedStart > 40000 || !canStart()) break;
+          ++orderedAttempts;
+          const Point3 second = pair.second;
+          const double attemptStart = elapsed();
+          BuildResult ordered = buildOrdered(exact, seed, profile, toV3(pair.first), toV3(second), policy.booleanToleranceMm, planeTol, hooks, emit);
+          const std::string what = "halves along " + axisText(toV3(pair.first)) + " then " + axisText(toV3(second));
+          searchLog.push_back("ordered " + what + " [" + std::to_string(static_cast<long long>(elapsed() - attemptStart)) + " ms] -> " + (ordered.plan ? std::string("success") : ordered.failure ? std::string(masterOutcomeCodeName(ordered.failure->code)) + "/" + ordered.failure->subcode + ": " + ordered.failure->message.substr(0, 700) : std::string("no result")));
+          if (ordered.plan) {
+            const std::string unreadable = readBackProblem(*ordered.plan);
+            if (unreadable.empty()) {
+              emit("finalizing", "publishing the masters");
+              return noted(makeMasterOutcome(std::move(*ordered.plan), elapsed()));
+            }
+            searchLog.push_back("ordered " + what + " was built and verified in double precision but fails read back in single precision: " + unreadable);
           }
+          if (ordered.failure && ordered.failure->subcode == "kernel_stalled") return makeMasterFailure(std::move(*ordered.failure), elapsed());
+          if (orderedTried.size() < 500) orderedTried += (orderedTried.empty() ? "" : " | ") + what + ": " + (ordered.failure ? ordered.failure->subcode : std::string("not delivered"));
+        }
         if (orderedAttempts > 0) searchLog.push_back(std::to_string(orderedAttempts) + " pair(s) of directions tried for two halves that leave in two directions: " + orderedTried);
       }
       int attempts = 0;

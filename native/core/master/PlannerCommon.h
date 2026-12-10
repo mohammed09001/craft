@@ -84,6 +84,9 @@ MeshPayload rotatedMesh(const std::vector<float>& positions, const std::vector<s
 bool squareFrameFor(const V3& u, const V3& v, Frame& frame);
 /// Puts the faces that are square to a coordinate axis on exact planes (see the definition).
 void snapSquareFacesToPlanes(MeshPayload& mesh, double gapMm, double maxTilt, double& moved);
+/// Puts the edges that run along a coordinate axis on exact lines: the vertices joined by edges within `maxTilt` (radians) of an axis go to a common line parallel to it, when none has to move more than
+/// `gapMm` (the same tolerance as the planes), so that the facets of a hole drilled along an axis are exactly parallel to it. `moved` is the farthest a vertex was moved.
+void snapEdgesAlongAxes(MeshPayload& mesh, double gapMm, double maxTilt, double& moved);
 MeshPayload mapMesh(const MeshPayload& in, const std::function<V3(const V3&)>& f);
 Bounds3 boundsFromCorners(double x0, double y0, double z0, double x1, double y1, double z1);
 BodySplit splitBodies(const MeshPayload& m);

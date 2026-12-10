@@ -313,6 +313,51 @@ void snapSquareFacesToPlanes(MeshPayload& mesh, double gapMm, double maxTilt, do
   }
 }
 
+void snapEdgesAlongAxes(MeshPayload& mesh, double gapMm, double maxTilt, double& moved) {
+  moved = 0;
+  const std::size_t vertices = mesh.vertexCount(), count = mesh.triangleCount();
+  for (int round = 0; round < 3; ++round)
+    for (const std::size_t axis : {std::size_t{2}, std::size_t{0}, std::size_t{1}}) {
+      const std::size_t p1 = (axis + 1) % 3, p2 = (axis + 2) % 3;
+      std::vector<std::uint32_t> parent(vertices);
+      for (std::size_t v = 0; v < vertices; ++v) parent[v] = static_cast<std::uint32_t>(v);
+      const auto find = [&](std::uint32_t v) {
+        while (parent[v] != v) v = parent[v] = parent[parent[v]];
+        return v;
+      };
+      std::vector<char> touched(vertices, 0);
+      for (std::size_t t = 0; t < count; ++t)
+        for (std::size_t k = 0; k < 3; ++k) {
+          const std::uint32_t a = mesh.indices[3 * t + k], b = mesh.indices[3 * t + (k + 1) % 3];
+          const double d[3] = {mesh.positions[3 * b] - mesh.positions[3 * a], mesh.positions[3 * b + 1] - mesh.positions[3 * a + 1], mesh.positions[3 * b + 2] - mesh.positions[3 * a + 2]};
+          const double len = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+          if (!(len > 0) || std::hypot(d[p1], d[p2]) > maxTilt * len || std::fabs(d[axis]) < 0.5 * len) continue;
+          touched[a] = touched[b] = 1;
+          parent[find(a)] = find(b);
+        }
+      std::map<std::uint32_t, std::vector<std::uint32_t>> groups;
+      for (std::size_t v = 0; v < vertices; ++v)
+        if (touched[v]) groups[find(static_cast<std::uint32_t>(v))].push_back(static_cast<std::uint32_t>(v));
+      for (const auto& [root, members] : groups) {
+        double m1 = 0, m2 = 0;
+        for (const std::uint32_t v : members) {
+          m1 += mesh.positions[3 * v + p1];
+          m2 += mesh.positions[3 * v + p2];
+        }
+        m1 /= static_cast<double>(members.size());
+        m2 /= static_cast<double>(members.size());
+        double farthest = 0;
+        for (const std::uint32_t v : members) farthest = std::max(farthest, std::hypot(mesh.positions[3 * v + p1] - m1, mesh.positions[3 * v + p2] - m2));
+        if (farthest > gapMm) continue;  // not one line: left as it is
+        for (const std::uint32_t v : members) {
+          mesh.positions[3 * v + p1] = m1;
+          mesh.positions[3 * v + p2] = m2;
+        }
+        moved = std::max(moved, farthest);
+      }
+    }
+}
+
 MeshPayload rotatedMesh(const std::vector<float>& positions, const std::vector<std::uint32_t>& indices, const Frame& frame) {
   MeshPayload m;
   m.positions.resize(positions.size());

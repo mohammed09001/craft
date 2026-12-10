@@ -8,6 +8,7 @@
 #include "ManifoldMeshEngine.h"
 #include "MasterFixtureMeshes.h"
 #include "MasterIndependentCheck.h"
+#include "SideCoreFixtures.h"
 #include "master/MasterTwoPart.h"
 
 using namespace craft;
@@ -56,16 +57,37 @@ class TstMasterOrderedPlan : public QObject {
   }
 
   void aTurnedBlockIsMadeToo() {
+    // Whatever the turn: the product's faces and holes are square to its own axes, which are the directions the planner pairs first, and the construction is held to the independent check.
     struct Turn { double x, y, z, degrees; };
-    for (const Turn& turn : {Turn{0, 0, 1, 90}, Turn{0.3, -0.5, 0.8, 37}}) {
+    for (const Turn& turn : {Turn{0, 0, 1, 90}, Turn{0, 0, 1, 37}, Turn{1, 0, 0, 37}, Turn{0.3, -0.5, 0.8, 37}, Turn{1, 2, 3, 71}}) {
       MeshPayload turned = blockWithHoles(false, true, true);
       rotate(turned, turn.x, turn.y, turn.z, turn.degrees);
       const MasterMoldOutcome o = planTwoPartMasters(*engine_, seedFor(turned, "turned block"));
       QVERIFY2(o.success(), (std::to_string(turn.degrees) + " degrees: " + describe(o)).c_str());
+      QCOMPARE(o.plan->seam.kind, std::string("ordered"));
+      QCOMPARE(o.plan->masters.size(), std::size_t{2});
+      QVERIFY(validateMasterPlan(*o.plan).empty());
       const std::string why = independentCheck(*engine_, turned, o);
-      QVERIFY2(why.empty(), (std::to_string(turn.degrees) + " degrees: " + why).c_str());
-      qInfo("block turned %g degrees: %s with %zu pieces", turn.degrees, o.plan->seam.kind.c_str(), o.plan->masters.size());
+      QVERIFY2(why.empty(), (std::to_string(turn.degrees) + " degrees about (" + std::to_string(turn.x) + " " + std::to_string(turn.y) + " " + std::to_string(turn.z) + "): " + why).c_str());
     }
+  }
+
+  void aProductThatNeedsASideCoreStillGetsOneAndTheOrderedAttemptsCostLittle() {
+    const MeshPayload block = blockWithHolesInThreeDirections(*engine_);
+    double ms[2] = {0, 0};
+    for (const bool allow : {false, true}) {
+      MasterProcessProfile profile;
+      profile.allowOrderedHalves = allow;
+      const auto t0 = std::chrono::steady_clock::now();
+      const MasterMoldOutcome o = planTwoPartMasters(*engine_, seedFor(block, "three directions"), profile);
+      ms[allow ? 1 : 0] = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+      QVERIFY2(o.success(), describe(o).c_str());
+      QCOMPARE(o.plan->seam.kind, std::string("three-piece"));
+      QCOMPARE(o.plan->masters.size(), std::size_t{3});
+      const std::string why = independentCheck(*engine_, block, o);
+      QVERIFY2(why.empty(), why.c_str());
+    }
+    qInfo("a product that needs a side core: %.0f ms with ordered halves not tried, %.0f ms with them tried", ms[0], ms[1]);
   }
 
   void holesOnThreeFacesAreNeverGivenAnOrderedPlan() {
@@ -86,21 +108,6 @@ class TstMasterOrderedPlan : public QObject {
       QVERIFY2(why.empty(), why.c_str());
     }
     qInfo("holes on three faces: %s", o.success() ? o.plan->seam.kind.c_str() : "no plan");
-  }
-
-  void whatTheOrderedAttemptsCostAProductThatStillNeedsASideCore() {
-    MeshPayload turned = blockWithHoles(false, true, true);
-    rotate(turned, 0.3, -0.5, 0.8, 37);
-    for (const bool allow : {false, true}) {
-      MasterProcessProfile profile;
-      profile.allowOrderedHalves = allow;
-      const auto t0 = std::chrono::steady_clock::now();
-      const MasterMoldOutcome o = planTwoPartMasters(*engine_, seedFor(turned, "turned block"), profile);
-      const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-      QVERIFY(o.success());
-      for (const std::string& l : o.plan->searchLog) if (l.find("ordered") != std::string::npos) qInfo("    %s", l.substr(0, 520).c_str());
-      qInfo("turned block, ordered halves %s: %s, %.0f ms", allow ? "tried" : "not tried", o.plan->seam.kind.c_str(), ms);
-    }
   }
 
   void aBoxAndAFlatPlanAreUnchanged() {

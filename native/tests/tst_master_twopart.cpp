@@ -13,6 +13,7 @@
 
 #include "ManifoldMeshEngine.h"
 #include "MasterFixtureMeshes.h"
+#include "SideCoreFixtures.h"
 #include "MasterIndependentCheck.h"
 #include "TranslationClearance.h"
 #include <QTemporaryDir>
@@ -206,12 +207,8 @@ class TstMasterTwoPart : public QObject {
     part = engine_->subtract(part, engine_->cylinder(4, 14, 32, {0, 1, 0}, {-5, 4, 0}));  // opens on +y
     return engine_->meshFromSolid(part, {}, "block with two blind holes");
   }
-  /// A block turned so that its two-face holes can no longer be freed by two halves in two directions, which is what still needs a side core (step 053 gives the unturned block two halves).
-  MeshPayload turnedBlockNeedingASideCore() {
-    MeshPayload turned = blockWithBlindHolesOnAdjacentFaces();
-    rotate(turned, 0.3, -0.5, 0.8, 37);
-    return turned;
-  }
+  /// A product that still needs a side core: holes opening on +x, -x and +z (step 053 gives a block with holes on two faces two halves, turned or not).
+  MeshPayload blockNeedingASideCore() { return blockWithHolesInThreeDirections(*engine_); }
   void construction_aBlockWithBlindHolesOnTwoFacesGetsTwoHalvesThatLeaveInTwoDirections() {
     const MeshPayload block = blockWithBlindHolesOnAdjacentFaces();
     const MasterMoldOutcome o = planTwoPartMasters(*engine_, seedFor(block, "ordered halves"));
@@ -222,8 +219,8 @@ class TstMasterTwoPart : public QObject {
     QCOMPARE(o.plan->seam.kind, std::string("ordered"));
     verifyIndependently(block, o);
   }
-  void construction_aTurnedBlockStillGetsAThreePieceMold() {
-    const MeshPayload block = turnedBlockNeedingASideCore();
+  void construction_aBlockWithHolesInThreeDirectionsGetsAThreePieceMold() {
+    const MeshPayload block = blockNeedingASideCore();
     const MasterMoldOutcome o = planTwoPartMasters(*engine_, seedFor(block, "three pieces"));
     QVERIFY2(o.success(), describe(o).c_str());
     QCOMPARE(o.plan->masters.size(), std::size_t{3});
@@ -233,7 +230,7 @@ class TstMasterTwoPart : public QObject {
     QCOMPARE(std::string(o.plan->masters[2].name), std::string("Master C"));
     verifyIndependently(block, o);
   }
-  void construction_aRotatedBlockGetsAThreePieceMoldThatPassesTheIndependentCheck() {
+  void construction_aTurnedBlockGetsItsHalvesAndPassesTheIndependentCheck() {
     // A block turned by an arbitrary rotation, with blind holes in two adjacent faces. Its pieces are the direct overlaps of the two shadows, built on the
     // double-precision engine in the frame of the two release directions, in which the block's faces are put on exact planes (the single-precision input has them in
     // planes only to a few nanometres, and the pieces then carried layers of picometres that single-precision consumers cannot hold). The head space of each master stands on
@@ -244,13 +241,14 @@ class TstMasterTwoPart : public QObject {
       rotate(turned, turn.x, turn.y, turn.z, turn.degrees);
       const MasterMoldOutcome o = planTwoPartMasters(*engine_, seedFor(turned, "rotated block"));
       QVERIFY2(o.success(), (std::to_string(turn.degrees) + " degrees: " + describe(o)).c_str());
-      QCOMPARE(o.plan->masters.size(), std::size_t(3));
+      QCOMPARE(o.plan->seam.kind, std::string("ordered"));  // step 053: a turned block with holes on two faces is two halves, whatever the turn
+      QCOMPARE(o.plan->masters.size(), std::size_t(2));
       verifyIndependently(turned, o);
     }
   }
 
   void export_aThreePieceMoldWritesEveryMaster() {
-    const MasterMoldOutcome o = planTwoPartMasters(*engine_, seedFor(turnedBlockNeedingASideCore(), "export three"));
+    const MasterMoldOutcome o = planTwoPartMasters(*engine_, seedFor(blockNeedingASideCore(), "export three"));
     QVERIFY2(o.success(), describe(o).c_str());
     const auto plan = std::make_shared<const MasterMoldPlan>(*o.plan);
     QTemporaryDir folder;
@@ -273,7 +271,7 @@ class TstMasterTwoPart : public QObject {
   void construction_sideCoresCanBeSwitchedOff() {
     MasterProcessProfile off;
     off.allowSideCores = false;
-    const MasterMoldOutcome o = planTwoPartMasters(*engine_, seedFor(turnedBlockNeedingASideCore(), "no cores"), off);
+    const MasterMoldOutcome o = planTwoPartMasters(*engine_, seedFor(blockNeedingASideCore(), "no cores"), off);
     QVERIFY(!o.success());
     QVERIFY2(o.failure.has_value() && o.failure->subcode == "needs_side_core", describe(o).c_str());
   }

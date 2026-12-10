@@ -1128,6 +1128,11 @@ BuildResult buildThreePieceUnguarded(IMeshGeometryEngine& engine, const MasterSe
     MeshPayload pullMesh = rotatedMesh(seed.sourceMesh.positions, seed.sourceMesh.indices, frame);
     double snappedMm = 0;
     if (squareFrame) snapSquareFacesToPlanes(pullMesh, 5e-5, 1e-6, snappedMm);
+    if (squareFrame && ordered) {  // the facets of a hole drilled along z or x are put exactly parallel to it too (the exact two-direction halves are made from the product's own faces, and a facet 1e-7 rad off leaves a sheet of nothing along it)
+      double edgeMm = 0;
+      snapEdgesAlongAxes(pullMesh, 5e-5, 1e-5, edgeMm);
+      snappedMm = std::max(snappedMm, edgeMm);
+    }
     const SolidPtr part = engine.solidFromMesh(pullMesh, toleranceMm, "Mesh preparation");
     const Bounds3 pb = part->bounds();
     const double extent = std::max({pb.max.x - pb.min.x, pb.max.y - pb.min.y, pb.max.z - pb.min.z});
@@ -1164,7 +1169,7 @@ BuildResult buildThreePieceUnguarded(IMeshGeometryEngine& engine, const MasterSe
     if (ordered) {
       // Step 053: two halves that leave in two directions, made exactly (MasterOrderedExact.h); no side core.
       const OrderedHalves made = makeOrderedHalves(engine, part, partMesh, env, vPull, toleranceMm, hooks);
-      if (!made.made) return {std::nullopt, failureOf(MasterOutcomeCode::ConstructionFailure, MasterReleaseStage::None, "two halves leaving along " + axisText(u) + " and then " + axisText(vModel) + " cannot be made: " + made.why + ".", {}, "ordered_infeasible")};
+      if (!made.made) return {std::nullopt, failureOf(MasterOutcomeCode::ConstructionFailure, MasterReleaseStage::None, "two halves leaving along " + axisText(u) + " and then " + axisText(vModel) + " cannot be made: " + made.why + " [frame " + std::string(squareFrame ? "square" : "not square") + ", " + std::to_string(snappedMm) + " mm snapped, the part spans " + std::to_string(pb.max.x - pb.min.x) + " x " + std::to_string(pb.max.y - pb.min.y) + " x " + std::to_string(pb.max.z - pb.min.z) + "].", {}, "ordered_infeasible")};
       const double moldVolume = envBox->volume() - part->volume();
       const auto realBodies = [&](const SolidPtr& solid) {
         std::vector<SolidPtr> real;

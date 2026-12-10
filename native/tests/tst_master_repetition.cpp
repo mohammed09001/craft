@@ -9,6 +9,7 @@
 
 #include "ManifoldMeshEngine.h"
 #include "MasterFixtureMeshes.h"
+#include "SideCoreFixtures.h"
 #include "geometry/TriangleTree.h"
 #include "master/MasterTwoPart.h"
 
@@ -22,11 +23,7 @@ class TstMasterRepetition : public QObject {
 
  private slots:
   void theTreesAPlanBuildsAreCountedAndTheRepeatsNamed() {
-    SolidPtr holes = engine_->box({{-15, -15, -15}, {15, 15, 15}});
-    holes = engine_->subtract(holes, engine_->cylinder(4, 14, 32, {1, 0, 0}, {4, -5.13, -4.87}));
-    holes = engine_->subtract(holes, engine_->cylinder(4, 14, 32, {0, 1, 0}, {5.17, 4, 4.91}));
-    MeshPayload turnedBlock = engine_->meshFromSolid(holes, {}, "block");
-    rotate(turnedBlock, 0.3, -0.5, 0.8, 37);  // turned, so that it still takes a side core: three pieces
+    const MeshPayload threeDirections = blockWithHolesInThreeDirections(*engine_);  // needs a side core: three pieces
     struct Case {
       const char* name;
       MeshPayload mesh;
@@ -35,7 +32,7 @@ class TstMasterRepetition : public QObject {
     const std::vector<Case> cases{{"box", box(30, 20, 40), 1},
                                   {"frustum, 12k triangles", subdivided(frustum(18, 9, 30, 48), 3), 1},
                                   {"wavy plate (curved)", wavyPlate(20, 24, 4, 6, 3), 1},
-                                  {"block with two holes (three-piece)", turnedBlock, 3}};  // 3: the product's own tree is built by each of the three searches it passes through (opposing halves, two-direction halves, side core), 0.2 ms each
+                                  {"block with holes in three directions (three-piece)", threeDirections, 3}};  // 3: the product's own tree is built by each of the three searches it passes through (opposing halves, two-direction halves, side core), 0.2 ms each
     TriangleTreeLedger::enabled() = true;
     std::uint64_t allBuilds = 0, allRepeats = 0;
     for (const Case& c : cases) {
