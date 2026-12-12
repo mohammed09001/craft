@@ -52,7 +52,15 @@ $stream = [IO.File]::Open((Join-Path $changed 'Craft.exe'), 'Append'); $stream.W
 $upgradeMsi = & (Join-Path $PSScriptRoot 'build-installer.ps1') -InstallDir $changed -Version $upgradeVersion -OutDir (Join-Path $work 'upgrade') | Select-Object -Last 1
 Remove-Item $changed -Recurse -Force
 
+# A long run is kept awake (a sleep part-way stalls it for hours): Windows is asked not to sleep while the rounds run and is told it may again at the end.
+Add-Type -Namespace Craft -Name PowerStress -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("kernel32.dll")]
+public static extern uint SetThreadExecutionState(uint flags);
+'@
+[void][Craft.PowerStress]::SetThreadExecutionState([uint32]2147483649)  # ES_CONTINUOUS | ES_SYSTEM_REQUIRED
+
 $failed = 0
+try {
 for ($round = 1; $round -le $Iterations; $round++) {
   $tag = "round$round"
   $installLog = Join-Path $work "$tag-install.log"; $upgradeLog = Join-Path $work "$tag-upgrade.log"; $uninstallLog = Join-Path $work "$tag-uninstall.log"
@@ -91,6 +99,9 @@ for ($round = 1; $round -le $Iterations; $round++) {
     Write-Host ("  round {0}: ok" -f $round)
   }
   if ((Get-CraftEntries).Count -gt 0) { throw "Craft is still installed after round $round; stopping." }
+}
+} finally {
+  [void][Craft.PowerStress]::SetThreadExecutionState([uint32]2147483648)
 }
 Write-Host ("`n{0} of {1} round(s) failed. Evidence: {2}" -f $failed, $Iterations, $Evidence)
 exit ([int]($failed -gt 0))
