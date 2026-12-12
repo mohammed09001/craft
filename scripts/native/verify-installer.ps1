@@ -61,6 +61,26 @@ function Invoke-Msi([string[]]$arguments, [string]$logName) {
   $p = Start-Process msiexec.exe -ArgumentList (@('/qn', '/norestart', '/l*v', "`"$log`"") + $arguments) -Wait -PassThru
   $p.ExitCode
 }
+# The work folder is wiped at the start of every run, so a failure that does not come again (the upgrade-while-running check failed once and passed the next
+# run, with nothing left to look at) is kept: the msiexec logs and a note of what was running, copied to <logs>\installer-failures\<time>\ when a check fails.
+$evidenceFolder = Join-Path $env:CRAFT_HEAVY_ROOT ('logs\installer-failures\' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+function Save-Evidence([string]$what, $app) {
+  New-Item -ItemType Directory -Force -Path $evidenceFolder | Out-Null
+  Get-ChildItem $work -Filter '*.log' -ErrorAction SilentlyContinue | Copy-Item -Destination $evidenceFolder -Force
+  $note = @("$what ($(Get-Date -Format s))")
+  if ($app) {
+    $note += "old Craft process $($app.Id): exited=$($app.HasExited)"
+    if (-not $app.HasExited) {
+      $app.Refresh()
+      $note += "  responding=$($app.Responding) window=$([int64]$app.MainWindowHandle) started=$($app.StartTime)"
+      $note += '  threads: ' + ((Get-Process -Id $app.Id -ErrorAction SilentlyContinue | ForEach-Object { $_.Threads } | Group-Object { "$($_.ThreadState)/$($_.WaitReason)" } | ForEach-Object { "$($_.Name) x$($_.Count)" }) -join ', ')
+    }
+  }
+  $note += 'processes now: ' + ((Get-Process Craft, msiexec -ErrorAction SilentlyContinue | ForEach-Object { "$($_.ProcessName) $($_.Id)" }) -join ', ')
+  $note += 'files in the install folder: ' + @(Get-ChildItem $InstallDir -Recurse -Force -File -ErrorAction SilentlyContinue).Count + ', rollback files: ' + @(Get-ChildItem $InstallDir -Filter '*.rbf' -Force -ErrorAction SilentlyContinue).Count
+  Add-Content (Join-Path $evidenceFolder 'notes.txt') $note
+  Write-Host "  (evidence kept in $evidenceFolder)" -ForegroundColor Yellow
+}
 
 if (([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
   throw 'Run this without elevation: a per-user installer must work for a standard user, and elevation would hide a failure.'
@@ -183,10 +203,14 @@ try {
   Check 'the installed Craft is running with a window' ($app -and -not $app.HasExited -and [int64]$app.MainWindowHandle -ne 0)
   $code = Invoke-Msi @('/i', "`"$runningMsi`"", "INSTALLFOLDER=`"$InstallDir`"") 'upgrade-running.log'
   Check 'upgrading while it runs exits 0 (no reboot needed, not 3010, not a failure)' ($code -eq 0) "(exit $code, see $work\upgrade-running.log)"
-  Check 'the running Craft was closed by the installer' ($app.WaitForExit(15000))
+  $closedByUpgrade = $app.WaitForExit(15000)
+  if (-not $closedByUpgrade) { Save-Evidence 'the old Craft was still running 15 s after the upgrade finished' $app }
+  Check 'the running Craft was closed by the installer' $closedByUpgrade
   Check 'Craft.exe was replaced' ((Get-FileHash (Join-Path $InstallDir 'Craft.exe')).Hash -ne $hashBefore)
   Check 'a file only the new version has is installed' (Test-Path (Join-Path $InstallDir 'upgrade-marker.txt'))
-  Check 'no rollback or backup files were left in the install folder' (@(Get-ChildItem $InstallDir -Filter '*.rbf' -Force -ErrorAction SilentlyContinue).Count -eq 0)
+  $rollbackLeft = @(Get-ChildItem $InstallDir -Filter '*.rbf' -Force -ErrorAction SilentlyContinue).Count
+  if ($rollbackLeft -gt 0 -and $closedByUpgrade) { Save-Evidence "$rollbackLeft rollback file(s) left after the upgrade although the old Craft had exited" $app }
+  Check 'no rollback or backup files were left in the install folder' ($rollbackLeft -eq 0)
   $entries = Get-CraftEntries
   Check 'one Craft entry in Settings > Apps, showing the new version' ($entries.Count -eq 1 -and (Get-ItemProperty $entries[0].PSPath).DisplayVersion -eq $upgradeVersion)
   $app = Start-InstalledCraft
@@ -209,6 +233,7 @@ try {
   if ($marker -and (Test-Path $marker)) { Remove-Item $marker -Force }
   if ($markerFolder -and (Test-Path $markerFolder) -and -not (Get-ChildItem $markerFolder -Force)) { Remove-Item $markerFolder -Force }
 }
+if ($failures.Count -and -not (Test-Path $evidenceFolder)) { Save-Evidence "$($failures.Count) check(s) failed: $($failures -join '; ')" $null }
 if ($failures.Count) { Write-Host "`n$($failures.Count) check(s) FAILED: $($failures -join '; ')" -ForegroundColor Red; exit 1 }
 Write-Host "`nThe installer installs, upgrades and uninstalls cleanly."
 exit 0
