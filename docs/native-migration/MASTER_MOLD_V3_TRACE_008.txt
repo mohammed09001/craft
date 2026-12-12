@@ -1,0 +1,52 @@
+# master planning trace, one process. units: wall in ms, memory in MiB, cpu in s, sizes in bytes; kernel counts are calls (c) and milliseconds (ms)
+plan "frustum (flat seam)": 192 triangles in; outcome success; wall 123.792 ms; process cpu 0.171875 s; threads 5 (at the end); working set 13.5312 MiB (peak of the process 15.0117); private bytes 3.19922 MiB (peak 4.89453)
+  delivered: 2 masters and 2 halves, 54768 bytes of mesh (double positions and 32-bit indices)
+  candidates: schedule: flat construction 1 built (at most 6), 2 refused before anything was cut (not counted against the cap); curved search 0 axes tried, 0 refined, 0 built
+  stage building_working_halves: 22 kernel calls, 20.9956 ms in the kernel; solidFromMesh 9c/2.0836ms union 3c/12.1976ms subtract 6c/6.6097ms meshFromSolid 4c/0.1047ms
+  stage choosing_seam: 12 kernel calls, 1.5435 ms in the kernel; solidFromMesh 3c/0.9012ms box 3c/0.0694ms cylinder 2c/0.3211ms intersect 1c/0.2273ms meshFromSolid 3c/0.0245ms
+  stage finalizing: 10 kernel calls, 19.8535 ms in the kernel; box 1c/0.0235ms union 2c/8.7598ms intersect 3c/9.0562ms subtract 1c/1.8604ms translate 1c/0.1156ms meshFromSolid 2c/0.038ms
+  stage inverting_masters: 22 kernel calls, 5.9881 ms in the kernel; box 8c/0.2051ms union 2c/2.5717ms subtract 4c/2.9147ms transform 2c/0.1127ms meshFromSolid 4c/0.1107ms decompose 2c/0.0732ms
+  stage verifying_release: 3 kernel calls, 20.3048 ms in the kernel; intersect 3c/20.3048ms
+  totals: 69 kernel calls, 25 Booleans, 12 imports, 13 exports, 46182 triangles through the kernel (in plus out)
+  stage clock: analyzing_geometry began at 0.0205 ms
+  stage clock: searching_release_axes began at 3.6301 ms
+  stage clock: choosing_seam began at 4.1324 ms
+  stage clock: building_working_halves began at 6.8549 ms
+  stage clock: inverting_masters began at 30.3635 ms
+  stage clock: verifying_release began at 37.845 ms
+  stage clock: finalizing began at 60.6442 ms
+plan "wavy plate (curved seam)": 2496 triangles in; outcome success; wall 1868.44 ms; process cpu 3.60938 s; threads 5 (at the end); working set 15.7305 MiB (peak of the process 97.1445); private bytes 5.35156 MiB (peak 86.8008)
+  delivered: 2 masters and 2 halves, 613344 bytes of mesh (double positions and 32-bit indices)
+  candidates: schedule: flat construction 0 built (at most 6); curved search 5 axes tried, 0 refined, 1 built
+  stage building_working_halves: 87 kernel calls, 127.794 ms in the kernel; solidFromMesh 7c/14.5276ms cylinder 33c/2.0989ms union 2c/15.1336ms intersect 33c/26.077ms subtract 8c/68.8121ms meshFromSolid 4c/1.1451ms
+  stage choosing_seam: 6 kernel calls, 6.7684 ms in the kernel; solidFromMesh 1c/5.4261ms box 1c/0.0418ms cylinder 2c/0.4086ms intersect 1c/0.7394ms meshFromSolid 1c/0.1525ms
+  stage finalizing: 10 kernel calls, 145.636 ms in the kernel; box 1c/0.0266ms union 2c/84.7345ms intersect 3c/53.3522ms subtract 1c/6.7474ms translate 1c/0.5923ms meshFromSolid 2c/0.1829ms
+  stage inverting_masters: 22 kernel calls, 45.6486 ms in the kernel; box 8c/0.2081ms union 2c/18.4401ms subtract 4c/24.1815ms transform 2c/1.1924ms meshFromSolid 4c/1.0289ms decompose 2c/0.5976ms
+  stage verifying_release: 40 kernel calls, 1719.19 ms in the kernel; solidFromMesh 26c/128.483ms union 2c/0.0925ms intersect 12c/1590.61ms
+  totals: 165 kernel calls, 70 Booleans, 34 imports, 11 exports, 854554 triangles through the kernel (in plus out)
+  stage clock: analyzing_geometry began at 0.0097 ms
+  stage clock: searching_release_axes began at 14.3851 ms
+  stage clock: choosing_seam began at 20.9683 ms
+  stage clock: building_working_halves began at 434.473 ms
+  stage clock: inverting_masters began at 591.139 ms
+  stage clock: verifying_release began at 654.872 ms
+  stage clock: finalizing began at 1043.77 ms
+  stage clock: verifying_release began at 1245.97 ms
+  stage clock: finalizing began at 1759.28 ms
+plan "block with two holes (three-piece)": 268 triangles in; outcome success; wall 3938.79 ms; process cpu 5.53125 s; threads 5 (at the end); working set 19.2422 MiB (peak of the process 97.1445); private bytes 11.7734 MiB (peak 86.8008)
+  delivered: 3 masters and 3 halves, 40560 bytes of mesh (double positions and 32-bit indices)
+  candidates: schedule: flat construction 0 built (at most 6); curved search 10 axes tried, 4 refined, 0 built
+  stage building_working_halves: 282 kernel calls, 196.365 ms in the kernel; solidFromMesh 264c/3.9247ms cylinder 2c/0.2304ms union 2c/176.406ms intersect 3c/4.5938ms subtract 5c/10.9788ms meshFromSolid 3c/0.1838ms decompose 3c/0.0481ms
+  stage choosing_seam: 3739 kernel calls, 2577.54 ms in the kernel; solidFromMesh 3446c/57.3585ms box 14c/0.3151ms union 26c/2248.32ms intersect 132c/181.292ms subtract 52c/86.8944ms translate 41c/1.3415ms meshFromSolid 15c/0.24ms decompose 13c/1.7751ms
+  stage finalizing: 20 kernel calls, 43.8115 ms in the kernel; solidFromMesh 4c/1.4146ms box 1c/0.0232ms union 1c/0.9011ms intersect 9c/33.9513ms subtract 3c/7.3221ms meshFromSolid 2c/0.1992ms
+  stage inverting_masters: 127 kernel calls, 41.9283 ms in the kernel; solidFromMesh 91c/1.2845ms box 9c/0.182ms union 3c/25.4668ms subtract 9c/14.3812ms transform 6c/0.163ms meshFromSolid 6c/0.3952ms decompose 3c/0.0556ms
+  stage verifying_release: 82 kernel calls, 61.317 ms in the kernel; solidFromMesh 68c/1.8653ms union 1c/34.415ms intersect 7c/24.802ms transform 3c/0.1105ms meshFromSolid 3c/0.1242ms
+  totals: 4250 kernel calls, 253 Booleans, 3873 imports, 29 exports, 277522 triangles through the kernel (in plus out)
+  stage clock: analyzing_geometry began at 0.0095 ms
+  stage clock: searching_release_axes began at 2.1739 ms
+  stage clock: choosing_seam began at 2.8481 ms
+  stage clock: building_working_halves began at 3531.46 ms
+  stage clock: inverting_masters began at 3730.58 ms
+  stage clock: verifying_release began at 3774.43 ms
+  stage clock: finalizing began at 3839.62 ms
+plan "cup, wall 1.5 mm (refused: no inlet)": 380 triangles in; outcome 8 subcode no_inlet; wall 769.336 ms; process cpu 2.23438 s; threads 5; working set 40.0625 MiB (peak of the process 97.1445)

@@ -1,0 +1,11 @@
+sweeps: 1093 (0 longer than ten minutes, counted apart); with at least one prism: 333
+prisms 329036, chunks 1530, unions 1675, cuts 1530, imports 330249
+time of all sweeps 320 s; of those with prisms 320 s; of those without 0.3 s
+prisms per sweep: P50 60, P95 3520, max 5480 (n = 333 sweeps with prisms)
+sweep ms: P50 65, P95 2516, max 83639 (n = 333 sweeps with prisms)
+chunk ms (median of a sweep): P50 62, P95 838, max 1691 (n = 333 sweeps with prisms)
+chunk ms (slowest of a sweep): P50 62, P95 1476, max 53232 (n = 333 sweeps with prisms)
+private MiB (process, when a chunk finished): P50 139, P95 383, max 530 (n = 333 sweeps with prisms)
+by size: 1-256 (one chunk): 177 sweeps, 4 s, 3209 prisms; 1025-4096: 117 sweeps, 161 s, 256147 prisms; 257-1024: 29 sweeps, 9 s, 21579 prisms; over 4096: 10 sweeps, 146 s, 48101 prisms
+ended: clear 892, refused (swept overlap) 3, film written off 198
+sweeps that left faces out: 241; faces left out 44607; the largest volume they could hide 0.185 mm^3
